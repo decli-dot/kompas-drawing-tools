@@ -29,9 +29,9 @@ internal sealed class DrawingWorkspace : Panel
         try
         {
             int gap = this.Dp(12);
-            int stampHeight = this.Dp(190);
-            int roughHeight = this.Dp(278);
-            int demandsHeight = this.Dp(390);
+            int stampHeight = this.Dp(245);
+            int roughHeight = this.Dp(300);
+            int demandsHeight = this.Dp(425);
             bool wide = Width >= this.Dp(816);
             int required = wide ? stampHeight + gap + roughHeight : stampHeight + gap + roughHeight + gap + demandsHeight;
             // Size the scrollable child in viewport coordinates. AutoScroll owns its negative position.

@@ -32,6 +32,12 @@ internal sealed class RoughnessPreview : Control
         if (ClientSize.Height < 26 || ClientSize.Width < 40)
             return;
 
+        if (value.Length == 0)
+        {
+            TextRenderer.DrawText(e.Graphics, "Для этого типа изделия автоматическое Ra не задано.", InterfaceStyle.Small,
+                ClientRectangle, InterfaceStyle.Muted, TextFormatFlags.WordBreak | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;

@@ -18,17 +18,19 @@ internal sealed class TemplateDialog : Form
     internal TemplateDialog(DemandTemplate? original, IReadOnlyCollection<DemandTemplate> existing)
     {
         string title = original == null ? "Новый шаблон" : "Изменение шаблона";
-        Configure(this, title, new Size(760, 536), new Size(530, 390));
+        Configure(this, title, new Size(980, 585), new Size(650, 420));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
         MinimizeBox = false;
 
-        var table = Grid(1, 6);
+        ProductFilter? scope = original?.Scope;
+        var table = Grid(1, 7);
         table.Padding = new Padding(24, 8, 24, 0);
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
         Controls.Add(table);
@@ -36,6 +38,22 @@ internal sealed class TemplateDialog : Form
         table.Controls.Add(Caption("Название шаблона", Body), 0, 1);
         name.Text = original?.Name ?? "";
         table.Controls.Add(new InputField(name, "Название шаблона"), 0, 2);
+
+        var scopeRow = Grid(2, 1);
+        scopeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        scopeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var chooseScope = new CommandButton("Фильтры шаблона") { Anchor = AnchorStyles.Left };
+        var scopeLabel = Caption(scope?.Title ?? "Без классификации", Small, Muted);
+        scopeLabel.Margin = new Padding(10, 0, 0, 0);
+        scopeRow.Controls.Add(chooseScope, 0, 0); scopeRow.Controls.Add(scopeLabel, 1, 0);
+        table.Controls.Add(scopeRow, 0, 3);
+        chooseScope.Click += (_, _) =>
+        {
+            using var dialog = new FilterDialog(new FilterPreset { Filter = scope ?? new ProductFilter() }, true);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            scope = dialog.Result.Filter.Product == null ? null : dialog.Result.Filter;
+            scopeLabel.Text = scope?.Title ?? "Без классификации";
+        };
 
         var toolbar = Grid(3, 1);
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -46,7 +64,7 @@ internal sealed class TemplateDialog : Form
         var delete = new CommandButton("Удалить строку", Glyph.Delete, CommandStyle.Quiet) { Anchor = AnchorStyles.Right };
         toolbar.Controls.Add(paste, 1, 0);
         toolbar.Controls.Add(delete, 2, 0);
-        table.Controls.Add(toolbar, 0, 3);
+        table.Controls.Add(toolbar, 0, 4);
 
         items = new DataGridView
         {
@@ -89,6 +107,16 @@ internal sealed class TemplateDialog : Form
             kind.Items.Add($"Подпункт · уровень {level}");
 
         items.Columns.Add(kind);
+        void ConditionColumn(string label, string[] values, int width)
+        {
+            var column = new DataGridViewComboBoxColumn { HeaderText = label, Width = width, FlatStyle = FlatStyle.Flat,
+                DisplayStyleForCurrentCellOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable };
+            column.Items.Add("Все"); column.Items.AddRange(values);
+            column.DefaultCellStyle.NullValue = "Все";
+            items.Columns.Add(column);
+        }
+        ConditionColumn("Материал", ProductFilter.Steels.Concat(new[] { ProductFilter.Mixed }).ToArray(), 154);
+        ConditionColumn("Категория", ProductFilter.Categories.Concat(new[] { ProductFilter.OtherCategories }).ToArray(), 93);
         items.DefaultValuesNeeded += (_, args) => args.Row.Cells[1].Value = kind.Items[1];
         items.KeyDown += PasteParagraphs;
 
@@ -97,12 +125,12 @@ internal sealed class TemplateDialog : Form
             foreach (DemandEntry line in original.Contents)
             {
                 int level = line.Numbered ? line.Level + 1 : 0;
-                items.Rows[items.Rows.Add(line.Text, kind.Items[level])].Tag = line.Level;
+                items.Rows[items.Rows.Add(line.Text, kind.Items[level], line.Steel, line.Category)].Tag = line.Level;
             }
         }
         var list = new SurfacePanel(Surface, 4) { Dock = DockStyle.Fill, Padding = new Padding(2) };
         list.Controls.Add(items);
-        table.Controls.Add(list, 0, 4);
+        table.Controls.Add(list, 0, 5);
 
         var actions = Grid(3, 1);
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -113,7 +141,7 @@ internal sealed class TemplateDialog : Form
             Margin = new Padding(8, 0, 0, 0), DialogResult = DialogResult.Cancel };
         actions.Controls.Add(save, 1, 0);
         actions.Controls.Add(cancel, 2, 0);
-        table.Controls.Add(actions, 0, 5);
+        table.Controls.Add(actions, 0, 6);
         CancelButton = cancel;
         AcceptButton = save;
         ActiveControl = name;
@@ -135,14 +163,21 @@ internal sealed class TemplateDialog : Form
                     {
                         int level = kind.Items.IndexOf(row.Cells[1].Value ?? kind.Items[1]);
                         int depth = level == 0 && row.Tag is int savedDepth ? savedDepth : Math.Max(0, level - 1);
-                        return new DemandEntry(row.Cells[0].Value as string ?? "",
-                            depth, level != 0);
+                        string? Condition(int column) => row.Cells[column].Value is string text && text != "Все" ? text : null;
+                        return new DemandEntry(row.Cells[0].Value as string ?? "", depth, level != 0)
+                            { Steel = Condition(2), Category = Condition(3) };
                     });
                 DemandTemplate parsed = DemandTemplate.FromEditor(name.Text, entries);
                 if (existing.Any(item => item != original &&
                     string.Equals(item.Name, parsed.Name, StringComparison.CurrentCultureIgnoreCase)))
                     throw new UserInputException("Шаблон с таким названием уже есть.");
 
+                if (parsed.Contents.Any(row => row.Steel != null || row.Category != null) &&
+                    (scope?.Product != ProductFilter.Assembly || scope.Type != null && !scope.IsWeld))
+                    throw new UserInputException("Для условий по стали и категории выберите сборочную единицу и сварное соединение.");
+                if (parsed.Contents.Any(row => row.Category != null) && scope?.Weld != null && !scope.IsPipe)
+                    throw new UserInputException("Категории применяются к сварке трубопроводов.");
+                parsed.Scope = scope;
                 Result = parsed;
                 DialogResult = DialogResult.OK;
             }

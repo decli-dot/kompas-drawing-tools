@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
@@ -11,8 +12,6 @@ namespace KompasDrawingTools;
 internal sealed class KompasDrawing : IDisposable
 {
     private const int DrawingDocumentType = 1;
-    private const int CompanyCellId = 9;
-    private const int AuthorCellId = 110;
     private const int TechnicalDemandStyle = 2;
     private const int PlainTextComponent = 0;
     private const int NumberedParagraph = 1;
@@ -82,7 +81,7 @@ internal sealed class KompasDrawing : IDisposable
         using var undo = TryOpenUndoContainer(report);
         try
         {
-            if (options.Author != null || options.Company != null)
+            if (options.StampFields().Any())
                 ApplyBlock(report, "Основная надпись", () => WriteStamp(options));
 
             if (options.Roughness != null)
@@ -145,22 +144,24 @@ internal sealed class KompasDrawing : IDisposable
         using ComDispatch sheet = sheets.RequireObject("Item", 0);
         using ComDispatch stamp = sheet.GetObject("Stamp") ??
             throw new UserInputException("У первого листа нет основной надписи.");
-        using ComDispatch? author = options.Author != null ? stamp.RequireObject("Text", AuthorCellId) : null;
-        using ComDispatch? company = options.Company != null ? stamp.RequireObject("Text", CompanyCellId) : null;
-
-        author?.Set("Str", options.Author!);
-        company?.Set("Str", options.Company!);
-        // v23 can return false even when both cells were committed. Read the stamp again.
-        stamp.Call("Update");
-        using var stored = sheet.RequireObject("Stamp");
-        bool Matches(int id, string? value)
+        var fields = options.StampFields().ToArray();
+        var cells = new List<ComDispatch>();
+        try
         {
-            if (value == null) return true;
-            using var cell = stored.RequireObject("Text", id);
-            return cell.Get<string>("Str") == value;
+            // Resolve all requested cells before modifying any of them.
+            foreach (var field in fields) cells.Add(stamp.RequireObject("Text", field.Id));
+            for (int i = 0; i < fields.Length; i++) cells[i].Set("Str", fields[i].Value);
+            stamp.Call("Update");
         }
-        if (!Matches(AuthorCellId, options.Author) || !Matches(CompanyCellId, options.Company))
-            throw new UserInputException("КОМПАС не подтвердил заполнение выбранных граф.");
+        finally { foreach (var cell in cells) cell.Dispose(); }
+
+        using var stored = sheet.RequireObject("Stamp");
+        foreach (var field in fields)
+        {
+            using var cell = stored.RequireObject("Text", field.Id);
+            if (cell.Get<string>("Str") != field.Value)
+                throw new UserInputException("КОМПАС не подтвердил запись в графу «" + field.Label + "».");
+        }
     }
 
     private void WriteRoughness(Roughness setting)

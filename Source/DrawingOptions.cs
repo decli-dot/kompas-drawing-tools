@@ -76,6 +76,9 @@ internal sealed class DemandTemplate
     [DataMember(Order = 2, EmitDefaultValue = false)]
     public DemandEntry[]? Entries { get; set; }
 
+    [DataMember(Order = 3, EmitDefaultValue = false)]
+    public ProductFilter? Scope { get; set; }
+
     internal DemandEntry[] Contents => Entries ??
         throw new IOException("В шаблоне отсутствуют пункты.");
 
@@ -90,7 +93,7 @@ internal sealed class DemandTemplate
     {
         name = name.Trim();
         var entries = rows.Where(row => !string.IsNullOrWhiteSpace(row.Text))
-            .Select(row => new DemandEntry(row.Text.Trim(), row.Level, row.Numbered))
+            .Select(row => row.WithText(row.Text.Trim()))
             .Select(row => row.WithSentenceEnding())
             .ToArray();
         if (name.Length == 0 || entries.Length == 0)
@@ -195,6 +198,14 @@ internal sealed class DemandEntry
     [DataMember(Order = 2)]
     public bool Numbered { get; private set; }
 
+    [DataMember(Order = 3, EmitDefaultValue = false)]
+    public string? Steel { get; set; }
+
+    [DataMember(Order = 4, EmitDefaultValue = false)]
+    public string? Category { get; set; }
+
+    internal DemandEntry WithText(string text) => new DemandEntry(text, Level, Numbered) { Steel = Steel, Category = Category };
+
     internal DemandEntry WithSentenceEnding()
     {
         if (!Numbered || string.IsNullOrWhiteSpace(Text))
@@ -203,7 +214,7 @@ internal sealed class DemandEntry
         string text = Text.TrimEnd();
         if (".!?…:;".IndexOf(text[text.Length - 1]) >= 0)
             return this;
-        return new DemandEntry(text + ".", Level, Numbered);
+        return WithText(text + ".");
     }
 }
 
@@ -226,17 +237,31 @@ internal sealed class DrawingOptions
 {
     internal string? Author { get; set; }
     internal string? Company { get; set; }
+    internal string? CheckedBy { get; set; }
+    internal string? TechnicalControl { get; set; }
+    internal string? NormControl { get; set; }
+    internal string? ApprovedBy { get; set; }
+
+    internal IEnumerable<(int Id, string Label, string Value)> StampFields()
+    {
+        if (!string.IsNullOrWhiteSpace(Author)) yield return (110, "Разраб.", Author!);
+        if (!string.IsNullOrWhiteSpace(CheckedBy)) yield return (111, "Пров.", CheckedBy!);
+        if (!string.IsNullOrWhiteSpace(TechnicalControl)) yield return (112, "Т.контр.", TechnicalControl!);
+        if (!string.IsNullOrWhiteSpace(NormControl)) yield return (114, "Н.контр.", NormControl!);
+        if (!string.IsNullOrWhiteSpace(ApprovedBy)) yield return (115, "Утв.", ApprovedBy!);
+        if (!string.IsNullOrWhiteSpace(Company)) yield return (9, "Организация", Company!);
+    }
     internal Roughness? Roughness { get; set; }
     internal DemandTemplate? Template { get; set; }
     internal bool HasTechnicalCharacteristic { get; set; }
 
-    internal bool IsEmpty => Author == null && Company == null && Roughness == null && Template == null;
+    internal bool IsEmpty => !StampFields().Any() && Roughness == null && Template == null;
 }
 
 [DataContract]
 internal sealed class Preferences
 {
-    internal const int CurrentVersion = 4;
+    internal const int CurrentVersion = 5;
 
     [DataMember(Order = 0)]
     public int Version { get; set; } = CurrentVersion;
@@ -249,6 +274,12 @@ internal sealed class Preferences
 
     [DataMember(Order = 3)]
     public List<DemandTemplate> Templates { get; set; } = new List<DemandTemplate>();
+
+    [DataMember(Order = 4)] public bool RememberAuthor { get; set; }
+    [DataMember(Order = 5)] public List<FilterPreset> Presets { get; set; } = new List<FilterPreset>();
+    [DataMember(Order = 6, EmitDefaultValue = false)] public FilterPreset? LastPreset { get; set; }
+    [DataMember(Order = 7, EmitDefaultValue = false)] public string? RememberedDeveloper { get; set; }
+    internal Preferences Copy() => (Preferences)MemberwiseClone();
 }
 
 internal sealed class PreferencesStore
@@ -284,7 +315,7 @@ internal sealed class PreferencesStore
             template.Migrate(allNumbered: value.Version == 1);
             if (template.Contents.Length == 0)
                 throw new IOException("В шаблоне отсутствуют пункты.");
-            if (value.Version < Preferences.CurrentVersion)
+            if (value.Version < 4)
                 template.AddSentenceEndings();
             _ = template.GetParagraphs().ToArray();
         }
@@ -295,16 +326,20 @@ internal sealed class PreferencesStore
                 value.Templates.Select(template => template.Name), StringComparer.CurrentCultureIgnoreCase);
             value.Templates.AddRange(ReadBuiltInTemplates().Where(template => knownNames.Add(template.Name)));
         }
-        if (value.Version != Preferences.CurrentVersion)
+        if (value.Version < 5)
         {
-            value.Version = Preferences.CurrentVersion;
-            Save(value);
+            value.RememberAuthor = !string.IsNullOrWhiteSpace(value.Author);
+            value.RememberedDeveloper = value.RememberAuthor ? value.Author : null;
         }
+        value.Presets ??= new List<FilterPreset>();
+        value.Presets.RemoveAll(p => p?.Valid != true);
+        if (value.LastPreset?.Valid != true) value.LastPreset = null;
+        value.Version = Preferences.CurrentVersion;
 
         return value;
     }
 
-    private static List<DemandTemplate> ReadBuiltInTemplates()
+    internal static List<DemandTemplate> ReadBuiltInTemplates()
     {
         using Stream stream = typeof(PreferencesStore).Assembly
             .GetManifestResourceStream("KompasDrawingTools.DemandTemplates.json") ??

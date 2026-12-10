@@ -8,15 +8,17 @@ using static KompasDrawingTools.InterfaceStyle;
 
 namespace KompasDrawingTools;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
-    private readonly PreferencesStore store = new PreferencesStore(PreferencesStore.DefaultPath);
+    private readonly PreferencesStore store;
+    private readonly CatalogStore catalogStore;
     private readonly DemandFrameMonitor frameMonitor;
     private Preferences preferences = new Preferences();
     private bool preferencesAvailable = true;
     private string? preferencesError;
 
-    private readonly TextBox author = new TextBox { MaxLength = 256 };
+    private readonly ComboBox author = Choice();
+    private readonly OptionCheck rememberAuthor = new OptionCheck("Запомнить выбор");
     private readonly TextBox company = new TextBox { MaxLength = 256 };
     private readonly OptionCheck fillAuthor = new OptionCheck("Фамилия разработчика");
     private readonly OptionCheck fillCompany = new OptionCheck("Организация-разработчик");
@@ -38,17 +40,17 @@ internal sealed class MainForm : Form
     private readonly Label status = Caption("", Small, Muted);
     private readonly Label emptyPreview = Caption("", Body, Muted);
     private readonly RoughnessPreview symbolPreview = new RoughnessPreview { Dock = DockStyle.Fill, Margin = Padding.Empty };
-    private Button editTemplate = null!;
-    private Button deleteTemplate = null!;
-    private Button newTemplate = null!;
     private DemandTemplate? SelectedTemplate => template.SelectedItem as DemandTemplate;
 
-    internal MainForm()
+    internal MainForm() : this(new PreferencesStore(PreferencesStore.DefaultPath), new CatalogStore(CatalogStore.DefaultPath)) { }
+
+    internal MainForm(PreferencesStore store, CatalogStore catalogStore)
     {
-        Configure(this, "Инструменты для КОМПАС-3D v23", new Size(1024, 734), new Size(470, 460));
+        this.store = store; this.catalogStore = catalogStore;
+        Configure(this, "Инструменты для КОМПАС-3D v23", new Size(1050, 780), new Size(470, 460));
         StartPosition = FormStartPosition.CenterScreen;
         frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true));
-        FormClosed += (_, _) => frameMonitor.Dispose();
+        FormClosed += (_, _) => { frameMonitor.Dispose(); updateLifetime.Cancel(); updateLifetime.Dispose(); };
         LoadPreferences();
 
         var root = Grid(1, 3);
@@ -61,17 +63,25 @@ internal sealed class MainForm : Form
         root.Controls.Add(new DrawingWorkspace(BuildStamp(), BuildRoughness(), BuildDemands()), 0, 1);
         root.Controls.Add(BuildFooter(), 0, 2);
 
-        author.Text = preferences.Author ?? "";
+        active = preferences.LastPreset ?? new FilterPreset();
+        LoadCatalog();
         company.Text = preferences.Company ?? "";
-        fillAuthor.Checked = author.TextLength > 0;
+        fillAuthor.Checked = author.SelectedIndex >= 0;
         fillCompany.Checked = company.TextLength > 0;
-        BindToggle(fillAuthor, author);
         BindToggle(fillCompany, company);
-        ReloadTemplates();
+        rememberAuthor.Checked = preferences.RememberAuthor && author.SelectedIndex >= 0;
+        rememberAuthor.CheckedChanged += (_, _) => SaveIdentity();
+        author.SelectionChangeCommitted += (_, _) =>
+        {
+            fillAuthor.Checked = author.SelectedIndex >= 0;
+            if (rememberAuthor.Checked) SaveIdentity();
+        };
         WireRoughnessPreview();
+        SetFilter(active);
         Shown += (_, _) =>
         {
             RefreshDrawing();
+            _ = CheckUpdates(false);
             if (preferencesError != null) ShowError(preferencesError);
         };
     }
@@ -87,11 +97,14 @@ internal sealed class MainForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
         var title = Caption("Оформление чертежа", Title);
         layout.Controls.Add(title, 0, 0);
-        layout.SetColumnSpan(title, 3);
+        layout.SetColumnSpan(title, 2);
+        updates.Anchor = AnchorStyles.Right;
+        updates.Click += async (_, _) => await CheckUpdates(true);
+        layout.Controls.Add(updates, 2, 0);
         layout.Controls.Add(Caption(Glyph.Document, Icons, Muted), 0, 1);
         layout.Controls.Add(drawingName, 1, 1);
         var refresh = new CommandButton("Обновить", Glyph.Refresh) { Anchor = AnchorStyles.Right };
-        refresh.Click += (_, _) => RefreshDrawing();
+        refresh.Click += (_, _) => { RefreshCatalog(); RefreshDrawing(); };
         layout.Controls.Add(refresh, 2, 1);
         return layout;
     }
@@ -103,17 +116,17 @@ internal sealed class MainForm : Form
         return surface;
     }
 
-    private static Control SectionHeader(string title, OptionCheck toggle)
+    private static Control SectionHeader(string title, OptionCheck toggle, Font? font = null)
     {
         var row = Grid(2, 1);
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
-        row.Controls.Add(Caption(title, Section), 0, 0);
+        row.Controls.Add(Caption(title, font ?? Section), 0, 0);
         row.Controls.Add(toggle, 1, 0);
         return row;
     }
 
-    private static void Rows(TableLayoutPanel layout, params int[] heights)
+    internal static void Rows(TableLayoutPanel layout, params int[] heights)
     {
         foreach (int height in heights)
             layout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
@@ -121,21 +134,32 @@ internal sealed class MainForm : Form
 
     private Control BuildStamp()
     {
-        var layout = Grid(1, 5);
-        Rows(layout, 38, 27, 32, 31, 32);
+        var layout = Grid(1, 7);
+        Rows(layout, 34, 24, 32, 28, 25, 32, 40);
         layout.Controls.Add(Caption("Основная надпись", Section), 0, 0);
         layout.Controls.Add(fillAuthor, 0, 1);
-        layout.Controls.Add(new InputField(author, "Фамилия разработчика"), 0, 2);
-        layout.Controls.Add(fillCompany, 0, 3);
-        layout.Controls.Add(new InputField(company, "Организация-разработчик"), 0, 4);
+        layout.Controls.Add(new InputField(author, "Фамилия разработчика", "Выберите фамилию"), 0, 2);
+        layout.Controls.Add(rememberAuthor, 0, 3);
+        layout.Controls.Add(fillCompany, 0, 4);
+        layout.Controls.Add(new InputField(company, "Организация-разработчик"), 0, 5);
+        signatures.Anchor = AnchorStyles.Left;
+        signatures.Click += (_, _) =>
+        {
+            using var dialog = new SignatureDialog(catalog.Developers, signers);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            signers = dialog.Values;
+            ShowSignerCount();
+        };
+        layout.Controls.Add(signatures, 0, 6);
         return Card(layout);
     }
 
     private Control BuildRoughness()
     {
-        var layout = Grid(1, 7);
-        Rows(layout, 38, 24, 32, 30, 32, 38, 0);
+        var layout = Grid(1, 8);
+        Rows(layout, 38, 32, 24, 32, 30, 32, 34, 0);
         layout.Controls.Add(SectionHeader("Общая шероховатость", fillRoughness), 0, 0);
+        layout.Controls.Add(SectionHeader("На основе типа изделия", autoRough, Body), 0, 1);
         var fields = Grid(2, 2);
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
@@ -145,47 +169,45 @@ internal sealed class MainForm : Form
         var paramField = new InputField(parameter, "Параметр шероховатости") { Margin = new Padding(0, 0, 10, 0) };
         fields.Controls.Add(paramField, 0, 1);
         fields.Controls.Add(new InputField(value, "Значение шероховатости в микрометрах"), 1, 1);
-        layout.Controls.Add(fields, 0, 1);
+        layout.Controls.Add(fields, 0, 2);
         layout.SetRowSpan(fields, 2);
-        layout.Controls.Add(Caption("Способ получения поверхности", Small, Muted), 0, 3);
-        layout.Controls.Add(new InputField(sign, "Способ получения поверхности"), 0, 4);
-        layout.Controls.Add(brackets, 0, 5);
+        layout.Controls.Add(Caption("Способ получения поверхности", Small, Muted), 0, 4);
+        layout.Controls.Add(new InputField(sign, "Способ получения поверхности"), 0, 5);
+        layout.Controls.Add(brackets, 0, 6);
         var preview = new SurfacePanel(Preview, 4) { Dock = DockStyle.Fill, Padding = new Padding(3) };
         preview.Controls.Add(symbolPreview);
-        layout.Controls.Add(preview, 0, 6);
+        layout.Controls.Add(preview, 0, 7);
         return Card(layout);
     }
 
     private Control BuildDemands()
     {
-        var layout = Grid(1, 7);
-        Rows(layout, 38, 26, 32, 45, 33, 31, 0);
+        var layout = Grid(1, 8);
+        Rows(layout, 38, 40, 28, 23, 34, 39, 30, 0);
         layout.Controls.Add(SectionHeader("Технические требования", fillDemand), 0, 0);
-        layout.Controls.Add(Caption("Шаблон", Small, Muted), 0, 1);
+        var filter = new CommandButton("Подобрать по фильтрам") { Anchor = AnchorStyles.Left };
+        filter.Click += (_, _) => ChooseFilter();
+        var filterCommands = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false,
+            Padding = new Padding(0, 3, 0, 0) };
+        filterCommands.Controls.Add(filter); filterCommands.Controls.Add(rememberFilters);
+        rememberFilters.Click += (_, _) => RememberFilters();
+        layout.Controls.Add(filterCommands, 0, 1);
+        layout.Controls.Add(filterSummary, 0, 2);
+        layout.Controls.Add(Caption("Вариант шаблона", Small, Muted), 0, 3);
         template.DisplayMember = nameof(DemandTemplate.Name);
-        layout.Controls.Add(new InputField(template, "Шаблон технических требований", "Выберите шаблон"), 0, 2);
-        var commands = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false,
-            Padding = new Padding(0, 5, 0, 0) };
-        newTemplate = new CommandButton("Создать", Glyph.Add, CommandStyle.Quiet);
-        editTemplate = new CommandButton("Изменить", Glyph.Edit, CommandStyle.Quiet);
-        deleteTemplate = new CommandButton("Удалить", Glyph.Delete, CommandStyle.Quiet);
-        commands.Controls.AddRange(new Control[] { newTemplate, editTemplate, deleteTemplate });
-        layout.Controls.Add(commands, 0, 3);
-        layout.Controls.Add(technicalCharacteristic, 0, 4);
-        layout.Controls.Add(Caption("Предпросмотр", Strong), 0, 5);
+        layout.Controls.Add(new InputField(template, "Шаблон технических требований", "Выберите вариант"), 0, 4);
+        layout.Controls.Add(technicalCharacteristic, 0, 5);
+        layout.Controls.Add(Caption("Предпросмотр", Strong), 0, 6);
         var preview = new SurfacePanel(Surface, 4) { Dock = DockStyle.Fill, Padding = new Padding(14, 12, 8, 10) };
         preview.Controls.Add(demandPreview);
         demandPreview.SizeChanged += (_, _) => FitPreviewScrollbar();
         demandPreview.TextChanged += (_, _) => FitPreviewScrollbar();
         emptyPreview.TextAlign = ContentAlignment.MiddleCenter;
         preview.Controls.Add(emptyPreview);
-        layout.Controls.Add(preview, 0, 6);
+        layout.Controls.Add(preview, 0, 7);
 
-        newTemplate.Click += (_, _) => EditTemplate(null);
-        editTemplate.Click += (_, _) => EditTemplate(SelectedTemplate);
-        deleteTemplate.Click += (_, _) => DeleteTemplate();
         template.SelectedIndexChanged += (_, _) => UpdateDemandPreview();
-        template.SelectionChangeCommitted += (_, _) => fillDemand.Checked = SelectedTemplate != null;
+        template.SelectionChangeCommitted += (_, _) => CommitTemplateChoice();
         fillDemand.CheckedChanged += (_, _) => UpdateDemandPreview();
         technicalCharacteristic.CheckedChanged += (_, _) => UpdateDemandPreview();
         return Card(layout);
@@ -204,7 +226,7 @@ internal sealed class MainForm : Form
         return row;
     }
 
-    private static ComboBox Choice(bool editable = false) => new ComboBox
+    internal static ComboBox Choice(bool editable = false) => new ComboBox
     {
         DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList,
         IntegralHeight = false, MaxDropDownItems = 12, DropDownHeight = 324
@@ -231,7 +253,9 @@ internal sealed class MainForm : Form
         parameter.SelectedIndex = 0;
         sign.SelectedIndex = 0;
         value.Text = "6,3";
-        BindToggle(fillRoughness, parameter, value, sign, brackets);
+        autoRough.CheckedChanged += (_, _) => ToggleAutomaticRoughness();
+        fillRoughness.CheckedChanged += (_, _) => ConfigureRoughness();
+        ConfigureRoughness();
         sign.SelectedIndexChanged += (_, _) => UpdateRoughnessPreview();
         value.SelectedIndexChanged += (_, _) => UpdateRoughnessPreview();
         value.TextChanged += (_, _) => UpdateRoughnessPreview();
@@ -240,7 +264,7 @@ internal sealed class MainForm : Form
     }
 
     private void UpdateRoughnessPreview() =>
-        symbolPreview.SetSymbol(Roughness.PreviewText(parameter.Text, value.Text),
+        symbolPreview.SetSymbol(autoRough.Checked && active.Filter.AutoRa == null ? "" : Roughness.PreviewText(parameter.Text, value.Text),
             (RoughnessSign)sign.SelectedIndex, brackets.Checked);
 
     private void LoadPreferences()
@@ -249,35 +273,24 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             preferencesAvailable = false;
+            preferences.Templates = PreferencesStore.ReadBuiltInTemplates();
             preferencesError = "Не удалось прочитать настройки. Файл оставлен для восстановления." +
                 Environment.NewLine + PreferencesStore.DefaultPath + Environment.NewLine + ex.Message;
         }
     }
 
-    private void ReloadTemplates(DemandTemplate? selection = null)
-    {
-        template.Items.Clear();
-        template.Items.AddRange(preferences.Templates
-            .OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ToArray());
-        template.SelectedItem = selection;
-        template.DropDownWidth = Math.Max(template.Width, preferences.Templates
-            .Select(item => TextRenderer.MeasureText(item.Name, template.Font).Width + 42)
-            .DefaultIfEmpty(0).Max());
-        fillDemand.Checked = selection != null;
-        UpdateDemandPreview();
-    }
-
     private void UpdateDemandPreview()
     {
         DemandTemplate? selected = SelectedTemplate;
-        newTemplate.Enabled = preferencesAvailable;
-        editTemplate.Enabled = preferencesAvailable && selected != null;
-        deleteTemplate.Enabled = editTemplate.Enabled;
-        fillDemand.Enabled = selected != null;
+        rememberFilters.Enabled = preferencesAvailable && active.Filter.Complete && selected != null;
+        bool requiresFilters = selected != null && NeedsConditions(selected);
+        fillDemand.Enabled = selected != null && !requiresFilters;
+        if (!fillDemand.Enabled && fillDemand.Checked) fillDemand.Checked = false;
         technicalCharacteristic.Enabled = selected != null && fillDemand.Checked;
-        emptyPreview.Visible = selected == null;
-        emptyPreview.Text = template.Items.Count == 0 ? "Создайте первый шаблон требований." : "Выберите шаблон для предпросмотра.";
-        demandPreview.Visible = selected != null;
+        emptyPreview.Visible = selected == null || requiresFilters;
+        emptyPreview.Text = template.Items.Count == 0 ? "В каталоге нет требований для выбранных фильтров." : "Выберите вариант шаблона.";
+        if (requiresFilters) emptyPreview.Text = "Выберите материал и применимые фильтры изделия.";
+        demandPreview.Visible = selected != null && !requiresFilters;
         demandPreview.Text = selected == null ? "" : (technicalCharacteristic.Checked && fillDemand.Checked
             ? "Технические требования" + Environment.NewLine + Environment.NewLine : "") + selected.Preview;
     }
@@ -289,41 +302,6 @@ internal sealed class MainForm : Form
         bool overflow = (lastLine + 1) * demandPreview.Font.Height > demandPreview.ClientSize.Height;
         var bars = overflow ? ScrollBars.Vertical : ScrollBars.None;
         if (demandPreview.ScrollBars != bars) demandPreview.ScrollBars = bars;
-    }
-
-    private void EditTemplate(DemandTemplate? original)
-    {
-        using var dialog = new TemplateDialog(original, preferences.Templates);
-        if (dialog.ShowDialog(this) != DialogResult.OK)
-            return;
-
-        var next = preferences.Templates.ToList();
-        if (original != null)
-            next.Remove(original);
-        next.Add(dialog.Result!);
-        SaveTemplates(next, dialog.Result);
-    }
-
-    private void DeleteTemplate()
-    {
-        DemandTemplate? selected = SelectedTemplate;
-        if (selected == null || !ContentDialog.Ask(this, "Удалить шаблон?", $"«{selected.Name}» будет удалён из списка шаблонов.", "Удалить"))
-            return;
-
-        SaveTemplates(preferences.Templates.Where(item => item != selected).ToList(), null);
-    }
-
-    private void SaveTemplates(List<DemandTemplate> next, DemandTemplate? selection)
-    {
-        var changed = new Preferences { Author = author.Text.Trim(), Company = company.Text.Trim(), Templates = next };
-        try
-        {
-            store.Save(changed);
-            preferences = changed;
-            ReloadTemplates(selection);
-            SetStatus("Шаблоны сохранены.");
-        }
-        catch (Exception ex) { ShowError("Не удалось сохранить шаблоны." + Environment.NewLine + ex.Message); }
     }
 
     private void RefreshDrawing()
@@ -372,10 +350,7 @@ internal sealed class MainForm : Form
             try
             {
                 if (preferencesAvailable)
-                    store.Save(new Preferences
-                    {
-                        Author = author.Text.Trim(), Company = company.Text.Trim(), Templates = preferences.Templates
-                    });
+                    SavePreferences(p => p.Company = company.Text.Trim());
                 if (result.Errors.Count == 0)
                     SetStatus(result.Notes.Count > 0 ? string.Join(" ", result.Notes) : options.Template == null
                         ? "Изменения внесены. Сохраните чертёж в КОМПАСе."
@@ -394,10 +369,10 @@ internal sealed class MainForm : Form
     {
         var options = new DrawingOptions
         {
-            Author = fillAuthor.Checked ? RequiredText(author, "Укажите фамилию разработчика.") : null,
+            Author = fillAuthor.Checked ? author.SelectedItem as string ?? throw new UserInputException("Выберите фамилию разработчика из справочника.") : null,
+            CheckedBy = signers[0], TechnicalControl = signers[1], NormControl = signers[2], ApprovedBy = signers[3],
             Company = fillCompany.Checked ? RequiredText(company, "Укажите организацию-разработчика.") : null,
-            Roughness = fillRoughness.Checked ? new Roughness(parameter.Text, value.Text,
-                (RoughnessSign)sign.SelectedIndex, brackets.Checked) : null,
+            Roughness = ReadRoughness(),
             Template = fillDemand.Checked ? SelectedTemplate : null,
             HasTechnicalCharacteristic = technicalCharacteristic.Checked
         };
@@ -410,10 +385,7 @@ internal sealed class MainForm : Form
     private bool Confirm(string name, DrawingOptions options)
     {
         var lines = new List<string> { $"Первый лист чертежа «{name}»", "" };
-        if (options.Author != null)
-            lines.Add("Разраб. · " + options.Author);
-        if (options.Company != null)
-            lines.Add("Организация · " + options.Company);
+        foreach (var field in options.StampFields()) lines.Add(field.Label + " · " + field.Value);
         if (options.Roughness != null)
             lines.Add("Общая шероховатость · " + options.Roughness.Text + ", " +
                 sign.Text.ToLowerInvariant() + (options.Roughness.Brackets ? ", со знаком в скобках" : ""));
