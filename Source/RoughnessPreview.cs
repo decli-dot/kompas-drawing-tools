@@ -1,0 +1,79 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace KompasDrawingTools;
+
+internal sealed class RoughnessPreview : Control
+{
+    private string value = "";
+    private RoughnessSign sign;
+    private bool brackets;
+
+    internal RoughnessPreview()
+    {
+        BackColor = InterfaceStyle.Preview;
+        AccessibleName = "Предпросмотр обозначения шероховатости";
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+    }
+
+    internal void SetSymbol(string value, RoughnessSign sign, bool brackets)
+    {
+        this.value = value;
+        this.sign = sign;
+        this.brackets = brackets;
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (ClientSize.Height < 26 || ClientSize.Width < 40)
+            return;
+
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using var gost = new Font("GOST type A", 23, FontStyle.Italic, GraphicsUnit.Pixel);
+        using var fallback = new Font("Segoe UI", 21, FontStyle.Italic, GraphicsUnit.Pixel);
+        Font lettering = gost.Name.Equals("GOST type A", System.StringComparison.OrdinalIgnoreCase) ? gost : fallback;
+        using var bracketFont = new Font("Segoe UI", 17, FontStyle.Italic, GraphicsUnit.Pixel);
+        using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+        using var pen = new Pen(InterfaceStyle.Ink, 1.4f);
+        using var brush = new SolidBrush(InterfaceStyle.Ink);
+        float labelWidth = g.MeasureString(value, lettering, PointF.Empty, format).Width;
+        const float labelStart = 30;
+        float markStart = labelStart + labelWidth + 8;
+        float symbolWidth = markStart + (brackets ? 43 : 0);
+        float scale = System.Math.Min(1.55f, System.Math.Min((Width - 28) / symbolWidth, (Height - 14) / 38f));
+        g.TranslateTransform((Width - symbolWidth * scale) / 2f, (Height - 32 * scale) / 2f);
+        g.ScaleTransform(scale, scale);
+
+        DrawSign(g, pen, new PointF(0, 0), 1f, sign);
+        g.DrawString(value, lettering, brush, new PointF(labelStart, 4), format);
+        g.DrawLine(pen, 28, 0, symbolWidth, 0);
+        if (brackets)
+        {
+            g.DrawString("(", bracketFont, brush, new PointF(markStart, 7), format);
+            DrawSign(g, pen, new PointF(markStart + 9, 7), .72f, RoughnessSign.AnyMethod);
+            g.DrawString(")", bracketFont, brush, new PointF(markStart + 33, 7), format);
+        }
+    }
+
+    private static void DrawSign(Graphics g, Pen pen, PointF location, float scale, RoughnessSign form)
+    {
+        PointF At(float x, float y) => new PointF(location.X + scale * x, location.Y + scale * y);
+        PointF shortArm = At(0, 11);
+        PointF tip = At(11, 30);
+        PointF longArm = At(28, 0);
+        g.DrawLines(pen, new[] { shortArm, tip, longArm });
+        if (form == RoughnessSign.WithRemoval)
+            g.DrawLine(pen, shortArm, At(21.8f, 11));
+        if (form == RoughnessSign.WithoutRemoval)
+        {
+            PointF circle = At(5f, 12f);
+            g.DrawEllipse(pen, circle.X, circle.Y, 12 * scale, 12 * scale);
+        }
+    }
+}
