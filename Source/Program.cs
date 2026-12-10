@@ -14,8 +14,7 @@ internal static class Program
         using var instance = new Mutex(true, @"Local\KompasDrawingTools", out bool firstInstance);
         if (!firstInstance)
         {
-            MessageBox.Show("Приложение уже открыто.", "Инструменты для КОМПАС‑3D",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ContentDialog.Inform(null, "Инструменты для КОМПАС-3D", "Приложение уже открыто.");
             return;
         }
         Application.Run(new MainForm());

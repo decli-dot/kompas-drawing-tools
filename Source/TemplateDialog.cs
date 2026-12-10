@@ -3,12 +3,13 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
+using static KompasDrawingTools.InterfaceStyle;
 
 namespace KompasDrawingTools;
 
 internal sealed class TemplateDialog : Form
 {
-    private readonly TextBox name = MainForm.SingleLine();
+    private readonly TextBox name = new TextBox { MaxLength = 256 };
     private readonly DataGridView items;
     private readonly DataGridViewComboBoxColumn kind;
 
@@ -16,36 +17,36 @@ internal sealed class TemplateDialog : Form
 
     internal TemplateDialog(DemandTemplate? original, IReadOnlyCollection<DemandTemplate> existing)
     {
-        Text = original == null ? "Новый шаблон" : "Изменение шаблона";
-        Font = new Font("Segoe UI", 10f);
-        BackColor = InterfaceStyle.Canvas;
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(750, 500);
-        MinimumSize = new Size(625, 360);
+        string title = original == null ? "Новый шаблон" : "Изменение шаблона";
+        Configure(this, title, new Size(760, 536), new Size(530, 390));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
         MinimizeBox = false;
-        MaximizeBox = false;
 
-        var table = MainForm.Grid(1, 5);
-        table.Padding = new Padding(20, 17, 20, 10);
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var table = Grid(1, 6);
+        table.Padding = new Padding(24, 8, 24, 0);
         table.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+        table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        table.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
         Controls.Add(table);
-
-        table.Controls.Add(MainForm.Caption("Название шаблона", 10f, FontStyle.Bold), 0, 0);
-        name.AccessibleName = "Название шаблона";
+        table.Controls.Add(Caption(title, InterfaceStyle.Title), 0, 0);
+        table.Controls.Add(Caption("Название шаблона", Body), 0, 1);
         name.Text = original?.Name ?? "";
-        table.Controls.Add(name, 0, 1);
+        table.Controls.Add(new InputField(name, "Название шаблона"), 0, 2);
 
-        var hint = MainForm.Caption("Вводи текст пункта. В соседнем столбце задаётся уровень списка.", 9f,
-            color: InterfaceStyle.Muted);
-        hint.Anchor = AnchorStyles.Left;
-        table.Controls.Add(hint, 0, 2);
+        var toolbar = Grid(3, 1);
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        toolbar.Controls.Add(Caption("Пункты требований", Strong), 0, 0);
+        var paste = new CommandButton("Вставить строки", Glyph.Paste, CommandStyle.Quiet) { Anchor = AnchorStyles.Right };
+        var delete = new CommandButton("Удалить строку", Glyph.Delete, CommandStyle.Quiet) { Anchor = AnchorStyles.Right };
+        toolbar.Controls.Add(paste, 1, 0);
+        toolbar.Controls.Add(delete, 2, 0);
+        table.Controls.Add(toolbar, 0, 3);
 
         items = new DataGridView
         {
@@ -57,11 +58,17 @@ internal sealed class TemplateDialog : Form
             AccessibleName = "Пункты требований"
         };
         items.EnableHeadersVisualStyles = false;
-        items.ColumnHeadersDefaultCellStyle.BackColor = InterfaceStyle.Preview;
-        items.ColumnHeadersDefaultCellStyle.ForeColor = InterfaceStyle.Ink;
-        items.DefaultCellStyle.ForeColor = InterfaceStyle.Ink;
-        items.DefaultCellStyle.SelectionBackColor = InterfaceStyle.Preview;
-        items.DefaultCellStyle.SelectionForeColor = InterfaceStyle.Ink;
+        items.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
+        items.RowHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
+        items.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+        items.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Subtle, ForeColor = Ink,
+            Font = Strong, Padding = new Padding(5, 0, 0, 0), SelectionBackColor = Subtle, SelectionForeColor = Ink };
+        items.RowHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Subtle, ForeColor = Muted,
+            SelectionBackColor = Selection, SelectionForeColor = SelectionInk };
+        items.DefaultCellStyle.BackColor = Surface;
+        items.DefaultCellStyle.ForeColor = Ink;
+        items.DefaultCellStyle.SelectionBackColor = Selection;
+        items.DefaultCellStyle.SelectionForeColor = SelectionInk;
         items.DefaultCellStyle.Padding = new Padding(5, 4, 5, 4);
         items.Columns.Add(new DataGridViewTextBoxColumn
         {
@@ -72,7 +79,8 @@ internal sealed class TemplateDialog : Form
 
         kind = new DataGridViewComboBoxColumn
         {
-            HeaderText = "Нумерация", Width = 158, FlatStyle = FlatStyle.Flat,
+            HeaderText = "Нумерация", Width = 172, FlatStyle = FlatStyle.Flat,
+            DisplayStyleForCurrentCellOnly = true,
             SortMode = DataGridViewColumnSortMode.NotSortable
         };
         kind.Items.Add("Без номера");
@@ -92,20 +100,20 @@ internal sealed class TemplateDialog : Form
                 items.Rows[items.Rows.Add(line.Text, kind.Items[level])].Tag = line.Level;
             }
         }
-        table.Controls.Add(items, 0, 3);
+        var list = new SurfacePanel(Surface, 4) { Dock = DockStyle.Fill, Padding = new Padding(2) };
+        list.Controls.Add(items);
+        table.Controls.Add(list, 0, 4);
 
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false, Padding = new Padding(0, 11, 0, 0), Margin = new Padding(0),
-            BackColor = InterfaceStyle.Canvas };
-        var save = MainForm.ActionButton("Сохранить шаблон", primary: true);
-        var cancel = MainForm.ActionButton("Отмена");
-        var delete = MainForm.ActionButton("Удалить строку");
-        delete.Width = 124;
-        var paste = MainForm.ActionButton("Вставить строки");
-        paste.Width = 130;
-        cancel.DialogResult = DialogResult.Cancel;
-        actions.Controls.AddRange(new Control[] { save, cancel, delete, paste });
-        table.Controls.Add(actions, 0, 4);
+        var actions = Grid(3, 1);
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var save = new CommandButton("Сохранить шаблон", style: CommandStyle.Accent) { Anchor = AnchorStyles.Right };
+        var cancel = new CommandButton("Отмена") { Anchor = AnchorStyles.Right,
+            Margin = new Padding(8, 0, 0, 0), DialogResult = DialogResult.Cancel };
+        actions.Controls.Add(save, 1, 0);
+        actions.Controls.Add(cancel, 2, 0);
+        table.Controls.Add(actions, 0, 5);
         CancelButton = cancel;
         AcceptButton = save;
         ActiveControl = name;
@@ -140,7 +148,7 @@ internal sealed class TemplateDialog : Form
             }
             catch (UserInputException ex)
             {
-                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ContentDialog.Inform(this, "Проверьте шаблон", ex.Message);
             }
         };
     }

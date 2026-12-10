@@ -1,0 +1,308 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace KompasDrawingTools;
+
+internal sealed class SurfacePanel : Panel
+{
+    private readonly int radius;
+
+    internal SurfacePanel(Color color, int radius = 8)
+    {
+        this.radius = radius;
+        BackColor = color;
+        Margin = Padding.Empty;
+        DoubleBuffered = true;
+        ResizeRedraw = true;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(InterfaceStyle.Behind(this));
+        if (Width < 2 || Height < 2) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(radius));
+        using var fill = new SolidBrush(BackColor);
+        using var border = new Pen(InterfaceStyle.Border);
+        g.FillPath(fill, path);
+        g.DrawPath(border, path);
+    }
+}
+
+internal enum CommandStyle { Standard, Accent, Quiet }
+
+internal sealed class CommandButton : Button
+{
+    private readonly CommandStyle style;
+    private readonly string glyph;
+    private bool hovered, pressed;
+
+    internal CommandButton(string text, string glyph = "", CommandStyle style = CommandStyle.Standard)
+    {
+        this.style = style;
+        this.glyph = glyph;
+        Text = text;
+        Font = InterfaceStyle.Body;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        UseVisualStyleBackColor = false;
+        Margin = Padding.Empty;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.ResizeRedraw, true);
+        Size = GetPreferredSize(Size.Empty);
+    }
+
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        int text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+        return new Size(text + this.Dp((style == CommandStyle.Quiet ? 18 : 28) + (string.IsNullOrEmpty(glyph) ? 0 : 24)), this.Dp(34));
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Color bg = InterfaceStyle.Behind(this);
+        g.Clear(bg);
+        if (Width < 4 || Height < 4) return;
+        Color fill = style == CommandStyle.Accent ? InterfaceStyle.Accent : style == CommandStyle.Quiet ? bg : InterfaceStyle.Input;
+        Color ink = style == CommandStyle.Accent ? InterfaceStyle.OnAccent : InterfaceStyle.Ink;
+        if (!Enabled)
+        {
+            ink = InterfaceStyle.Disabled;
+            fill = style == CommandStyle.Quiet ? bg : InterfaceStyle.Subtle;
+        }
+        else if (hovered || pressed) fill = InterfaceStyle.Blend(fill, ink, pressed ? .12f : .06f);
+
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(4));
+        using var brush = new SolidBrush(fill);
+        g.FillPath(brush, path);
+        if (style != CommandStyle.Quiet || SystemInformation.HighContrast)
+        {
+            using var pen = new Pen(style == CommandStyle.Accent && Enabled ? fill : InterfaceStyle.InputBorder);
+            g.DrawPath(pen, path);
+        }
+
+        var flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        int text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+        int glyphSpan = glyph.Length == 0 ? 0 : this.Dp(24);
+        int x = Math.Max(this.Dp(5), (Width - glyphSpan - text) / 2);
+        if (glyph.Length != 0)
+            TextRenderer.DrawText(g, glyph, InterfaceStyle.Icons, new Rectangle(x, 0, this.Dp(18), Height), ink, flags | TextFormatFlags.HorizontalCenter);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(x + glyphSpan, 0, Math.Max(0, Width - x - glyphSpan - this.Dp(4)), Height),
+            ink, flags | TextFormatFlags.EndEllipsis);
+        if (Focused && ShowFocusCues)
+        {
+            using var ring = InterfaceStyle.Rounded(new RectangleF(3, 3, Width - 6, Height - 6), this.Dp(2));
+            using var pen = new Pen(ink, this.Dp(2));
+            g.DrawPath(pen, ring);
+        }
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovered = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovered = pressed = false; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); pressed = e.Button == MouseButtons.Left; Invalidate(); }
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); pressed = false; Invalidate(); }
+    protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Space) { pressed = true; Invalidate(); } }
+    protected override void OnKeyUp(KeyEventArgs e) { base.OnKeyUp(e); pressed = false; Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); pressed = false; Invalidate(); }
+}
+
+internal sealed class OptionCheck : CheckBox
+{
+    private readonly bool toggle;
+    private bool hovered;
+
+    internal OptionCheck(string label, bool toggle = false)
+    {
+        this.toggle = toggle;
+        Text = toggle ? "" : label;
+        AccessibleName = label;
+        Font = InterfaceStyle.Body;
+        Margin = Padding.Empty;
+        Dock = DockStyle.Fill;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        var bg = InterfaceStyle.Behind(this);
+        g.Clear(bg);
+        var state = g.Save();
+        float scale = DeviceDpi / 96f;
+        g.TranslateTransform(toggle ? Math.Max(0, Width - 44 * scale) / 2 : 0, Height / 2f);
+        g.ScaleTransform(scale, scale);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var ink = Enabled ? InterfaceStyle.Ink : InterfaceStyle.Disabled;
+        var accent = Enabled ? InterfaceStyle.Accent : InterfaceStyle.Disabled;
+        var edge = Checked ? accent : Enabled ? InterfaceStyle.Muted : InterfaceStyle.Disabled;
+        var fillColor = Checked ? accent : hovered && Enabled ? InterfaceStyle.Blend(bg, ink, .08f) : InterfaceStyle.Subtle;
+        using var fill = new SolidBrush(fillColor);
+        using var pen = new Pen(edge, 1.2f);
+        if (toggle)
+        {
+            using var track = InterfaceStyle.Rounded(new RectangleF(2, -9, 39, 18), 9);
+            g.FillPath(fill, track); g.DrawPath(pen, track);
+            using var thumb = new SolidBrush(Checked ? InterfaceStyle.OnAccent : edge);
+            float radius = hovered && Enabled ? 6.5f : 6f;
+            g.FillEllipse(thumb, (Checked ? 31.5f : 11.5f) - radius, -radius, radius * 2, radius * 2);
+        }
+        else
+        {
+            using var box = InterfaceStyle.Rounded(new RectangleF(1, -9, 18, 18), 3.5f);
+            g.FillPath(fill, box); g.DrawPath(pen, box);
+            if (Checked)
+            {
+                using var mark = new Pen(InterfaceStyle.OnAccent, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLines(mark, new[] { new PointF(4.8f, 0), new PointF(8.5f, 3.6f), new PointF(15.4f, -3.8f)});
+            }
+        }
+        g.Restore(state);
+        if (!toggle)
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(this.Dp(28), 0, Math.Max(1, Width - this.Dp(28)), Height), ink,
+                TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+        if (Focused && ShowFocusCues)
+            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -1, -1), ink, bg);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovered = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovered = false; Invalidate(); }
+    protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+}
+
+// The inner controls retain the native Windows editor, IME, drop-down and UI Automation roles.
+internal sealed class InputField : Panel
+{
+    private readonly Control input;
+    private readonly ComboBox? combo;
+    private readonly Panel viewport;
+    private readonly string placeholder;
+    private readonly Label? displayValue;
+
+    internal InputField(Control input, string name, string placeholder = "")
+    {
+        this.input = input;
+        this.placeholder = placeholder;
+        combo = input as ComboBox;
+        Dock = DockStyle.Fill;
+        Margin = Padding.Empty;
+        DoubleBuffered = true;
+        ResizeRedraw = true;
+        input.AccessibleName = name;
+        input.Font = InterfaceStyle.Body;
+        input.ForeColor = InterfaceStyle.Ink;
+        viewport = new Panel { Margin = Padding.Empty, TabStop = false };
+        Controls.Add(viewport);
+        viewport.Controls.Add(input);
+        if (combo != null)
+        {
+            combo.FlatStyle = FlatStyle.Flat;
+            combo.DrawMode = DrawMode.OwnerDrawFixed;
+            combo.DrawItem += DrawItem;
+            if (combo.DropDownStyle == ComboBoxStyle.DropDown)
+            {
+                // Paint the resting value in the field palette. Windows owns the editor whenever it has focus.
+                displayValue = new Label { Dock = DockStyle.Fill, Margin = Padding.Empty, UseMnemonic = false,
+                    TextAlign = ContentAlignment.MiddleLeft, Font = input.Font,
+                    AutoEllipsis = true, AccessibleRole = AccessibleRole.None };
+                viewport.Controls.Add(displayValue);
+                displayValue.BringToFront();
+                displayValue.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && input.Enabled) input.Focus(); };
+                combo.TextChanged += (_, _) => displayValue.Text = combo.Text;
+            }
+            combo.DropDown += (_, _) => SetColors();
+            combo.DropDownClosed += (_, _) => SetColors();
+        }
+        else if (input is TextBox box) box.BorderStyle = BorderStyle.None;
+        input.GotFocus += (_, _) => SetColors();
+        input.LostFocus += (_, _) => SetColors();
+        input.EnabledChanged += (_, _) => SetColors();
+        viewport.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) Open(); };
+        SetColors();
+    }
+
+    private void SetColors()
+    {
+        BackColor = viewport.BackColor = input.BackColor = input.Enabled ? InterfaceStyle.Input : InterfaceStyle.Subtle;
+        if (displayValue != null)
+        {
+            displayValue.BackColor = viewport.BackColor;
+            displayValue.Text = input.Text;
+            displayValue.ForeColor = input.Enabled ? InterfaceStyle.Ink : InterfaceStyle.Disabled;
+            displayValue.Visible = !input.Enabled || !input.ContainsFocus && combo?.DroppedDown != true;
+        }
+        Invalidate(true);
+    }
+
+    private void Open()
+    {
+        if (!input.Enabled) return;
+        input.Focus();
+        if (combo != null) combo.DroppedDown = !combo.DroppedDown;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) Open(); }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (viewport == null) return;
+        int h = Math.Min(Math.Max(1, Height - this.Dp(5)), input.Font.Height + this.Dp(4));
+        int left = this.Dp(10);
+        viewport.SetBounds(left, (Height - h) / 2, Math.Max(1, Width - left - this.Dp(combo == null ? 8 : 30)), h);
+        if (combo == null) input.SetBounds(0, (h - input.PreferredSize.Height) / 2, viewport.Width, input.PreferredSize.Height);
+        else
+        {
+            combo.ItemHeight = this.Dp(27);
+            combo.SetBounds(-this.Dp(3), (h - combo.PreferredHeight) / 2, viewport.Width + this.Dp(34), combo.PreferredHeight);
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(InterfaceStyle.Behind(this));
+        if (Width < 4 || Height < 4) return;
+        bool active = input.ContainsFocus || combo?.DroppedDown == true;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var shape = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(4));
+        using var fill = new SolidBrush(BackColor);
+        using var edge = new Pen(input.Enabled ? InterfaceStyle.InputBorder : InterfaceStyle.Border);
+        g.FillPath(fill, shape); g.DrawPath(edge, shape);
+        if (active || combo == null && input.Enabled)
+        {
+            using var bar = new Pen(active ? InterfaceStyle.Accent : InterfaceStyle.Muted, this.Dp(active ? 2 : 1));
+            g.DrawLine(bar, this.Dp(3), Height - bar.Width / 2, Width - this.Dp(3), Height - bar.Width / 2);
+        }
+        if (combo != null)
+            TextRenderer.DrawText(g, Glyph.Down, InterfaceStyle.Icons, new Rectangle(Width - this.Dp(28), 0, this.Dp(24), Height),
+                input.Enabled ? InterfaceStyle.Muted : InterfaceStyle.Disabled,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
+
+    private void DrawItem(object? sender, DrawItemEventArgs e)
+    {
+        if (combo == null || e.Bounds.Width <= 0) return;
+        bool face = (e.State & DrawItemState.ComboBoxEdit) != 0;
+        bool selected = (e.State & DrawItemState.Selected) != 0 && !face;
+        var bg = face ? BackColor : selected ? InterfaceStyle.Selection : InterfaceStyle.Surface;
+        var fg = !combo.Enabled || e.Index < 0 ? InterfaceStyle.Disabled : selected ? InterfaceStyle.SelectionInk : InterfaceStyle.Ink;
+        using var fill = new SolidBrush(bg);
+        e.Graphics.FillRectangle(fill, e.Bounds);
+        var rect = e.Bounds;
+        if (face) rect.Width = Math.Max(1, Math.Min(rect.Width, viewport.Width - combo.Left - rect.X - this.Dp(2)));
+        else
+        {
+            rect.X += this.Dp(10);
+            rect.Width = Math.Max(1, rect.Width - this.Dp(14));
+        }
+        string value = e.Index < 0 ? placeholder : combo.GetItemText(combo.Items[e.Index]);
+        TextRenderer.DrawText(e.Graphics, value, combo.Font, rect, fg, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+            TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}

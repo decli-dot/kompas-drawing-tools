@@ -1,59 +1,43 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Windows.Forms;
+using static KompasDrawingTools.InterfaceStyle;
 
 namespace KompasDrawingTools;
 
 internal sealed class MainForm : Form
 {
-    private static readonly Color Background = InterfaceStyle.Canvas;
-    private static readonly Color Ink = InterfaceStyle.Ink;
-    private static readonly Color Muted = InterfaceStyle.Muted;
-    private static readonly Color Error = Color.FromArgb(157, 42, 38);
-
     private readonly PreferencesStore store = new PreferencesStore(PreferencesStore.DefaultPath);
     private readonly DemandFrameMonitor frameMonitor;
     private Preferences preferences = new Preferences();
     private bool preferencesAvailable = true;
     private string? preferencesError;
 
-    private readonly TextBox author = SingleLine();
-    private readonly TextBox company = SingleLine();
-    private readonly CheckBox fillAuthor = Check("Разраб. · фамилия");
-    private readonly CheckBox fillCompany = Check("Организация-разработчик");
-    private readonly CheckBox fillRoughness = Check("Нанести обозначение");
-    private readonly ComboBox parameter = List();
-    private readonly ComboBox value = List(editable: true);
-    private readonly ComboBox sign = List();
-    private readonly CheckBox brackets = Check("Знак в скобках");
-    private readonly CheckBox fillDemand = Check("Вставить технические требования");
-    private readonly ComboBox template = List();
-    private readonly CheckBox technicalCharacteristic = Check("На чертеже есть техническая характеристика");
+    private readonly TextBox author = new TextBox { MaxLength = 256 };
+    private readonly TextBox company = new TextBox { MaxLength = 256 };
+    private readonly OptionCheck fillAuthor = new OptionCheck("Фамилия разработчика");
+    private readonly OptionCheck fillCompany = new OptionCheck("Организация-разработчик");
+    private readonly OptionCheck fillRoughness = new OptionCheck("Нанести обозначение шероховатости", toggle: true);
+    private readonly ComboBox parameter = Choice();
+    private readonly ComboBox value = Choice(editable: true);
+    private readonly ComboBox sign = Choice();
+    private readonly OptionCheck brackets = new OptionCheck("Знак в скобках");
+    private readonly OptionCheck fillDemand = new OptionCheck("Вставить технические требования", toggle: true);
+    private readonly ComboBox template = Choice();
+    private readonly OptionCheck technicalCharacteristic = new OptionCheck("На чертеже есть техническая характеристика");
     private readonly TextBox demandPreview = new TextBox
     {
-        Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
-        BackColor = InterfaceStyle.Preview, ForeColor = Ink, BorderStyle = BorderStyle.None,
+        Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.None,
+        BackColor = Surface, ForeColor = Ink, BorderStyle = BorderStyle.None, Font = Body,
         AccessibleName = "Предпросмотр технических требований"
     };
-
-    private readonly Label drawingName = new Label
-    {
-        AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-        ForeColor = Muted, Text = "Активный чертёж · подключение"
-    };
-    private readonly Label status = new Label
-    {
-        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
-        ForeColor = Muted
-    };
-
-    private readonly RoughnessPreview symbolPreview = new RoughnessPreview
-    {
-        Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 0)
-    };
-
+    private readonly Label drawingName = Caption("Подключение к КОМПАСу…", Body);
+    private readonly Label status = Caption("", Small, Muted);
+    private readonly Label emptyPreview = Caption("", Body, Muted);
+    private readonly RoughnessPreview symbolPreview = new RoughnessPreview { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private Button editTemplate = null!;
     private Button deleteTemplate = null!;
     private Button newTemplate = null!;
@@ -61,46 +45,20 @@ internal sealed class MainForm : Form
 
     internal MainForm()
     {
+        Configure(this, "Инструменты для КОМПАС-3D v23", new Size(1024, 734), new Size(470, 460));
+        StartPosition = FormStartPosition.CenterScreen;
         frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true));
         FormClosed += (_, _) => frameMonitor.Dispose();
-        Text = "Инструменты для КОМПАС‑3D";
-        BackColor = Background;
-        ForeColor = Ink;
-        Font = new Font("Segoe UI", 10f);
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        MinimumSize = new Size(800, 675);
-        ClientSize = new Size(1000, 695);
-        StartPosition = FormStartPosition.CenterScreen;
-
         LoadPreferences();
+
         var root = Grid(1, 3);
-        root.Padding = new Padding(24, 16, 24, 12);
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
+        root.Padding = new Padding(24, 8, 24, 0);
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 101));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
         Controls.Add(root);
         root.Controls.Add(BuildHeader(), 0, 0);
-
-        var tabs = new TabControl
-        {
-            Dock = DockStyle.Fill, Margin = new Padding(0), DrawMode = TabDrawMode.OwnerDrawFixed,
-            SizeMode = TabSizeMode.Fixed, ItemSize = new Size(229, 31), Appearance = TabAppearance.FlatButtons
-        };
-        tabs.DrawItem += (_, args) =>
-        {
-            using var tabColor = new SolidBrush(InterfaceStyle.Preview);
-            using var lineColor = new Pen(InterfaceStyle.Accent, 2);
-            args.Graphics.FillRectangle(tabColor, args.Bounds);
-            args.Graphics.DrawLine(lineColor, args.Bounds.Left, args.Bounds.Bottom - 1,
-                args.Bounds.Right, args.Bounds.Bottom - 1);
-            TextRenderer.DrawText(args.Graphics, tabs.TabPages[args.Index].Text, tabs.Font,
-                args.Bounds, Ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        };
-        var page = new TabPage("Заполнение основной надписи") { BackColor = Background, Padding = new Padding(4, 8, 4, 4) };
-        page.Controls.Add(BuildDrawingPage());
-        tabs.TabPages.Add(page);
-        root.Controls.Add(tabs, 0, 1);
+        root.Controls.Add(new DrawingWorkspace(BuildStamp(), BuildRoughness(), BuildDemands()), 0, 1);
         root.Controls.Add(BuildFooter(), 0, 2);
 
         author.Text = preferences.Author ?? "";
@@ -111,136 +69,117 @@ internal sealed class MainForm : Form
         BindToggle(fillCompany, company);
         ReloadTemplates();
         WireRoughnessPreview();
-
         Shown += (_, _) =>
         {
             RefreshDrawing();
-            if (preferencesError != null)
-                ShowError(preferencesError);
+            if (preferencesError != null) ShowError(preferencesError);
         };
     }
 
     private Control BuildHeader()
     {
-        var layout = Grid(2, 2);
+        var layout = Grid(3, 2);
+        layout.Padding = new Padding(0, 0, 0, 14);
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 26));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        var title = Caption("Оформление чертежа", 24f, FontStyle.Bold);
-        title.Dock = DockStyle.Fill;
-        title.Margin = new Padding(0);
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        var title = Caption("Оформление чертежа", Title);
         layout.Controls.Add(title, 0, 0);
-        layout.SetColumnSpan(title, 2);
-        drawingName.Margin = new Padding(0);
-        layout.Controls.Add(drawingName, 0, 1);
-        var refresh = ActionButton("Обновить");
-        refresh.Dock = DockStyle.Fill;
-        refresh.Margin = new Padding(0, 0, 0, 3);
+        layout.SetColumnSpan(title, 3);
+        layout.Controls.Add(Caption(Glyph.Document, Icons, Muted), 0, 1);
+        layout.Controls.Add(drawingName, 1, 1);
+        var refresh = new CommandButton("Обновить", Glyph.Refresh) { Anchor = AnchorStyles.Right };
         refresh.Click += (_, _) => RefreshDrawing();
-        layout.Controls.Add(refresh, 1, 1);
+        layout.Controls.Add(refresh, 2, 1);
         return layout;
     }
 
-    private Control BuildDrawingPage()
+    private static Control Card(TableLayoutPanel content)
     {
-        var items = Grid(2, 2);
-        items.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
-        items.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
-        items.RowStyles.Add(new RowStyle(SizeType.Absolute, 182));
-        items.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var stamp = BuildStamp();
-        stamp.Margin = new Padding(0, 0, 8, 8);
-        items.Controls.Add(stamp, 0, 0);
-        var rough = BuildRoughness();
-        rough.Margin = new Padding(0, 0, 8, 0);
-        items.Controls.Add(rough, 0, 1);
-        var demands = BuildDemands();
-        demands.Margin = new Padding(8, 0, 0, 0);
-        items.Controls.Add(demands, 1, 0);
-        items.SetRowSpan(demands, 2);
-        return items;
+        var surface = new SurfacePanel(Surface) { Padding = new Padding(16, 12, 16, 16) };
+        surface.Controls.Add(content);
+        return surface;
+    }
+
+    private static Control SectionHeader(string title, OptionCheck toggle)
+    {
+        var row = Grid(2, 1);
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
+        row.Controls.Add(Caption(title, Section), 0, 0);
+        row.Controls.Add(toggle, 1, 0);
+        return row;
+    }
+
+    private static void Rows(TableLayoutPanel layout, params int[] heights)
+    {
+        foreach (int height in heights)
+            layout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
     }
 
     private Control BuildStamp()
     {
-        var card = Card(1, 5);
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        card.Controls.Add(Caption("Основная надпись", 14f, FontStyle.Bold), 0, 0);
-        card.Controls.Add(fillAuthor, 0, 1);
-        author.AccessibleName = "Фамилия разработчика";
-        card.Controls.Add(author, 0, 2);
-        card.Controls.Add(fillCompany, 0, 3);
-        company.AccessibleName = "Организация-разработчик";
-        card.Controls.Add(company, 0, 4);
-        return card;
+        var layout = Grid(1, 5);
+        Rows(layout, 38, 27, 32, 31, 32);
+        layout.Controls.Add(Caption("Основная надпись", Section), 0, 0);
+        layout.Controls.Add(fillAuthor, 0, 1);
+        layout.Controls.Add(new InputField(author, "Фамилия разработчика"), 0, 2);
+        layout.Controls.Add(fillCompany, 0, 3);
+        layout.Controls.Add(new InputField(company, "Организация-разработчик"), 0, 4);
+        return Card(layout);
     }
 
     private Control BuildRoughness()
     {
-        var card = Card(2, 7);
-        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
-        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
-        card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-        AddFullRow(card, Caption("Общая шероховатость", 14f, FontStyle.Bold), 0);
-        AddFullRow(card, fillRoughness, 1);
-        card.Controls.Add(Caption("Параметр", 9f, color: Muted), 0, 2);
-        card.Controls.Add(Caption("Значение, мкм", 9f, color: Muted), 1, 2);
-
-        parameter.AccessibleName = "Параметр шероховатости";
-        value.AccessibleName = "Значение шероховатости в микрометрах";
-        sign.AccessibleName = "Способ образования поверхности";
-        parameter.Margin = new Padding(0, 0, 8, 3);
-        card.Controls.Add(parameter, 0, 3);
-        card.Controls.Add(value, 1, 3);
-        AddFullRow(card, sign, 4);
-        AddFullRow(card, brackets, 5);
-        AddFullRow(card, symbolPreview, 6);
-        return card;
+        var layout = Grid(1, 7);
+        Rows(layout, 38, 24, 32, 30, 32, 38, 0);
+        layout.Controls.Add(SectionHeader("Общая шероховатость", fillRoughness), 0, 0);
+        var fields = Grid(2, 2);
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+        Rows(fields, 24, 32);
+        fields.Controls.Add(Caption("Параметр", Small, Muted), 0, 0);
+        fields.Controls.Add(Caption("Значение, мкм", Small, Muted), 1, 0);
+        var paramField = new InputField(parameter, "Параметр шероховатости") { Margin = new Padding(0, 0, 10, 0) };
+        fields.Controls.Add(paramField, 0, 1);
+        fields.Controls.Add(new InputField(value, "Значение шероховатости в микрометрах"), 1, 1);
+        layout.Controls.Add(fields, 0, 1);
+        layout.SetRowSpan(fields, 2);
+        layout.Controls.Add(Caption("Способ получения поверхности", Small, Muted), 0, 3);
+        layout.Controls.Add(new InputField(sign, "Способ получения поверхности"), 0, 4);
+        layout.Controls.Add(brackets, 0, 5);
+        var preview = new SurfacePanel(Preview, 4) { Dock = DockStyle.Fill, Padding = new Padding(3) };
+        preview.Controls.Add(symbolPreview);
+        layout.Controls.Add(preview, 0, 6);
+        return Card(layout);
     }
 
     private Control BuildDemands()
     {
-        var card = Card(1, 8);
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-        card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-        card.Controls.Add(Caption("Технические требования", 14f, FontStyle.Bold), 0, 0);
-        card.Controls.Add(fillDemand, 0, 1);
-        card.Controls.Add(Caption("Шаблон", 9f, color: Muted), 0, 2);
-        template.AccessibleName = "Шаблон технических требований";
+        var layout = Grid(1, 7);
+        Rows(layout, 38, 26, 32, 45, 33, 31, 0);
+        layout.Controls.Add(SectionHeader("Технические требования", fillDemand), 0, 0);
+        layout.Controls.Add(Caption("Шаблон", Small, Muted), 0, 1);
         template.DisplayMember = nameof(DemandTemplate.Name);
-        card.Controls.Add(template, 0, 3);
-
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
-        newTemplate = ActionButton("Создать…");
-        editTemplate = ActionButton("Изменить…");
-        deleteTemplate = ActionButton("Удалить");
-        actions.Controls.AddRange(new Control[] { newTemplate, editTemplate, deleteTemplate });
-        card.Controls.Add(actions, 0, 4);
-        card.Controls.Add(technicalCharacteristic, 0, 5);
-        card.Controls.Add(Caption("Предпросмотр", 9f, color: Muted), 0, 6);
-        var previewFrame = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0),
-            Padding = new Padding(12), BackColor = InterfaceStyle.Preview };
-        previewFrame.Controls.Add(demandPreview);
-        card.Controls.Add(previewFrame, 0, 7);
+        layout.Controls.Add(new InputField(template, "Шаблон технических требований", "Выберите шаблон"), 0, 2);
+        var commands = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false,
+            Padding = new Padding(0, 5, 0, 0) };
+        newTemplate = new CommandButton("Создать", Glyph.Add, CommandStyle.Quiet);
+        editTemplate = new CommandButton("Изменить", Glyph.Edit, CommandStyle.Quiet);
+        deleteTemplate = new CommandButton("Удалить", Glyph.Delete, CommandStyle.Quiet);
+        commands.Controls.AddRange(new Control[] { newTemplate, editTemplate, deleteTemplate });
+        layout.Controls.Add(commands, 0, 3);
+        layout.Controls.Add(technicalCharacteristic, 0, 4);
+        layout.Controls.Add(Caption("Предпросмотр", Strong), 0, 5);
+        var preview = new SurfacePanel(Surface, 4) { Dock = DockStyle.Fill, Padding = new Padding(14, 12, 8, 10) };
+        preview.Controls.Add(demandPreview);
+        demandPreview.SizeChanged += (_, _) => FitPreviewScrollbar();
+        demandPreview.TextChanged += (_, _) => FitPreviewScrollbar();
+        emptyPreview.TextAlign = ContentAlignment.MiddleCenter;
+        preview.Controls.Add(emptyPreview);
+        layout.Controls.Add(preview, 0, 6);
 
         newTemplate.Click += (_, _) => EditTemplate(null);
         editTemplate.Click += (_, _) => EditTemplate(SelectedTemplate);
@@ -249,23 +188,27 @@ internal sealed class MainForm : Form
         template.SelectionChangeCommitted += (_, _) => fillDemand.Checked = SelectedTemplate != null;
         fillDemand.CheckedChanged += (_, _) => UpdateDemandPreview();
         technicalCharacteristic.CheckedChanged += (_, _) => UpdateDemandPreview();
-        return card;
+        return Card(layout);
     }
 
     private Control BuildFooter()
     {
-        var footer = Grid(2, 1);
-        footer.Padding = new Padding(0, 11, 0, 4);
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 194));
-        footer.Controls.Add(status, 0, 0);
-        var apply = ActionButton("Применить к чертежу", primary: true);
-        apply.Dock = DockStyle.Fill;
-        apply.Margin = new Padding(0, 2, 0, 3);
+        var row = Grid(2, 1);
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        status.Margin = new Padding(0, 0, 12, 0);
+        row.Controls.Add(status, 0, 0);
+        var apply = new CommandButton("Применить к чертежу", Glyph.Apply, CommandStyle.Accent) { Anchor = AnchorStyles.Right };
         apply.Click += (_, _) => Apply();
-        footer.Controls.Add(apply, 1, 0);
-        return footer;
+        row.Controls.Add(apply, 1, 0);
+        return row;
     }
+
+    private static ComboBox Choice(bool editable = false) => new ComboBox
+    {
+        DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList,
+        IntegralHeight = false, MaxDropDownItems = 12, DropDownHeight = 324
+    };
 
     private void WireRoughnessPreview()
     {
@@ -332,11 +275,20 @@ internal sealed class MainForm : Form
         deleteTemplate.Enabled = editTemplate.Enabled;
         fillDemand.Enabled = selected != null;
         technicalCharacteristic.Enabled = selected != null && fillDemand.Checked;
-        demandPreview.Text = selected == null
-            ? (template.Items.Count > 0 ? "Выбери готовый шаблон или создай свой." :
-                "Создай шаблон и добавь пункты технических требований.")
-            : (technicalCharacteristic.Checked && fillDemand.Checked
-                ? "Технические требования" + Environment.NewLine + Environment.NewLine : "") + selected.Preview;
+        emptyPreview.Visible = selected == null;
+        emptyPreview.Text = template.Items.Count == 0 ? "Создайте первый шаблон требований." : "Выберите шаблон для предпросмотра.";
+        demandPreview.Visible = selected != null;
+        demandPreview.Text = selected == null ? "" : (technicalCharacteristic.Checked && fillDemand.Checked
+            ? "Технические требования" + Environment.NewLine + Environment.NewLine : "") + selected.Preview;
+    }
+
+    private void FitPreviewScrollbar()
+    {
+        if (!demandPreview.IsHandleCreated || demandPreview.ClientSize.Height == 0) return;
+        int lastLine = demandPreview.GetLineFromCharIndex(demandPreview.TextLength);
+        bool overflow = (lastLine + 1) * demandPreview.Font.Height > demandPreview.ClientSize.Height;
+        var bars = overflow ? ScrollBars.Vertical : ScrollBars.None;
+        if (demandPreview.ScrollBars != bars) demandPreview.ScrollBars = bars;
     }
 
     private void EditTemplate(DemandTemplate? original)
@@ -355,8 +307,7 @@ internal sealed class MainForm : Form
     private void DeleteTemplate()
     {
         DemandTemplate? selected = SelectedTemplate;
-        if (selected == null || MessageBox.Show(this, $"Удалить шаблон «{selected.Name}»?", "Удаление шаблона",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        if (selected == null || !ContentDialog.Ask(this, "Удалить шаблон?", $"«{selected.Name}» будет удалён из списка шаблонов.", "Удалить"))
             return;
 
         SaveTemplates(preferences.Templates.Where(item => item != selected).ToList(), null);
@@ -380,8 +331,8 @@ internal sealed class MainForm : Form
         try
         {
             using var doc = KompasDrawing.Connect();
-            drawingName.Text = "Активный чертёж · " + doc.Name;
-            SetStatus("Выбери данные для первого листа.");
+            drawingName.Text = "Активный чертёж · " + DrawingName(doc);
+            SetStatus("Выберите данные для первого листа.");
         }
         catch (Exception ex)
         {
@@ -390,13 +341,21 @@ internal sealed class MainForm : Form
         }
     }
 
+    private static string DrawingName(KompasDrawing doc)
+    {
+        string name = doc.Name;
+        if (!string.IsNullOrWhiteSpace(name)) return name;
+        string filename = Path.GetFileName(doc.PathName);
+        return string.IsNullOrWhiteSpace(filename) ? "Чертёж без имени" : filename;
+    }
+
     private void Apply()
     {
         try
         {
             var options = ReadOptions();
             using var doc = KompasDrawing.Connect();
-            string name = doc.Name;
+            string name = DrawingName(doc);
             drawingName.Text = "Активный чертёж · " + name;
             if (!Confirm(name, options))
                 return;
@@ -419,13 +378,13 @@ internal sealed class MainForm : Form
                     });
                 if (result.Errors.Count == 0)
                     SetStatus(result.Notes.Count > 0 ? string.Join(" ", result.Notes) : options.Template == null
-                        ? "Изменения внесены. Сохрани чертёж в КОМПАСе."
-                        : "Проверь размещение требований на первом листе и сохрани чертёж.");
+                        ? "Изменения внесены. Сохраните чертёж в КОМПАСе."
+                        : "Проверьте размещение требований на первом листе и сохраните чертёж.");
             }
             catch (Exception ex)
             {
                 SetStatus("Чертёж обновлён. Не удалось запомнить поля основной надписи.", isError: true);
-                MessageBox.Show(this, ex.Message, "Сохранение настроек", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ContentDialog.Inform(this, "Сохранение настроек", ex.Message);
             }
         }
         catch (Exception ex) { ShowError(ex.Message); }
@@ -435,8 +394,8 @@ internal sealed class MainForm : Form
     {
         var options = new DrawingOptions
         {
-            Author = fillAuthor.Checked ? RequiredText(author, "Укажи фамилию разработчика.") : null,
-            Company = fillCompany.Checked ? RequiredText(company, "Укажи организацию-разработчика.") : null,
+            Author = fillAuthor.Checked ? RequiredText(author, "Укажите фамилию разработчика.") : null,
+            Company = fillCompany.Checked ? RequiredText(company, "Укажите организацию-разработчика.") : null,
             Roughness = fillRoughness.Checked ? new Roughness(parameter.Text, value.Text,
                 (RoughnessSign)sign.SelectedIndex, brackets.Checked) : null,
             Template = fillDemand.Checked ? SelectedTemplate : null,
@@ -444,7 +403,7 @@ internal sealed class MainForm : Form
         };
 
         if (options.IsEmpty)
-            throw new UserInputException("Отметь хотя бы один блок для заполнения.");
+            throw new UserInputException("Выберите хотя бы один блок для заполнения.");
         return options;
     }
 
@@ -463,11 +422,7 @@ internal sealed class MainForm : Form
             lines.Add($"Технические требования · {options.Template.Name}");
             lines.Add("Шаблон заменит текущие технические требования, если они есть.");
         }
-        lines.Add("");
-        lines.Add("Внести изменения?");
-        return MessageBox.Show(this, string.Join(Environment.NewLine, lines),
-            "Применение к чертежу", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        return ContentDialog.Ask(this, "Применить изменения?", string.Join(Environment.NewLine, lines), "Применить");
     }
 
     private void ShowResult(DrawingResult result)
@@ -479,13 +434,11 @@ internal sealed class MainForm : Form
         {
             lines.AddRange(result.Errors);
             if (result.UndoGrouped)
-                lines.Add("Проверь чертёж. Внесённые правки можно отменить в КОМПАСе командой Ctrl+Z.");
+                lines.Add("Проверьте чертёж. Внесённые правки можно отменить в КОМПАСе командой Ctrl+Z.");
         }
         bool hasErrors = result.Errors.Count > 0;
-        SetStatus(hasErrors ? "Проверь результат применения к чертежу." : "Изменения внесены.", hasErrors);
-        MessageBox.Show(this, string.Join(Environment.NewLine + Environment.NewLine, lines),
-            "Результат заполнения чертежа", MessageBoxButtons.OK,
-            hasErrors ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        SetStatus(hasErrors ? "Проверьте результат применения к чертежу." : "Изменения внесены.", hasErrors);
+        ContentDialog.Inform(this, "Результат заполнения чертежа", string.Join(Environment.NewLine + Environment.NewLine, lines));
     }
 
     private static string RequiredText(TextBox field, string message)
@@ -501,8 +454,8 @@ internal sealed class MainForm : Form
 
     private void ShowError(string message)
     {
-        SetStatus(message.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)[0], isError: true);
-        MessageBox.Show(this, message, "Инструменты для КОМПАС‑3D", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        SetStatus(message.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? message, isError: true);
+        ContentDialog.Inform(this, "Не удалось выполнить операцию", message);
     }
 
     private void SetStatus(string message, bool isError = false)
@@ -521,46 +474,5 @@ internal sealed class MainForm : Form
 
         toggle.CheckedChanged += (_, _) => Update();
         Update();
-    }
-
-    private static void AddFullRow(TableLayoutPanel table, Control control, int row)
-    {
-        table.Controls.Add(control, 0, row);
-        table.SetColumnSpan(control, table.ColumnCount);
-    }
-
-    internal static TableLayoutPanel Grid(int columns, int rows) =>
-        new TableLayoutPanel { ColumnCount = columns, RowCount = rows, Dock = DockStyle.Fill, Margin = new Padding(0) };
-
-    private static TableLayoutPanel Card(int columns, int rows)
-    {
-        return new DrawingCard { ColumnCount = columns, RowCount = rows,
-            Dock = DockStyle.Fill, Padding = new Padding(17, 13, 17, 13) };
-    }
-
-    internal static Label Caption(string text, float size, FontStyle style = FontStyle.Regular, Color? color = null) =>
-        new Label { Text = text, Font = new Font("Segoe UI", size, style), ForeColor = color ?? Ink,
-            AutoSize = true, Margin = new Padding(0), TextAlign = ContentAlignment.MiddleLeft };
-
-    private static CheckBox Check(string text) => new CheckBox
-    {
-        Text = text, AutoSize = true, Margin = new Padding(0), ForeColor = Ink, Anchor = AnchorStyles.Left
-    };
-
-    internal static TextBox SingleLine() => new TextBox
-    {
-        Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 0, 0, 3),
-        ForeColor = Ink, MaxLength = 256
-    };
-
-    private static ComboBox List(bool editable = false) => new ComboBox
-    {
-        Dock = DockStyle.Fill, DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList,
-        IntegralHeight = false, MaxDropDownItems = 12, Margin = new Padding(0, 0, 0, 3), ForeColor = Ink
-    };
-
-    internal static Button ActionButton(string label, bool primary = false)
-    {
-        return new DrawingButton(label, primary, primary ? 154 : 98);
     }
 }
