@@ -90,7 +90,7 @@ internal sealed class DemandTemplate
     {
         name = name.Trim();
         var entries = rows.Where(row => !string.IsNullOrWhiteSpace(row.Text))
-            .Select(row => new DemandEntry(ManualNumber.Replace(row.Text.Trim(), ""), row.Level, row.Numbered))
+            .Select(row => new DemandEntry(row.Text.Trim(), row.Level, row.Numbered))
             .Select(row => row.WithSentenceEnding())
             .ToArray();
         if (name.Length == 0 || entries.Length == 0)

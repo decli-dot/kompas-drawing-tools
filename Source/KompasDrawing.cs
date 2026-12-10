@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text.RegularExpressions;
@@ -16,13 +16,10 @@ internal sealed class KompasDrawing : IDisposable
     private const int TechnicalDemandStyle = 2;
     private const int PlainTextComponent = 0;
     private const int NumberedParagraph = 1;
-    private const int RestartNumbering = 2;
     private const int UnnumberedParagraph = 3;
     private const int CenterAlignment = 1;
+    private const int JustifiedAlignment = 3;
     private const double ParagraphIndent = 12.5;
-    private const double DefaultTextHeight = 5.0;
-    private const double DefaultLineStep = 7.0;
-    private const double TextEdgeAllowance = 1.0;
 
     private readonly ComDispatch document;
     private readonly ITypeLib typeLibrary;
@@ -34,6 +31,17 @@ internal sealed class KompasDrawing : IDisposable
     }
 
     internal string Name => document.Get<string>("Name");
+    internal string PathName => document.Get<string>("PathName");
+    internal bool Active => document.GetBool("Active");
+    internal object EventSource => document.RuntimeObject;
+    internal KompasDrawing Retain() => new KompasDrawing(document.Retain(), document.GetTypeLibrary());
+
+    internal static KompasDrawing FromEventSource(object source)
+    {
+        var doc = ComDispatch.FromRuntimeObject(source);
+        try { return new KompasDrawing(doc, doc.GetTypeLibrary()); }
+        catch { doc.Dispose(); throw; }
+    }
 
     internal static KompasDrawing Connect()
     {
@@ -142,9 +150,16 @@ internal sealed class KompasDrawing : IDisposable
 
         author?.Set("Str", options.Author!);
         company?.Set("Str", options.Company!);
-        RequireSuccess(stamp.Call("Update"), "обновление основной надписи");
-        if ((author != null && Compact(author.Get<string>("Str")) != Compact(options.Author!)) ||
-            (company != null && Compact(company.Get<string>("Str")) != Compact(options.Company!)))
+        // v23 can return false even when both cells were committed. Read the stamp again.
+        stamp.Call("Update");
+        using var stored = sheet.RequireObject("Stamp");
+        bool Matches(int id, string? value)
+        {
+            if (value == null) return true;
+            using var cell = stored.RequireObject("Text", id);
+            return cell.Get<string>("Str") == value;
+        }
+        if (!Matches(AuthorCellId, options.Author) || !Matches(CompanyCellId, options.Company))
             throw new UserInputException("КОМПАС не подтвердил заполнение выбранных граф.");
     }
 
@@ -190,242 +205,167 @@ internal sealed class KompasDrawing : IDisposable
             lines.Add(new DemandParagraph("Технические требования", null, 0));
         lines.AddRange(template.GetParagraphs());
 
-        using var drawing = OpenDrawingInterface();
-        using var legacy = new KompasLegacyDrawing(document);
         using var sheet = OpenFirstSheet();
         using var format = sheet.RequireObject("Format");
         int sheetFormat = format.GetInt("Format");
-        SheetRectangle usableSheet = ReadSheetBounds(sheet);
-        _ = TechnicalDemandLayout.ForSheet(sheetFormat, usableSheet, DefaultTextHeight);
+        SheetRectangle available = TechnicalDemandLayout.AvailableFrame(sheetFormat, ReadSheetBounds(sheet));
 
+        using var drawing = OpenDrawingInterface();
+        using var demand = drawing.RequireObject("TechnicalDemand");
+        using var text = demand.RequireObject("Text");
+        bool existed = demand.GetBool("IsCreated");
+        bool wasAutomatic = demand.GetBool("AutoPlacement");
+        double[]? oldBounds = existed && !wasAutomatic ? TechnicalDemandLayout.ReadBounds(demand) : null;
+
+        // A native copy also retains special signs, links and paragraph formatting on rollback.
+        using var scratch = existed ? CreateHiddenDrawing() : null;
         try
         {
-            using var demand = drawing.RequireObject("TechnicalDemand");
-            demand.Set("AutoPlacement", true);
-            ReplaceWithNumberedParagraphs(demand, lines, heading);
-        }
-        catch (Exception primary) when (primary is COMException || primary is UserInputException)
-        {
+            using var copy = scratch?.QueryInterface(ComDispatch.FindInterface(typeLibrary, "IDrawingDocument"));
+            using var copyDemand = copy?.RequireObject("TechnicalDemand");
+            using var oldText = copyDemand?.RequireObject("Text");
+            if (oldText != null)
+                RequireSuccess(oldText.Call("Assign", text), "копирование прежних ТТ");
+
             try
             {
-                using var demand = drawing.RequireObject("TechnicalDemand");
-                legacy.CreateTechnicalDemandText(demand, lines);
-            }
-            catch (Exception fallback) when (fallback is COMException || fallback is UserInputException)
-            {
-                throw NativeWriteError(primary, fallback);
-            }
-        }
-
-        double height;
-        using (var demand = drawing.RequireObject("TechnicalDemand"))
-        using (var text = demand.RequireObject("Text"))
-            height = MeasureTechnicalDemand(text, legacy, lines, heading);
-        SheetRectangle target = TechnicalDemandLayout.ForSheet(sheetFormat, usableSheet, height);
-
-        CommitFrame(drawing, legacy, target);
-        using (var demand = drawing.RequireObject("TechnicalDemand"))
-        {
-            // Geometry updates can rebuild the text. The final mutation writes native list paragraphs.
-            if (demand.GetBool("AutoPlacement"))
                 demand.Set("AutoPlacement", false);
-            ReplaceWithNumberedParagraphs(demand, lines, heading);
-        }
-        VerifyTechnicalDemand(drawing, lines, heading);
-        SheetRectangle saved = VerifyPlacement(drawing, legacy, target);
+                demand.Set("BlocksGabarits", available.Coordinates);
+                WriteParagraphs(text, lines, heading);
+                RequireSuccess(demand.Call("Update"), "запись технических требований");
+                SheetRectangle frame = TechnicalDemandLayout.Fit(demand, available);
 
-        report.Notes.Add($"ТТ · А{sheetFormat} · левая {saved.Left:0.##}, правая {saved.Right:0.##}, " +
-            $"нижняя {saved.Bottom:0.##}, верхняя {saved.Top:0.##} мм.");
+                using var stored = drawing.RequireObject("TechnicalDemand");
+                VerifyParagraphs(stored, lines, heading);
+                double[] saved = TechnicalDemandLayout.ReadBounds(stored);
+                if (stored.GetBool("AutoPlacement") || !frame.Matches(saved))
+                    throw new UserInputException("КОМПАС изменил размещение технических требований.");
+                report.DemandFrame = new DemandFrame(frame, text.GetInt("Count"));
+                report.Notes.Add($"ТТ · А{sheetFormat} · левая {saved[0]:0.##}, правая {saved[2]:0.##}, " +
+                    $"нижняя {saved[1]:0.##}, верхняя {saved[3]:0.##} мм.");
+            }
+            catch (Exception error) when (error is COMException || error is UserInputException)
+            {
+                if (oldText != null)
+                {
+                    RequireSuccess(text.Call("Assign", oldText), "восстановление прежнего текста");
+                    demand.Set("AutoPlacement", wasAutomatic);
+                    if (oldBounds != null)
+                        demand.Set("BlocksGabarits", oldBounds);
+                    RequireSuccess(demand.Call("Update"), "восстановление прежних ТТ");
+                }
+                else if (demand.GetBool("IsCreated"))
+                    RequireSuccess(demand.Call("Delete"), "отмена вставки ТТ");
+                throw;
+            }
+        }
+        finally { scratch?.Call("Close", 0); }
     }
 
-    private static void ReplaceWithNumberedParagraphs(ComDispatch demand, IReadOnlyList<DemandParagraph> lines, bool heading)
+    private static ComDispatch CreateHiddenDrawing()
     {
+        using var application = ConnectApplication();
+        using var documents = application.RequireObject("Documents");
+        return documents.Call("Add", DrawingDocumentType, false) as ComDispatch ??
+            throw new UserInputException("КОМПАС не создал временный документ для копирования прежних ТТ.");
+    }
+
+    internal void RefitEditedDemand(DemandFrame previous)
+    {
+        if (document.GetBool("ReadOnly")) return;
+        using var drawing = OpenDrawingInterface();
+        using var demand = drawing.RequireObject("TechnicalDemand");
+        if (!demand.GetBool("IsCreated") || demand.GetBool("AutoPlacement")) return;
+        double[] bounds = TechnicalDemandLayout.ReadBounds(demand);
+        // Respect a frame that the user has repositioned in the placement editor.
+        if (!previous.Rectangle.MatchesFirstPage(bounds)) return;
         using var text = demand.RequireObject("Text");
+        int rows = text.GetInt("Count");
+        if (bounds.Length == 4 && previous.Rows == rows) return;
+
+        using var sheet = OpenFirstSheet();
+        using var format = sheet.RequireObject("Format");
+        var available = TechnicalDemandLayout.AvailableFrame(format.GetInt("Format"), ReadSheetBounds(sheet));
         try
         {
-            if (text.GetInt("Count") > 0)
-                RequireSuccess(text.Call("Clear"), "очистка содержимого ТТ");
-            text.Set("Style", TechnicalDemandStyle);
-
-            bool firstNumbered = true;
-            for (int i = 0; i < lines.Count; i++)
-            {
-                using var line = text.Call("Add") as ComDispatch ??
-                    throw new UserInputException("КОМПАС не создал абзац ТТ.");
-                DemandParagraph paragraph = lines[i];
-                FormatParagraph(line, paragraph, heading && i == 0, firstNumbered);
-                using var item = line.Call("Add") as ComDispatch ??
-                    throw new UserInputException("КОМПАС не создал текст абзаца ТТ.");
-                item.Set("ItemType", PlainTextComponent);
-                item.Set("NewLine", true);
-                item.Set("Str", paragraph.Text);
-                RequireSuccess(item.Call("Update"), $"запись текста абзаца {i + 1}");
-                ApplyNativeListLevel(line, paragraph, firstNumbered);
-                if (paragraph.Number != null)
-                    firstNumbered = false;
-            }
-            CommitTechnicalDemand(demand);
+            previous.Rectangle = TechnicalDemandLayout.Fit(demand, available);
+            previous.Rows = text.GetInt("Count");
         }
-        catch (Exception error) when (error is COMException || error is UserInputException)
+        catch (Exception e) when (e is COMException || e is UserInputException)
         {
-            // Restore the complete template if the installed API rejects incremental paragraph creation.
-            using var restored = demand.RequireObject("Text");
-            restored.Set("Style", TechnicalDemandStyle);
-            restored.Set("Str", string.Join("\r\n", lines.Select(line => line.Text)));
-            if (restored.GetInt("Count") != lines.Count)
-                throw new UserInputException("КОМПАС не создал отдельные абзацы ТТ.");
-
-            bool firstNumbered = true;
-            for (int i = 0; i < lines.Count; i++)
-            {
-                using var line = restored.RequireObject("TextLine", i);
-                using (var item = line.RequireObject("TextItem", 0))
-                {
-                    if (!item.GetBool("NewLine"))
-                    {
-                        item.Set("NewLine", true);
-                        RequireSuccess(item.Call("Update"), $"обновление начала абзаца {i + 1}");
-                    }
-                }
-                FormatParagraph(line, lines[i], heading && i == 0, firstNumbered);
-                if (lines[i].Number != null)
-                    firstNumbered = false;
-            }
-            CommitTechnicalDemand(demand);
+            demand.Set("BlocksGabarits", bounds);
+            RequireSuccess(demand.Call("Update"), "восстановление границ ТТ");
+            throw;
         }
     }
 
-    private static void FormatParagraph(ComDispatch line, DemandParagraph paragraph, bool heading, bool firstNumbered)
+    private static void WriteParagraphs(ComDispatch text, IReadOnlyList<DemandParagraph> lines, bool heading)
     {
-        line.Set("Style", TechnicalDemandStyle);
-        line.Set("LeftEdge", 0.0);
-        line.Set("IndentedLine", heading ? 0.0 : ParagraphIndent);
-        if (heading)
-            line.Set("Align", CenterAlignment);
-        ApplyNativeListLevel(line, paragraph, firstNumbered);
-    }
-
-    private static void ApplyNativeListLevel(ComDispatch line, DemandParagraph paragraph, bool firstNumbered)
-    {
-        line.Set("Level", paragraph.Number == null ? 0 : paragraph.Level);
-        line.Set("Numbering", paragraph.Number == null ? UnnumberedParagraph :
-            firstNumbered ? RestartNumbering : NumberedParagraph);
-    }
-
-    private static void VerifyTechnicalDemand(ComDispatch drawing, IReadOnlyList<DemandParagraph> lines, bool heading)
-    {
-        using ComDispatch stored = drawing.RequireObject("TechnicalDemand");
-        VerifyCreated(stored);
-
-        using ComDispatch text = stored.RequireObject("Text");
-        if (text.GetInt("Count") != lines.Count)
-            throw new UserInputException("Число абзацев ТТ в чертеже отличается от числа абзацев шаблона.");
-
-        bool firstNumbered = true;
+        if (text.GetInt("Count") > 0)
+            RequireSuccess(text.Call("Clear"), "очистка содержимого ТТ");
+        text.Set("Style", TechnicalDemandStyle);
         for (int i = 0; i < lines.Count; i++)
         {
-            using ComDispatch line = text.RequireObject("TextLine", i);
-            DemandParagraph expected = lines[i];
-            int numbering = line.GetInt("Numbering");
-            double indent = line.Get<double>("IndentedLine");
-            bool numbered = numbering == NumberedParagraph || (firstNumbered && numbering == RestartNumbering);
-            if (Compact(line.Get<string>("Str")) != Compact(expected.Text) ||
-                (expected.Number != null && (!numbered || line.GetInt("Level") != expected.Level)) ||
-                (expected.Number == null && numbering != UnnumberedParagraph && numbering != 0) ||
-                !SheetRectangle.Close(indent, heading && i == 0 ? 0.0 : ParagraphIndent))
-                throw new UserInputException($"КОМПАС не подтвердил текст, уровень списка или красную строку в абзаце {i + 1}.");
-            if (expected.Number != null)
-                firstNumbered = false;
+            var paragraph = lines[i];
+            bool title = heading && i == 0;
+            using var line = text.Call("Add") as ComDispatch ??
+                throw new UserInputException("КОМПАС не создал абзац ТТ.");
+            using var item = line.Call("Add") as ComDispatch ??
+                throw new UserInputException("КОМПАС не создал текст абзаца ТТ.");
+            item.Set("ItemType", PlainTextComponent);
+            item.Set("NewLine", true);
+            item.Set("Str", paragraph.Text);
+            RequireSuccess(item.Call("Update"), $"запись текста абзаца {i + 1}");
+            line.Set("Style", TechnicalDemandStyle);
+            line.Set("Level", paragraph.Number == null ? 0 : paragraph.Level);
+            line.Set("Numbering", paragraph.Number == null ? UnnumberedParagraph : NumberedParagraph);
+            line.Set("Align", title ? CenterAlignment : JustifiedAlignment);
+            line.Set("LeftEdge", 0.0);
+            line.Set("IndentedLine", title ? 0.0 : ParagraphIndent);
         }
     }
 
-    private static void VerifyCreated(ComDispatch demand)
+    private static void VerifyParagraphs(ComDispatch demand, IReadOnlyList<DemandParagraph> expected, bool heading)
     {
         if (!demand.GetBool("IsCreated"))
-            throw new UserInputException("КОМПАС не отобразил блок технических требований в чертеже.");
-    }
-
-    private static void CommitTechnicalDemand(ComDispatch demand)
-    {
-        RequireSuccess(demand.Call("Update"), "обновление технических требований");
-        VerifyCreated(demand);
-    }
-
-    private static void CommitFrame(ComDispatch drawing, KompasLegacyDrawing legacy, SheetRectangle target)
-    {
-        try
+            throw new UserInputException("КОМПАС не создал технические требования.");
+        using var text = demand.RequireObject("Text");
+        int index = -1;
+        var content = new StringBuilder();
+        void CheckText()
         {
-            using var demand = drawing.RequireObject("TechnicalDemand");
-            var currentBounds = legacy.ReadTechnicalDemandBounds();
-            if (demand.Get<object>("BlocksGabarits") is Array layout &&
-                TechnicalDemandLayout.EncodeLike(layout, currentBounds, target) is Array encoded)
+            if (index >= 0 && !string.Equals(content.ToString(), expected[index].Text, StringComparison.Ordinal))
+                throw new UserInputException($"Текст абзаца {index + 1} в чертеже отличается от шаблона.");
+        }
+        int rows = text.GetInt("Count");
+        for (int row = 0; row < rows; row++)
+        {
+            using var line = text.RequireObject("TextLine", row);
+            int items = line.GetInt("Count");
+            for (int j = 0; j < items; j++)
             {
-                demand.Set("AutoPlacement", false);
-                demand.Set("BlocksGabarits", encoded);
-                CommitTechnicalDemand(demand);
-                VerifyPlacement(drawing, legacy, target);
-                return;
+                using var item = line.RequireObject("TextItem", j);
+                // Automatic wrapping yields another ITextLine, with NewLine=false on its first item.
+                if (j == 0 && item.GetBool("NewLine"))
+                {
+                    CheckText();
+                    content.Clear();
+                    if (++index >= expected.Count)
+                        throw new UserInputException("В чертеже появились лишние абзацы ТТ.");
+                    var paragraph = expected[index];
+                    int numbering = line.GetInt("Numbering");
+                    bool listOK = paragraph.Number == null ? numbering == 0 || numbering == UnnumberedParagraph :
+                        numbering == NumberedParagraph && line.GetInt("Level") == paragraph.Level;
+                    double indent = heading && index == 0 ? 0.0 : ParagraphIndent;
+                    if (!listOK || !SheetRectangle.Close(line.Get<double>("IndentedLine"), indent))
+                        throw new UserInputException($"КОМПАС изменил нумерацию или красную строку абзаца {index + 1}.");
+                }
+                content.Append(item.Get<string>("Str"));
             }
         }
-        catch (COMException) { }
-        catch (UserInputException) { }
-
-        legacy.SetTechnicalDemandBounds(target);
-    }
-
-    private double MeasureTechnicalDemand(ComDispatch text, KompasLegacyDrawing legacy,
-        IReadOnlyList<DemandParagraph> lines, bool heading)
-    {
-        const double nextWidth = TechnicalDemandLayout.Width - TextEdgeAllowance * 2;
-        Guid fontInterface = ComDispatch.FindInterface(typeLibrary, "ITextFont");
-        double height = 0;
-        for (int i = 0; i < lines.Count; i++)
-        {
-            using ComDispatch paragraph = text.RequireObject("TextLine", i);
-            double step = paragraph.Get<double>("Step");
-            if (!(step > 0) || double.IsInfinity(step))
-                step = DefaultLineStep;
-            double glyphHeight = ReadGlyphHeight(paragraph, fontInterface);
-            double before = Math.Max(0, paragraph.Get<double>("StepBeforeParagraph"));
-            double after = Math.Max(0, paragraph.Get<double>("StepAfterParagraph"));
-            double firstWidth = heading && i == 0 ? nextWidth : nextWidth - ParagraphIndent;
-            int rows = TechnicalDemandLayout.CountWrappedLines(lines[i].DisplayText, firstWidth, nextWidth,
-                part =>
-                {
-                    double measured = legacy.MeasureText(part, TechnicalDemandStyle);
-                    return measured > 0 && !double.IsInfinity(measured) ? measured : part.Length * glyphHeight * .65;
-                });
-            height += TechnicalDemandLayout.ParagraphHeight(rows, step, glyphHeight, before, after,
-                last: i == lines.Count - 1);
-        }
-        return height;
-    }
-
-    private static double ReadGlyphHeight(ComDispatch paragraph, Guid fontInterface)
-    {
-        try
-        {
-            using ComDispatch item = paragraph.RequireObject("TextItem", 0);
-            using ComDispatch font = item.QueryInterface(fontInterface);
-            double height = font.Get<double>("Height");
-            if (height > 0 && !double.IsInfinity(height))
-                return height;
-        }
-        catch (COMException) { }
-        return DefaultTextHeight;
-    }
-
-    private static SheetRectangle VerifyPlacement(ComDispatch drawing, KompasLegacyDrawing legacy, SheetRectangle target)
-    {
-        using var stored = drawing.RequireObject("TechnicalDemand");
-        var saved = legacy.ReadTechnicalDemandBounds();
-        if (saved.Count != 1)
-            throw new UserInputException($"КОМПАС разместил ТТ в нескольких рамках ({saved.Count}). Для выбранного шаблона проверь формат листа.");
-        SheetRectangle frame = saved[0];
-        if (stored.GetBool("AutoPlacement") || !frame.MatchesPlacement(target))
-            throw new UserInputException($"КОМПАС вернул другие границы ТТ. Левая {frame.Left:0.##}, " +
-                $"правая {frame.Right:0.##}, нижняя {frame.Bottom:0.##}, верхняя {frame.Top:0.##} мм.");
-        return frame;
+        CheckText();
+        if (index + 1 != expected.Count)
+            throw new UserInputException("Число абзацев ТТ в чертеже отличается от шаблона.");
     }
 
     private ComDispatch OpenFirstSheet()
@@ -469,6 +409,7 @@ internal sealed class KompasDrawing : IDisposable
 
 internal sealed class DrawingResult
 {
+    internal DemandFrame? DemandFrame { get; set; }
     internal List<string> Completed { get; } = new List<string>();
     internal List<string> Errors { get; } = new List<string>();
     internal List<string> Notes { get; } = new List<string>();

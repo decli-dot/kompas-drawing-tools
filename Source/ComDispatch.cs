@@ -51,6 +51,19 @@ internal sealed class ComDispatch : IDisposable
 
     internal ComDispatch QueryInterface(Guid id) => QueryInterface(pointer, id);
 
+    internal object RuntimeObject => Marshal.GetObjectForIUnknown(pointer);
+
+    // Marshal supplies a proxy for the calling apartment. Raw interface pointers
+    // retained by the WinForms thread cannot be used in a KOMPAS event callback.
+    internal static ComDispatch FromRuntimeObject(object value) =>
+        new ComDispatch(Marshal.GetIDispatchForObject(value));
+
+    internal ComDispatch Retain()
+    {
+        Marshal.AddRef(pointer);
+        return new ComDispatch(pointer);
+    }
+
     private static ComDispatch QueryInterface(IntPtr value, Guid id)
     {
         CheckResult(Marshal.QueryInterface(value, ref id, out IntPtr queried), "QueryInterface");

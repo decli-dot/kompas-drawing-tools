@@ -38,7 +38,7 @@ internal sealed class RoughnessPreview : Control
         using var gost = new Font("GOST type A", 23, FontStyle.Italic, GraphicsUnit.Pixel);
         using var fallback = new Font("Segoe UI", 21, FontStyle.Italic, GraphicsUnit.Pixel);
         Font lettering = gost.Name.Equals("GOST type A", System.StringComparison.OrdinalIgnoreCase) ? gost : fallback;
-        using var bracketFont = new Font("Segoe UI", 17, FontStyle.Italic, GraphicsUnit.Pixel);
+        using var bracketFont = new Font(lettering.FontFamily, 26, FontStyle.Italic, GraphicsUnit.Pixel);
         using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
         using var pen = new Pen(InterfaceStyle.Ink, 1.4f);
         using var brush = new SolidBrush(InterfaceStyle.Ink);
@@ -55,9 +55,9 @@ internal sealed class RoughnessPreview : Control
         g.DrawLine(pen, 28, 0, symbolWidth, 0);
         if (brackets)
         {
-            g.DrawString("(", bracketFont, brush, new PointF(markStart, 7), format);
+            g.DrawString("(", bracketFont, brush, new PointF(markStart - 2, 2), format);
             DrawSign(g, pen, new PointF(markStart + 9, 7), .72f, RoughnessSign.AnyMethod);
-            g.DrawString(")", bracketFont, brush, new PointF(markStart + 33, 7), format);
+            g.DrawString(")", bracketFont, brush, new PointF(markStart + 30, 2), format);
         }
     }
 

@@ -14,6 +14,7 @@ internal sealed class MainForm : Form
     private static readonly Color Error = Color.FromArgb(157, 42, 38);
 
     private readonly PreferencesStore store = new PreferencesStore(PreferencesStore.DefaultPath);
+    private readonly DemandFrameMonitor frameMonitor;
     private Preferences preferences = new Preferences();
     private bool preferencesAvailable = true;
     private string? preferencesError;
@@ -60,6 +61,8 @@ internal sealed class MainForm : Form
 
     internal MainForm()
     {
+        frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true));
+        FormClosed += (_, _) => frameMonitor.Dispose();
         Text = "Инструменты для КОМПАС‑3D";
         BackColor = Background;
         ForeColor = Ink;
@@ -399,6 +402,8 @@ internal sealed class MainForm : Form
                 return;
 
             DrawingResult result = doc.Apply(options);
+            if (result.DemandFrame != null)
+                frameMonitor.Watch(doc, result.DemandFrame);
             if (result.Errors.Count > 0)
                 ShowResult(result);
 

@@ -1,7 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text.RegularExpressions;
 
 namespace KompasDrawingTools;
 
@@ -19,148 +16,80 @@ internal readonly struct SheetRectangle
     internal double Bottom { get; }
     internal double Right { get; }
     internal double Top { get; }
-    internal double Width => Right - Left;
     internal double Height => Top - Bottom;
 
-    internal bool IsValid => Width > 0 && Height > 0 &&
-        !double.IsInfinity(Width) && !double.IsInfinity(Height);
-
-    internal bool MatchesPlacement(SheetRectangle value) => Width > 0 && Height > 0 &&
-        Close(Left, value.Left) && Close(Bottom, value.Bottom) && Close(Right, value.Right) &&
-        Close(Top, value.Top);
-
+    // API 7 returns four doubles per page, in sheet coordinates.
+    internal double[] Coordinates => new[] { Left, Bottom, Right, Top };
+    internal SheetRectangle WithHeight(double height) => new SheetRectangle(Left, Bottom, Right, Bottom + height);
     internal static bool Close(double left, double right) => Math.Abs(left - right) < 0.01;
+    internal bool Matches(double[] values) => values.Length == 4 && MatchesFirstPage(values);
+    internal bool MatchesFirstPage(double[] values) => values.Length >= 4 && Close(Left, values[0]) &&
+        Close(Bottom, values[1]) && Close(Right, values[2]) && Close(Top, values[3]);
+}
+
+internal sealed class DemandFrame
+{
+    internal DemandFrame(SheetRectangle rectangle, int rows)
+    {
+        Rectangle = rectangle;
+        Rows = rows;
+    }
+
+    internal SheetRectangle Rectangle { get; set; }
+    internal int Rows { get; set; }
 }
 
 internal static class TechnicalDemandLayout
 {
-    internal const double Width = 185.0;
-    internal const int FormatA3 = 3;
-    internal const int FormatA4 = 4;
-
-    internal static double ParagraphHeight(int rows, double lineStep, double glyphHeight,
-        double before, double after, bool last)
+    internal static SheetRectangle AvailableFrame(int format, SheetRectangle inside)
     {
-        // KOMPAS reports line-to-line pitch. The last row has no extra pitch below its letters.
-        return before + (last ? (rows - 1) * lineStep + glyphHeight : rows * lineStep + after);
-    }
-
-    internal static SheetRectangle ForSheet(int format, SheetRectangle usableSheet, double textHeight)
-    {
-        if (!usableSheet.IsValid || !(textHeight > 0) || double.IsInfinity(textHeight))
-            throw new UserInputException("Не удалось определить границы первого листа или высоту ТТ.");
-
-        SheetRectangle frame;
+        double left, bottom;
         switch (format)
         {
-            case FormatA4:
-                frame = new SheetRectangle(20, 70, 205, 70 + textHeight);
-                break;
-            case FormatA3:
-                frame = new SheetRectangle(230, 100, 415, 100 + textHeight);
-                break;
-            default:
-                throw new UserInputException("Для размещения ТТ предусмотрены форматы А4 и А3 первого листа.");
+            case 4: left = 20; bottom = 70; break;
+            case 3: left = 230; bottom = 100; break;
+            default: throw new UserInputException("Для размещения ТТ предусмотрены форматы А4 и А3 первого листа.");
         }
 
-        if (frame.Left < usableSheet.Left - .01 || frame.Right > usableSheet.Right + .01 ||
-            frame.Bottom < usableSheet.Bottom - .01 || frame.Top > usableSheet.Top + .01)
-            throw new UserInputException("Рамка ТТ по координатам для выбранного формата выходит за границы первого листа.");
-
+        var frame = new SheetRectangle(left, bottom, left + 185, inside.Top);
+        if (!(frame.Left >= inside.Left - .01 && frame.Right <= inside.Right + .01 &&
+              frame.Bottom >= inside.Bottom - .01 && frame.Height > 0 && !double.IsInfinity(frame.Height)))
+            throw new UserInputException("Рамка ТТ по заданным координатам выходит за границы первого листа.");
         return frame;
     }
 
-    internal static int CountWrappedLines(string content, double firstWidth, double nextWidth, Func<string, double> measure)
+    // Fit against KOMPAS's own wrapped pages. Keep the base and width fixed on every trial.
+    internal static SheetRectangle Fit(ComDispatch demand, SheetRectangle available)
     {
-        string[] words = Regex.Split(content.Trim(), @"\s+");
-        int rows = 1;
-        double available = firstWidth;
-        string line = "";
-        foreach (string word in words)
+        int low = 0;
+        int high = (int)Math.Ceiling(available.Height);
+        SheetRectangle TryHeight(int mm) => available.WithHeight(Math.Min(mm, available.Height));
+        bool Fits(SheetRectangle trial)
         {
-            string joined = line.Length == 0 ? word : line + " " + word;
-            if (measure(joined) <= available)
-            {
-                line = joined;
-                continue;
-            }
-
-            if (line.Length != 0)
-            {
-                rows++;
-                available = nextWidth;
-            }
-            line = word;
-            double wordWidth = measure(word);
-            if (wordWidth > available)
-            {
-                rows += (int)Math.Ceiling((wordWidth - available) / nextWidth);
-                available = nextWidth;
-            }
-        }
-        return rows;
-    }
-
-    internal static Array? EncodeLike(Array source, IReadOnlyList<SheetRectangle> bounds, SheetRectangle target)
-    {
-        if (source.GetType().GetElementType() != typeof(double) || bounds.Count == 0 ||
-            source.Length != bounds.Count * 4)
-            return null;
-
-        // The SDK exposes a SAFEARRAY of doubles without specifying the coordinate order.
-        // Match the actual values against the typed rectangles from API 5 before writing it.
-        bool blocksFirst = source.Rank == 1 ||
-            (source.Rank == 2 && source.GetLength(0) == bounds.Count && source.GetLength(1) == 4);
-        bool coordinatesFirst = source.Rank == 1 ||
-            (source.Rank == 2 && source.GetLength(0) == 4 && source.GetLength(1) == bounds.Count);
-        var values = source.Cast<double>().ToArray();
-        blocksFirst = blocksFirst &&
-            (Matches(values, bounds, false, false) || Matches(values, bounds, false, true));
-        coordinatesFirst = coordinatesFirst &&
-            (Matches(values, bounds, true, false) || Matches(values, bounds, true, true));
-        if (!blocksFirst && !coordinatesFirst)
-            return null;
-
-        bool groupedByCoordinate = !blocksFirst;
-        bool upperSecond = !Matches(values, bounds, groupedByCoordinate, false);
-        double[] coordinates = AsCoordinates(target, upperSecond);
-        int lower = source.GetLowerBound(0);
-        if (source.Rank == 1)
-        {
-            if (lower == 0)
-                return coordinates;
-            Array vector = Array.CreateInstance(typeof(double), new[] { 4 }, new[] { lower });
-            for (int i = 0; i < coordinates.Length; i++)
-                vector.SetValue(coordinates[i], lower + i);
-            return vector;
+            demand.Set("AutoPlacement", false);
+            demand.Set("BlocksGabarits", trial.Coordinates);
+            if (!Convert.ToBoolean(demand.Call("Update")))
+                throw new UserInputException("КОМПАС не подтвердил обновление рамки ТТ.");
+            return trial.Matches(ReadBounds(demand));
         }
 
-        int otherLower = source.GetLowerBound(1);
-        int[] sizes = groupedByCoordinate ? new[] { 4, 1 } : new[] { 1, 4 };
-        Array matrix = Array.CreateInstance(typeof(double), sizes, new[] { lower, otherLower });
-        for (int i = 0; i < coordinates.Length; i++)
-            matrix.SetValue(coordinates[i], lower + (groupedByCoordinate ? i : 0),
-                otherLower + (groupedByCoordinate ? 0 : i));
-        return matrix;
-    }
-
-    private static bool Matches(double[] values, IReadOnlyList<SheetRectangle> bounds, bool groupedByCoordinate,
-        bool upperSecond)
-    {
-        for (int i = 0; i < bounds.Count; i++)
+        if (!available.Matches(ReadBounds(demand)) && !Fits(available))
+            throw new UserInputException("Текст ТТ не помещается в одну рамку первого листа при заданной ширине и нижней границе.");
+        while (high - low > 1)
         {
-            double[] coordinates = AsCoordinates(bounds[i], upperSecond);
-            for (int axis = 0; axis < coordinates.Length; axis++)
-            {
-                int index = groupedByCoordinate ? axis * bounds.Count + i : i * 4 + axis;
-                if (!SheetRectangle.Close(values[index], coordinates[axis]))
-                    return false;
-            }
+            int mid = low + (high - low) / 2;
+            if (Fits(TryHeight(mid)))
+                high = mid;
+            else
+                low = mid;
         }
-        return true;
+        var result = TryHeight(high);
+        if (!result.Matches(ReadBounds(demand)) && !Fits(result))
+            throw new UserInputException("КОМПАС изменил габариты итоговой рамки ТТ.");
+        return result;
     }
 
-    private static double[] AsCoordinates(SheetRectangle rect, bool upperSecond) =>
-        upperSecond ? new[] { rect.Left, rect.Top, rect.Right, rect.Bottom } :
-            new[] { rect.Left, rect.Bottom, rect.Right, rect.Top };
+    internal static double[] ReadBounds(ComDispatch demand) =>
+        demand.Get<object>("BlocksGabarits") as double[] ??
+            throw new UserInputException("КОМПАС не вернул координаты страниц технических требований.");
 }
