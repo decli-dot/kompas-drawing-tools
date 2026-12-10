@@ -205,10 +205,7 @@ internal sealed class KompasDrawing : IDisposable
             lines.Add(new DemandParagraph("Технические требования", null, 0));
         lines.AddRange(template.GetParagraphs());
 
-        using var sheet = OpenFirstSheet();
-        using var format = sheet.RequireObject("Format");
-        int sheetFormat = format.GetInt("Format");
-        SheetRectangle available = TechnicalDemandLayout.AvailableFrame(sheetFormat, ReadSheetBounds(sheet));
+        SheetRectangle available = ReadDemandArea(out string sheetDescription);
 
         using var drawing = OpenDrawingInterface();
         using var demand = drawing.RequireObject("TechnicalDemand");
@@ -241,7 +238,7 @@ internal sealed class KompasDrawing : IDisposable
                 if (stored.GetBool("AutoPlacement") || !frame.Matches(saved))
                     throw new UserInputException("КОМПАС изменил размещение технических требований.");
                 report.DemandFrame = new DemandFrame(frame, text.GetInt("Count"));
-                report.Notes.Add($"ТТ · А{sheetFormat} · левая {saved[0]:0.##}, правая {saved[2]:0.##}, " +
+                report.Notes.Add($"ТТ · {sheetDescription} · левая {saved[0]:0.##}, правая {saved[2]:0.##}, " +
                     $"нижняя {saved[1]:0.##}, верхняя {saved[3]:0.##} мм.");
             }
             catch (Exception error) when (error is COMException || error is UserInputException)
@@ -277,15 +274,17 @@ internal sealed class KompasDrawing : IDisposable
         using var demand = drawing.RequireObject("TechnicalDemand");
         if (!demand.GetBool("IsCreated") || demand.GetBool("AutoPlacement")) return;
         double[] bounds = TechnicalDemandLayout.ReadBounds(demand);
-        // Respect a frame that the user has repositioned in the placement editor.
-        if (!previous.Rectangle.MatchesFirstPage(bounds)) return;
+        var available = ReadDemandArea(out _);
+        // Changing sheet size can translate a manual frame with the title block.
+        var onCurrentSheet = available.WithHeight(previous.Rectangle.Height);
+        if (!previous.Rectangle.MatchesFirstPage(bounds) && !onCurrentSheet.MatchesFirstPage(bounds)) return;
         using var text = demand.RequireObject("Text");
         int rows = text.GetInt("Count");
-        if (bounds.Length == 4 && previous.Rows == rows) return;
-
-        using var sheet = OpenFirstSheet();
-        using var format = sheet.RequireObject("Format");
-        var available = TechnicalDemandLayout.AvailableFrame(format.GetInt("Format"), ReadSheetBounds(sheet));
+        if (previous.Rows == rows && onCurrentSheet.Matches(bounds) && onCurrentSheet.Top <= available.Top)
+        {
+            previous.Rectangle = onCurrentSheet;
+            return;
+        }
         try
         {
             previous.Rectangle = TechnicalDemandLayout.Fit(demand, available);
@@ -376,14 +375,24 @@ internal sealed class KompasDrawing : IDisposable
         return sheets.RequireObject("Item", 0);
     }
 
-    private static SheetRectangle ReadSheetBounds(ComDispatch sheet)
+    private SheetRectangle ReadDemandArea(out string description)
     {
+        using var sheet = OpenFirstSheet();
+        using var format = sheet.RequireObject("Format");
+        int size = format.GetInt("Format");
+        if (size < 0 || size > 4)
+            throw new UserInputException("Для размещения ТТ выбери формат первого листа от А4 до А0.");
+        int multiple = format.GetInt("FormatMultiplicity");
+        string designation = multiple > 1 ? $"А{size}×{multiple}" : $"А{size}";
+        string orientation = format.GetBool("VerticalOrientation") ? "книжный" : "альбомный";
+        description = $"{designation}, {orientation}";
+
         using var left = new ComDispatch.OutDouble();
         using var top = new ComDispatch.OutDouble();
         using var right = new ComDispatch.OutDouble();
         using var bottom = new ComDispatch.OutDouble();
         RequireSuccess(sheet.Call("GetPlaceInsideFrames", left, top, right, bottom), "чтение поля первого листа");
-        return new SheetRectangle(left.Value, bottom.Value, right.Value, top.Value);
+        return TechnicalDemandLayout.AvailableFrame(new SheetRectangle(left.Value, bottom.Value, right.Value, top.Value));
     }
 
     private static string Compact(string value) => Regex.Replace(value, @"\s+", "");

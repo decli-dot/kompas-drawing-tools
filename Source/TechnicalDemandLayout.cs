@@ -41,20 +41,20 @@ internal sealed class DemandFrame
 
 internal static class TechnicalDemandLayout
 {
-    internal static SheetRectangle AvailableFrame(int format, SheetRectangle inside)
-    {
-        double left, bottom;
-        switch (format)
-        {
-            case 4: left = 20; bottom = 70; break;
-            case 3: left = 230; bottom = 100; break;
-            default: throw new UserInputException("Для размещения ТТ предусмотрены форматы А4 и А3 первого листа.");
-        }
+    // Form 1, GOST R 2.104-2023, Appendix B. All dimensions are in sheet millimetres.
+    private const double TitleBlockWidth = 185;
+    private const double SideInset = 5;
+    private const double DemandBottom = 70;
 
-        var frame = new SheetRectangle(left, bottom, left + 185, inside.Top);
+    internal static SheetRectangle AvailableFrame(SheetRectangle inside)
+    {
+        // KOMPAS returns the right edge in the actual orientation and at the actual sheet size.
+        double stampRight = inside.Right;
+        var frame = new SheetRectangle(stampRight - TitleBlockWidth + SideInset, DemandBottom,
+            stampRight - SideInset, inside.Top);
         if (!(frame.Left >= inside.Left - .01 && frame.Right <= inside.Right + .01 &&
               frame.Bottom >= inside.Bottom - .01 && frame.Height > 0 && !double.IsInfinity(frame.Height)))
-            throw new UserInputException("Рамка ТТ по заданным координатам выходит за границы первого листа.");
+            throw new UserInputException("В поле первого листа недостаточно места для рамки ТТ шириной 175 мм с нижней границей 70 мм.");
         return frame;
     }
 
