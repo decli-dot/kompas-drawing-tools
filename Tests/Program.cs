@@ -4,6 +4,7 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading;
+using System.Security.Cryptography;
 using KompasDrawingTools;
 
 internal static class Program
@@ -82,7 +83,11 @@ internal static class Program
             File.Copy(typeof(ReleaseUpdates).Assembly.Location, Path.Combine(dir, "KompasDrawingTools.exe"));
             var local = ReleaseUpdates.CheckAsync(store.Read()!.UpdateFolder, CancellationToken.None).GetAwaiter().GetResult();
             Check(!local.NewerThan(ReleaseUpdates.Installed) && local.NewerThan(new Version(0,1,5)), "Folder update source");
-            foreach (var metadata in new[] { "{\"tag_name\":\"v1.0\",\"draft\":true}", "{\"tag_name\":\"v1.0\",\"prerelease\":true}", "{\"tag_name\":\"latest\"}" })
+            byte[] exe = File.ReadAllBytes(typeof(ReleaseUpdates).Assembly.Location);
+            using var sha = SHA256.Create();
+            string digest = BitConverter.ToString(sha.ComputeHash(exe)).Replace("-", "").ToLowerInvariant();
+            string fields = ",\"size\":" + exe.Length + ",\"sha256\":\"" + digest + "\"";
+            foreach (var metadata in new[] { "{\"tag_name\":\"v1.0\",\"draft\":true" + fields + "}", "{\"tag_name\":\"v1.0\",\"prerelease\":true" + fields + "}", "{\"tag_name\":\"latest\"" + fields + "}", "{\"tag_name\":\"v1.0\"}", "{\"tag_name\":\"v1.0\",\"size\":8,\"sha256\":\"invalid\"}" })
             {
                 try { using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(metadata)); ReleaseUpdates.Parse(bytes); }
                 catch (InvalidDataException) { continue; }
@@ -90,9 +95,21 @@ internal static class Program
             }
             foreach (var tag in new[]{"v0.1.19","v0.2.0","v1.10.0"})
             {
-                using var bytes = new MemoryStream(Encoding.UTF8.GetBytes("{\"tag_name\":\"" + tag + "\",\"prerelease\":false}"));
+                using var bytes = new MemoryStream(Encoding.UTF8.GetBytes("{\"tag_name\":\"" + tag + "\"" + fields + "}"));
                 Check(ReleaseUpdates.Parse(bytes).NewerThan(new Version(0,2,0,0)) == (tag == "v1.10.0"), "Release comparison " + tag);
             }
+            var published = new ReleaseUpdates.Release("v" + ReleaseUpdates.Installed.ToString(3), ReleaseUpdates.Installed, sha256: digest, size: exe.Length);
+            string update = Path.Combine(dir, "download.exe");
+            File.WriteAllText(update, "previous");
+            byte[] corrupt = (byte[])exe.Clone();
+            corrupt[0] ^= 1;
+            try { ReleaseUpdates.SaveVerified(published, corrupt, update); throw new InvalidOperationException("Corrupt download accepted"); }
+            catch (InvalidDataException) { Check(File.ReadAllText(update) == "previous", "Broken update replaced the existing file"); }
+            var wrongVersion = new ReleaseUpdates.Release("v99.0.0", new Version(99,0,0,0), sha256: digest, size: exe.Length);
+            try { ReleaseUpdates.SaveVerified(wrongVersion, exe, update); throw new InvalidOperationException("Wrong EXE version accepted"); }
+            catch (InvalidDataException) { Check(File.ReadAllText(update) == "previous", "Version mismatch replaced the existing file"); }
+            ReleaseUpdates.SaveVerified(published, exe, update);
+            Check(File.ReadAllBytes(update).SequenceEqual(exe), "Single-EXE update differs from the published file");
         }
         finally { foreach (string file in Directory.GetFiles(dir)) File.Delete(file); Directory.Delete(dir); }
         Console.WriteLine("PASS: filters, source paragraphs, all pipeline categories and materials, compound assemblies, Ra, stamp roles, migration, access, concurrent edits, presets and update sources.");

@@ -263,8 +263,24 @@ internal sealed partial class MainForm
             if (newer)
             {
                 if (ContentDialog.Ask(this, "Доступно обновление", "Установлена версия " + installed +
-                    ". Доступна " + release.Tag + " " + source + ".", release.Folder == null ? "Открыть релиз" : "Открыть папку"))
-                    Process.Start(new ProcessStartInfo(release.Page) { UseShellExecute = true });
+                    ". Доступна " + release.Tag + " " + source + ".", release.Folder == null ? "Скачать EXE" : "Открыть папку"))
+                {
+                    if (release.Folder != null)
+                        Process.Start(new ProcessStartInfo(release.Folder) { UseShellExecute = true });
+                    else
+                    {
+                        using var dialog = new SaveFileDialog
+                        {
+                            Title = "Сохранить обновление", Filter = "Программа (*.exe)|*.exe", DefaultExt = "exe",
+                            FileName = "KompasDrawingTools-" + release.Version.ToString(3) + ".exe"
+                        };
+                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                        await ReleaseUpdates.DownloadAsync(release, dialog.FileName, updateLifetime.Token);
+                        if (!IsDisposed && !Disposing)
+                            ContentDialog.Inform(this, "Обновление сохранено", "Закройте текущую программу и запустите файл" +
+                                Environment.NewLine + dialog.FileName);
+                    }
+                }
             }
             else ContentDialog.Inform(this, "Обновления", "Установлена версия " + installed +
                 ". Последняя версия " + source + " — " + release.Tag + ". Более новой версии нет.");

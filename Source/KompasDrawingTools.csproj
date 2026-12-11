@@ -17,5 +17,6 @@
     <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Net.Http" />
     <EmbeddedResource Include="DemandTemplates.json" LogicalName="KompasDrawingTools.DemandTemplates.json" />
+    <EmbeddedResource Include="UpdateChannel.txt" LogicalName="KompasDrawingTools.UpdateChannel.txt" />
   </ItemGroup>
 </Project>

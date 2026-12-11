@@ -121,7 +121,7 @@ internal sealed class CatalogEditor : Form
             Commit(session.Data.Templates, templates.SelectedItem as DemandTemplate, true);
             save.Enabled = !people.Lines.SequenceEqual(session.Data.Developers);
         };
-        var pathLabel = Caption("Папка обновлений · оставьте пустой для GitHub Releases", Small, Muted);
+        var pathLabel = Caption("Папка обновлений · оставьте пустой для загрузки через интернет", Small, Muted);
         grid.Controls.Add(pathLabel, 0, 4); grid.SetColumnSpan(pathLabel, 2);
         var folder = new TextBox { Text = session.Data.UpdateFolder ?? "" };
         var pathField = new InputField(folder, "Папка обновлений") { Margin = new Padding(0, 2, 12, 5) };
