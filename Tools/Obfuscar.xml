@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Obfuscator>
+  <!-- BuildProtectedRelease fills in the absolute paths before invoking Obfuscar. -->
+  <Var name="InPath" value="" />
+  <Var name="OutPath" value="" />
+  <Var name="HideStrings" value="false" />
+  <Var name="SuppressIldasm" value="false" />
+  <Var name="RegenerateDebugInfo" value="false" />
+  <Module file="">
+    <!-- JSON storage and WinForms DisplayMember use the original property names. -->
+    <SkipType name="*" decorator="System.Runtime.Serialization.DataContractAttribute" skipProperties="true" />
+  </Module>
+  <!-- Rewrite the checks' references to the same internal types as the shipping EXE. -->
+  <Module file="" />
+</Obfuscator>

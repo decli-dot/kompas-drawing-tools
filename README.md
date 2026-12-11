@@ -2,7 +2,7 @@
 
 Приложение заполняет основную надпись, задаёт общую шероховатость и вставляет технические требования в активный чертёж КОМПАС-3D.
 
-Версия 0.2.0 для Windows x64 распространяется одним файлом `KompasDrawingTools.exe`. Владелец проекта может скачать его из [закрытого релиза v0.2.0](https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.2.0) и передать пользователю.
+Версия 0.2.1 для Windows x64 распространяется одним файлом `KompasDrawingTools.exe`. При подготовке выпуска Obfuscar переименовывает внутренние классы и методы. Владелец проекта может скачать EXE и передать его пользователю. [Закрытый релиз v0.2.1](https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.2.1)
 
 ## Работа с проектом в Codex
 
@@ -56,13 +56,19 @@ dotnet build .\Source\KompasDrawingTools.csproj -c Release
 
 ### Публикация следующей версии
 
-Обнови версию в `Source/KompasDrawingTools.csproj`, собери приложение и запусти проверки из `AGENTS.md`. Создай тег и стабильный релиз в закрытом репозитории, приложи `KompasDrawingTools.exe`. Затем из корня проекта выполни команду ниже под учётной записью GitHub с правом записи в Gist. Скрипт по умолчанию берёт EXE из `Source/bin/Release/net48`. Параметр `-ExePath` позволяет указать тот же файл, который прикреплён к релизу.
+Обнови версию в `Source/KompasDrawingTools.csproj`. Из корня проекта на Windows собери выпуск командой ниже. Она запускает Obfuscar и проверки на обработанном EXE, включая запуск главного окна и чтение всех 13 шаблонов.
+
+```powershell
+dotnet build .\Tests\KompasDrawingTools.Checks.csproj -c Release -t:BuildProtectedRelease
+```
+
+Создай тег и стабильный релиз в закрытом репозитории. Приложи `Source/bin/Release/protected/KompasDrawingTools.exe`. Таблица соответствия имён для разбора ошибок сохраняется в `Tests/obj/Release/net48/obfuscar/Mapping.txt` у издателя. Затем опубликуй тот же EXE в канале обновлений под учётной записью GitHub с правом записи в Gist. По умолчанию скрипт берёт файл из `Source/bin/Release/protected`.
 
 ```powershell
 .\Tools\Publish-Update.ps1
 ```
 
-Скрипт публикует описание версии и файл одной Git-операцией. Повторная публикация того же EXE допустима. Для изменённой сборки используй следующий номер версии.
+Скрипт публикует описание версии и файл одной Git-операцией. После публикации проверь загрузку из канала командой `.\Tests\obj\Release\net48\obfuscar\KompasDrawingTools.Checks.exe --protected --published`. Для повторной публикации используй тот же EXE. Для изменённой сборки нужен следующий номер версии.
 
 ## Готовые шаблоны
 

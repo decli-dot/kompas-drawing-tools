@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Security.Cryptography;
+using System.Windows.Forms;
 using KompasDrawingTools;
 
 internal static class Program
@@ -21,10 +22,23 @@ internal static class Program
         throw new InvalidOperationException("Expected an access or revision error.");
     }
 
-    private static void Main()
+    private static IEnumerable<Control> Descendants(Control parent)
     {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
+    }
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        if (args.Contains("--protected"))
+            Check(typeof(KompasDrawing).Name != "KompasDrawing" && typeof(TechnicalDemandLayout).Name != "TechnicalDemandLayout",
+                "Release still contains the original drawing and layout type names");
         var catalog = PreferencesStore.ReadBuiltInTemplates();
-        Check(catalog.All(t => t.Scope?.Valid == true), "Unclassified built-in template");
+        Check(catalog.Count == 13 && catalog.All(t => t.Scope?.Valid == true), "Missing or unclassified built-in template");
         var pipe = catalog.Single(t => t.Scope?.IsPipe == true);
         foreach (string steel in ProductFilter.Steels)
         foreach (string category in ProductFilter.Categories)
@@ -62,6 +76,13 @@ internal static class Program
         try
         {
             string legacy = Path.Combine(dir, "settings.json");
+            using (var form = new MainForm(new PreferencesStore(legacy), new CatalogStore(Path.Combine(dir, "catalog.json"))))
+            {
+                Check(form.Handle != IntPtr.Zero, "Main window handle");
+                var templates = Descendants(form).OfType<ComboBox>().Single(c => c.DisplayMember == "Name");
+                var names = templates.Items.Cast<object>().Select(item => templates.GetItemText(item));
+                Check(names.OrderBy(n => n).SequenceEqual(catalog.Select(t => t.Name).OrderBy(n => n)), "Template display names");
+            }
             File.WriteAllText(legacy, "{\"Version\":4,\"Author\":\"Первый\",\"Company\":\"КБ\",\"Templates\":[{\"Name\":\"Свой\",\"Entries\":[{\"Text\":\"* Ø12 ±0,1\",\"Level\":0,\"Numbered\":true}]}]}");
             var prefs = new PreferencesStore(legacy).Load();
             var seed = CatalogData.FromLegacy(prefs);
@@ -110,8 +131,17 @@ internal static class Program
             catch (InvalidDataException) { Check(File.ReadAllText(update) == "previous", "Version mismatch replaced the existing file"); }
             ReleaseUpdates.SaveVerified(published, exe, update);
             Check(File.ReadAllBytes(update).SequenceEqual(exe), "Single-EXE update differs from the published file");
+            if (args.Contains("--published"))
+            {
+                var online = ReleaseUpdates.CheckAsync(null, CancellationToken.None).GetAwaiter().GetResult();
+                Check(online.Version == ReleaseUpdates.Installed, "Channel version differs from the tested release");
+                File.Delete(update);
+                ReleaseUpdates.DownloadAsync(online, update, CancellationToken.None).GetAwaiter().GetResult();
+                Check(File.ReadAllBytes(update).SequenceEqual(exe), "Published EXE differs from the tested release");
+                Console.WriteLine("PASS: anonymous update check and download match the installed release.");
+            }
         }
         finally { foreach (string file in Directory.GetFiles(dir)) File.Delete(file); Directory.Delete(dir); }
-        Console.WriteLine("PASS: filters, source paragraphs, all pipeline categories and materials, compound assemblies, Ra, stamp roles, migration, access, concurrent edits, presets and update sources.");
+        Console.WriteLine("PASS: main window, 13 template names, filters, paragraphs, pipeline categories and materials, compound assemblies, Ra, stamp roles, migration, access, concurrent edits, presets and update sources.");
     }
 }
