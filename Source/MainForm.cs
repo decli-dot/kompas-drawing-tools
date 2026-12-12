@@ -313,7 +313,7 @@ internal sealed partial class MainForm : Form
         // COM rejects outgoing calls until that message has returned.
         BeginInvoke(new Action(() =>
         {
-            if (ActiveForm == this) RefreshDrawing(resetStatus: false);
+            if (!Disposing && !IsDisposed) RefreshDrawing(resetStatus: false);
         }));
     }
 
