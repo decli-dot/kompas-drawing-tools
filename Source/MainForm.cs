@@ -83,7 +83,7 @@ internal sealed partial class MainForm : Form
         Shown += (_, _) =>
         {
             RefreshDrawing();
-            Activated += (_, _) => RefreshDrawing(resetStatus: false);
+            Activated += RefreshAfterActivation;
             _ = CheckUpdates(false);
             if (preferencesError != null) ShowError(preferencesError);
         };
@@ -305,6 +305,16 @@ internal sealed partial class MainForm : Form
         bool overflow = (lastLine + 1) * demandPreview.Font.Height > demandPreview.ClientSize.Height;
         var bars = overflow ? ScrollBars.Vertical : ScrollBars.None;
         if (demandPreview.ScrollBars != bars) demandPreview.ScrollBars = bars;
+    }
+
+    private void RefreshAfterActivation(object? sender, EventArgs e)
+    {
+        // Windows can activate us through a synchronous cross-process message.
+        // COM rejects outgoing calls until that message has returned.
+        BeginInvoke(new Action(() =>
+        {
+            if (ActiveForm == this) RefreshDrawing(resetStatus: false);
+        }));
     }
 
     private void RefreshDrawing(bool resetStatus = true)
