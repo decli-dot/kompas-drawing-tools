@@ -15,6 +15,13 @@
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Source</PathMap>
     <Version>0.4.0</Version>
   </PropertyGroup>
+  <!-- The code in a release archive has no .git directory. Avoid embedding
+       the checkout's previous commit, repository URL and Source Link map. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <EnableSourceLink>false</EnableSourceLink>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Runtime.Serialization" />
   </ItemGroup>
