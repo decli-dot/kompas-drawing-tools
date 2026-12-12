@@ -21,7 +21,7 @@
 
 Модельные проверки фильтров, доступа, подписей и версий запускаются командой `dotnet run --project .\Tests\KompasDrawingTools.Checks.csproj -c Release`.
 
-Для передачи пользователям выполни `dotnet build .\Tests\KompasDrawingTools.Checks.csproj -c Release -t:BuildDistribution`. Цель проверяет компоновку широкого и узкого окна, переопределения WinForms и модель приложения, затем копирует проверенный EXE в `Source\bin\Release\distribution`. Для релиза GitHub и канала обновлений используй один и тот же файл из этой папки.
+Для автономных проверок выполни `dotnet build .\Tests\KompasDrawingTools.Checks.csproj -c Release -t:BuildDistribution`. Цель проверяет компоновку широкого и узкого окна, переопределения WinForms и модель приложения, затем копирует проверенный EXE в `Source\bin\Release\distribution`. Для релиза GitHub запусти КОМПАС-3D v23 и выполни `.\Tools\Test-Release.ps1` из корня репозитория. Для публикации бери проверенный файл из `Source\bin\Release\v<версия>`. Профили, файлы каталога, снимки, рабочие документы и журналы не включай в поставку.
 
 ## Исходные файлы
 
@@ -29,4 +29,5 @@
 - `Source/KompasLegacyDrawing.cs` — операции через API5 для совместимости с КОМПАСом.
 - `Source/TechnicalDemandLayout.cs` — выбор координат рамки и подбор высоты по страницам КОМПАСа.
 - `Source/DemandFrameMonitor.cs` — обновление высоты после правок в редакторе КОМПАСа.
-- `Source/DrawingOptions.cs` и `Source/DemandTemplates.json` — модель шаблонов и встроенные требования.
+- `Source/DrawingOptions.cs`, `Source/PreferencesStore.cs` и `Source/LegacyTemplates.cs` — модель шаблонов и перенос прежних настроек. Примеры из старой поставки хранятся только в `Tests/LegacyTemplates.json` для проверки переноса.
+- `Source/PortableFiles.cs` и `Source/MainForm.Profile.cs` — обмен профилем организации и настройками.

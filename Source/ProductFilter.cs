@@ -20,6 +20,7 @@ internal sealed class ProductFilter
     internal static readonly string[] Assemblies = { Permanent, Detachable, Combined };
     internal static readonly string[] Welds = { Pipe, Vessel, Structure };
     internal static readonly string[] Steels = { Stainless, Carbon };
+    internal static readonly string[] SelectableSteels = { Stainless, Carbon, Mixed };
     internal static readonly string[] Categories = { "I", "II", "III", "IV" };
 
     [DataMember(EmitDefaultValue = false)] public string? Product { get; set; }
@@ -38,7 +39,7 @@ internal sealed class ProductFilter
 
     internal bool Valid => (Product == null || Products.Contains(Product)) &&
         (Type == null || Types.Contains(Type)) && (Weld == null || IsWeld && Welds.Contains(Weld)) &&
-        (Steel == null || IsWeld && Weld != null && Steels.Contains(Steel)) &&
+        (Steel == null || IsWeld && Weld != null && SelectableSteels.Contains(Steel)) &&
         (Category == null || IsPipe && Categories.Contains(Category));
 
     internal bool Includes(ProductFilter choice) => Product != null && Product == choice.Product &&

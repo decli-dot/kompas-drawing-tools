@@ -15,8 +15,16 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         if (Array.Exists(args, arg => string.Equals(arg, "--admin", StringComparison.OrdinalIgnoreCase)))
         {
-            AdminWindows.Open(null, new CatalogStore(CatalogStore.DefaultPath),
-                () => CatalogData.FromLegacy(new PreferencesStore(PreferencesStore.DefaultPath).Load()), true);
+            var local = new PreferencesStore(PreferencesStore.DefaultPath);
+            var catalog = new CatalogStore(CatalogStore.DefaultPath);
+            try
+            {
+                var prefs = local.Load(catalog);
+                _ = local.ReadCatalog(catalog);
+                AdminWindows.Open(null, catalog, () => CatalogData.FromLegacy(prefs), true);
+                _ = local.ReadCatalog(catalog);
+            }
+            catch (Exception ex) { ContentDialog.Inform(null, "Каталог администратора", ex.Message); }
             return;
         }
         using var instance = new Mutex(true, @"Local\KompasDrawingTools", out bool firstInstance);

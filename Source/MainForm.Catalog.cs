@@ -1,9 +1,7 @@
 using System;
-using System.Diagnostics;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using static KompasDrawingTools.InterfaceStyle;
 
@@ -13,14 +11,13 @@ internal sealed partial class MainForm
 {
     private CatalogData catalog = new CatalogData();
     private FilterPreset active = new FilterPreset();
+    private BuilderPreset? builderSelection;
+    private readonly CommandButton templateFilters = new CommandButton("Шаблоны…", style: CommandStyle.Quiet) { Anchor = AnchorStyles.Left };
     private readonly Label filterSummary = Caption("Все шаблоны", Small, Muted);
-    private readonly CommandButton rememberFilters = new CommandButton("Запомнить набор", style: CommandStyle.Quiet);
+    private readonly CommandButton rememberFilters = new CommandButton("Запомнить", style: CommandStyle.Quiet);
     private readonly CommandButton signatures = new CommandButton("Подписи…");
     private readonly OptionCheck autoRough = new OptionCheck("Общая шероховатость на основе типа изделия", toggle: true);
     private readonly CommandButton updates = new CommandButton("Проверить обновления", style: CommandStyle.Quiet);
-    private readonly CancellationTokenSource updateLifetime = new CancellationTokenSource();
-    private Task<ReleaseUpdates.Release>? checking;
-    private string? checkingSource;
     private string?[] signers = new string?[4];
     private string manualParameter = "Ra", manualValue = "6,3";
     private int manualSign;
@@ -28,6 +25,7 @@ internal sealed partial class MainForm
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.Shift | Keys.D)) { ShowDiagnostics(); return true; }
         if (keyData != (Keys.Control | Keys.Shift | Keys.A)) return base.ProcessCmdKey(ref msg, keyData);
         AdminWindows.Open(this, catalogStore, () => CatalogData.FromLegacy(preferences), false);
         RefreshCatalog();
@@ -36,7 +34,7 @@ internal sealed partial class MainForm
 
     private void LoadCatalog()
     {
-        try { catalog = catalogStore.Read() ?? CatalogData.FromLegacy(preferences); }
+        try { catalog = store.ReadCatalog(catalogStore) ?? CatalogData.FromLegacy(preferences); }
         catch (Exception ex)
         {
             catalog = new CatalogData();
@@ -51,6 +49,8 @@ internal sealed partial class MainForm
         try
         {
             bool hasPeople = catalog.Developers.Count > 0;
+            authorHint.Visible = !hasPeople;
+            rememberAuthor.Visible = hasPeople;
             author.Enabled = fillAuthor.Enabled = rememberAuthor.Enabled = signatures.Enabled = hasPeople;
             if (!hasPeople) { fillAuthor.Checked = false; rememberAuthor.Checked = false; }
             author.Items.Clear();
@@ -63,22 +63,33 @@ internal sealed partial class MainForm
         finally { loadingPeople = false; }
     }
 
-    private void RefreshCatalog()
+    private void EnsureCurrentCatalog()
+    {
+        if (!preferencesAvailable) throw new UserInputException("Проверьте файл личных настроек и перезапустите программу.");
+        store.EnsureCurrent(preferences);
+        if ((store.ReadCatalog(catalogStore)?.Revision ?? "") == catalog.Revision) return;
+        RefreshCatalog();
+        throw new UserInputException("Каталог изменён. Проверьте подписи, условия и текст перед применением.");
+    }
+
+    private bool RefreshCatalog()
     {
         try
         {
-            var latest = catalogStore.Read();
-            if ((latest?.Revision ?? "") == catalog.Revision) return;
+            var latest = store.ReadCatalog(catalogStore);
+            if ((latest?.Revision ?? "") == catalog.Revision) return true;
             var selected = author.SelectedItem as string;
             string? variant = SelectedTemplate?.Name;
             bool insert = fillDemand.Checked;
             catalog = latest ?? CatalogData.FromLegacy(preferences);
             LoadPeople(selected);
             if (author.SelectedIndex < 0) fillAuthor.Checked = false;
-            SetFilter(new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = variant });
+            if (builderSelection != null) SetBuilder(builderSelection);
+            else SetFilter(new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = variant });
             if (!insert) fillDemand.Checked = false;
+            return true;
         }
-        catch (Exception ex) { ShowError("Не удалось обновить каталог ТТ." + Environment.NewLine + ex.Message); }
+        catch (Exception ex) { ShowError("Не удалось обновить каталог ТТ." + Environment.NewLine + ex.Message); return false; }
     }
 
     private void ShowSignerCount()
@@ -119,6 +130,18 @@ internal sealed partial class MainForm
 
     private void CommitTemplateChoice()
     {
+        if (template.SelectedItem is ReadyVariant choice && choice.Preset != null)
+        {
+            SetBuilder(choice.Preset);
+            if (SelectedTemplate != null && preferences.BuilderPresets.Any(p => SameName(p.Name, choice.Preset.Name)))
+            {
+                try { SavePreferences(p => { p.LastBuilder = builderSelection!.Copy(); p.LastPreset = null; p.EnableInsertion(); }); }
+                catch (Exception ex) { ShowError(ex.Message); }
+            }
+            return;
+        }
+        if (builderSelection != null && SelectedTemplate != null)
+            SetFilter(new FilterPreset { Variant = SelectedTemplate.Name });
         var selected = SelectedTemplate;
         if (selected == null) { fillDemand.Checked = false; return; }
         var scope = selected.Scope;
@@ -142,7 +165,7 @@ internal sealed partial class MainForm
 
     private void ChooseFilter()
     {
-        var initial = new FilterPreset { Filter = active.Filter.Product == null && SelectedTemplate?.Scope?.IsWeld == true ?
+        var initial = builderSelection != null ? new FilterPreset() : new FilterPreset { Filter = active.Filter.Product == null && SelectedTemplate?.Scope?.IsWeld == true ?
             SelectedTemplate.Scope : active.Filter, Variant = SelectedTemplate?.Name, Components = active.Components };
         using var dialog = new FilterDialog(initial, false, preferences.Presets, PersistPreset, catalog.Templates);
         if (dialog.ShowDialog(this) == DialogResult.OK) SetFilter(dialog.Result);
@@ -153,7 +176,7 @@ internal sealed partial class MainForm
         SavePreferences(p =>
         {
             p.Presets = p.Presets.Where(i => i.Label != preset.Label).ToList();
-            if (add) { p.Presets.Add(preset); p.LastPreset = preset; }
+            if (add) { p.Presets.Add(preset); p.LastPreset = preset; p.LastBuilder = null; p.EnableInsertion(); }
             else if (p.LastPreset?.Label == preset.Label) p.LastPreset = null;
         });
     }
@@ -163,46 +186,89 @@ internal sealed partial class MainForm
         try
         {
             PersistPreset(new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = SelectedTemplate?.Name }, true);
-            SetStatus("Фильтры и вариант шаблона сохранены.");
+            SetStatus("Фильтры и готовый вариант сохранены.");
         }
         catch (Exception ex) { ShowError(ex.Message); }
     }
 
-    private void SetFilter(FilterPreset preset)
+    private void ChooseBuilder()
     {
-        active = preset;
-        var filter = preset.Filter;
-        filterSummary.Text = filter.Product == null ? "Все шаблоны" : filter.Title;
-        var list = catalog.Templates.Where(t => filter.Product == null || t.Scope?.Includes(filter) == true)
-            .Select(t => DemandSelection.Build(t, filter)).OfType<DemandTemplate>()
-            .OrderByDescending(t => t.Scope?.Type != null)
-            .ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-        var composite = CompositeSelection.Build(preset, catalog.Templates);
-        if (composite != null) list.Insert(0, composite);
-        var exact = list.Where(t => t.Scope?.Type == filter.Type).ToArray();
-        DemandTemplate? defaultVariant = null;
-        if (filter.Product != null && exact.Length > 0 && exact.All(t => t.Preview == exact[0].Preview))
+        if (!RefreshCatalog()) return;
+        using var dialog = new BuilderDialog(catalog.Rules, builderSelection, preferences.BuilderPresets,
+            preferencesAvailable ? PersistBuilder : null);
+        if (dialog.ShowDialog(this) == DialogResult.OK) SetBuilder(dialog.Result);
+    }
+
+    internal void PersistBuilder(BuilderPreset preset, bool add)
+    {
+        SavePreferences(p =>
         {
-            defaultVariant = exact[0];
-            if (filter.Product == ProductFilter.Part && exact.Length > 1)
+            bool Same(BuilderPreset item) => SameName(item.Name, preset.Name);
+            p.BuilderPresets = p.BuilderPresets.Where(i => !Same(i)).ToList();
+            if (add)
             {
-                defaultVariant = new DemandTemplate { Name = filter.Type + " деталь", Scope = filter, Entries = exact[0].Contents };
-                list.Insert(0, defaultVariant);
+                p.BuilderPresets.Add(preset.Copy());
+                p.LastBuilder = preset.Copy();
+                p.EnableInsertion();
+                p.LastPreset = null;
             }
+            else if (p.LastBuilder != null && Same(p.LastBuilder)) p.LastBuilder = null;
+        });
+        // Saving and forgetting take effect even if the dialog is later closed with Cancel.
+        if (add) { SetBuilder(preset); return; }
+        bool insert = fillDemand.Checked;
+        if (builderSelection != null)
+        {
+            if (SameName(builderSelection.Name, preset.Name)) SetFilter(new FilterPreset());
+            else SetBuilder(builderSelection);
         }
+        else SetFilter(new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = SelectedTemplate?.Name });
+        if (!insert) fillDemand.Checked = false;
+    }
+
+    private static bool SameName(string a, string b) => string.Equals(a, b, StringComparison.CurrentCultureIgnoreCase);
+
+    private void ShowReadyVariants(IEnumerable<DemandTemplate> templates, DemandTemplate? selected)
+    {
+        var (items, current) = ReadyVariant.Combine(preferences.BuilderPresets, builderSelection, templates, selected);
         template.BeginUpdate();
         try
         {
-            template.Items.Clear(); template.Items.AddRange(list.ToArray());
-            var selected = list.Find(t => t.Name == preset.Variant) ?? composite ?? defaultVariant;
-            template.SelectedItem = selected;
-            template.DropDownWidth = Math.Max(template.Width, list.Select(t =>
-                TextRenderer.MeasureText(t.Name, template.Font).Width + this.Dp(38)).DefaultIfEmpty(0).Max());
-            fillDemand.Checked = selected != null;
+            template.Items.Clear();
+            template.Items.AddRange(items.ToArray());
+            template.Enabled = items.Count > 0;
+            template.SelectedItem = current;
+            // Measuring every row individually blocks the UI for large personal catalogs.
+            int width = items.Count > 100 ? this.Dp(780) : items.Select(t =>
+                TextRenderer.MeasureText(t.Name, template.Font).Width + this.Dp(38)).DefaultIfEmpty(0).Max();
+            template.DropDownWidth = Math.Max(template.Width, Math.Min(width, Screen.FromControl(this).WorkingArea.Width));
+            fillDemand.Checked = selected != null && !NeedsConditions(selected);
         }
         finally { template.EndUpdate(); }
         UpdateDemandPreview();
         ConfigureRoughness();
+    }
+
+    private void SetBuilder(BuilderPreset preset)
+    {
+        preset = preset.ForCatalog(catalog.Rules);
+        builderSelection = preset.Copy();
+        var generated = DemandGenerator.Generate(catalog.Rules, preset);
+        bool ready = generated.Ready && !DemandGenerator.HasMissingValues(preset, generated);
+        active = new FilterPreset { Filter = ready ? generated.Active.Product() : new ProductFilter() };
+        filterSummary.Text = ready ? (active.Filter.Title.Length == 0 ? "Конструктор ТТ" : active.Filter.Title) : "Проверьте набор условий";
+        ShowReadyVariants(catalog.Templates.OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase),
+            ready ? generated.Template : null);
+    }
+
+    private void SetFilter(FilterPreset preset)
+    {
+        builderSelection = null;
+        active = preset;
+        var filter = preset.Filter;
+        filterSummary.Text = filter.Product == null ? "Сохранённые наборы и шаблоны" : filter.Title;
+        var (templates, selected) = ReadyVariant.Select(catalog, preset);
+        ShowReadyVariants(templates, selected);
     }
 
     private void ToggleAutomaticRoughness()
@@ -227,6 +293,9 @@ internal sealed partial class MainForm
             parameter.SelectedItem = "Ra"; value.Text = active.Filter.AutoRa ?? "";
             sign.SelectedIndex = (int)RoughnessSign.WithRemoval;
         }
+        bool missing = automatic && fillRoughness.Checked && active.Filter.AutoRa == null;
+        roughnessHint.Visible = missing;
+        symbolPreview.Visible = !missing;
         parameter.Enabled = value.Enabled = sign.Enabled = fillRoughness.Checked && !automatic;
         brackets.Enabled = fillRoughness.Checked && (!automatic || active.Filter.AutoRa != null);
         UpdateRoughnessPreview();
@@ -236,65 +305,8 @@ internal sealed partial class MainForm
     {
         if (!fillRoughness.Checked) return null;
         if (autoRough.Checked) return active.Filter.AutoRa is string ra ?
-            new Roughness("Ra", ra, RoughnessSign.WithRemoval, brackets.Checked) : null;
+            new Roughness("Ra", ra, RoughnessSign.WithRemoval, brackets.Checked) :
+            throw new UserInputException(AutomaticHint);
         return new Roughness(parameter.Text, value.Text, (RoughnessSign)sign.SelectedIndex, brackets.Checked);
-    }
-
-    private async Task CheckUpdates(bool manual)
-    {
-        string? folder = catalog.UpdateFolder;
-        if (checking == null || checkingSource != folder)
-        {
-            checkingSource = folder;
-            checking = ReleaseUpdates.CheckAsync(folder, updateLifetime.Token);
-        }
-        var task = checking;
-        if (manual) updates.Enabled = false;
-        try
-        {
-            var release = await task;
-            if (IsDisposed || Disposing || catalog.UpdateFolder != folder) return;
-            bool newer = release.NewerThan(ReleaseUpdates.Installed);
-            updates.Text = newer ? "Доступна " + release.Tag : "Проверить обновления";
-            updates.Size = updates.GetPreferredSize(Size.Empty);
-            if (!manual) return;
-            string installed = ReleaseUpdates.Installed.ToString(3);
-            string source = release.Folder == null ? "на GitHub" : "в папке обновлений";
-            if (newer)
-            {
-                if (ContentDialog.Ask(this, "Доступно обновление", "Установлена версия " + installed +
-                    ". Доступна " + release.Tag + " " + source + ".", release.Folder == null ? "Скачать EXE" : "Открыть папку"))
-                {
-                    if (release.Folder != null)
-                        Process.Start(new ProcessStartInfo(release.Folder) { UseShellExecute = true });
-                    else
-                    {
-                        using var dialog = new SaveFileDialog
-                        {
-                            Title = "Сохранить обновление", Filter = "Программа (*.exe)|*.exe", DefaultExt = "exe",
-                            FileName = "KompasDrawingTools-" + release.Version.ToString(3) + ".exe"
-                        };
-                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                        await ReleaseUpdates.DownloadAsync(release, dialog.FileName, updateLifetime.Token);
-                        if (!IsDisposed && !Disposing)
-                            ContentDialog.Inform(this, "Обновление сохранено", "Закройте текущую программу и запустите файл" +
-                                Environment.NewLine + dialog.FileName);
-                    }
-                }
-            }
-            else ContentDialog.Inform(this, "Обновления", "Установлена версия " + installed +
-                ". Последняя версия " + source + " — " + release.Tag + ". Более новой версии нет.");
-        }
-        catch (Exception ex)
-        {
-            if (manual && !IsDisposed && !Disposing)
-                ContentDialog.Inform(this, "Проверка обновлений", "Не удалось проверить источник обновлений." +
-                    Environment.NewLine + (ex is OperationCanceledException ? "Истекло время ожидания." : ex.Message));
-        }
-        finally
-        {
-            if (ReferenceEquals(checking, task)) checking = null;
-            if (manual && !IsDisposed && !Disposing) updates.Enabled = true;
-        }
     }
 }

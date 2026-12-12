@@ -6,6 +6,7 @@ namespace KompasDrawingTools;
 
 internal sealed class RoughnessPreview : Control
 {
+    private const string MissingValue = "Для этого типа изделия автоматическое Ra не задано.";
     private string value = "";
     private RoughnessSign sign;
     private bool brackets;
@@ -20,9 +21,15 @@ internal sealed class RoughnessPreview : Control
 
     internal void SetSymbol(string value, RoughnessSign sign, bool brackets)
     {
+        bool changed = this.value != value || this.sign != sign || this.brackets != brackets;
         this.value = value;
         this.sign = sign;
         this.brackets = brackets;
+        string method = sign == RoughnessSign.WithRemoval ? "со снятием материала" :
+            sign == RoughnessSign.WithoutRemoval ? "без снятия материала" : "способ обработки не задан";
+        AccessibleDescription = value.Length == 0 ? MissingValue :
+            value + " мкм, " + method + (brackets ? ", знак в скобках" : "");
+        if (changed && IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.DescriptionChange, -1);
         Invalidate();
     }
 
@@ -34,7 +41,7 @@ internal sealed class RoughnessPreview : Control
 
         if (value.Length == 0)
         {
-            TextRenderer.DrawText(e.Graphics, "Для этого типа изделия автоматическое Ra не задано.", InterfaceStyle.Small,
+            TextRenderer.DrawText(e.Graphics, MissingValue, InterfaceStyle.Small,
                 ClientRectangle, InterfaceStyle.Muted, TextFormatFlags.WordBreak | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             return;
         }

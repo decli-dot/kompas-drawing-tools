@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
-using System.Runtime.Serialization.Json;
 using System.Text.RegularExpressions;
 
 namespace KompasDrawingTools;
@@ -155,6 +154,7 @@ internal sealed class DemandTemplate
             if (entry == null || string.IsNullOrWhiteSpace(entry.Text) || entry.Level < 0 || entry.Level > 9)
                 throw new UserInputException("Проверь текст и уровень пунктов в шаблоне.");
 
+            KompasTextRuns.ValidateRoughness(entry.Text);
             if (!entry.Numbered)
             {
                 yield return new DemandParagraph(entry.Text, null, entry.Level);
@@ -175,8 +175,9 @@ internal sealed class DemandTemplate
         }
     }
 
-    internal string Preview => string.Join(Environment.NewLine, GetParagraphs().Select(line =>
-        new string(' ', line.Level * 3) + line.DisplayText));
+    internal string MarkedPreview => string.Join(Environment.NewLine, GetParagraphs().Select(line =>
+        new string(' ', line.Level * 3) + line.MarkedText));
+    internal string Preview => KompasTextRuns.PlainText(MarkedPreview);
 }
 
 [DataContract]
@@ -230,7 +231,8 @@ internal sealed class DemandParagraph
     internal string Text { get; }
     internal string? Number { get; }
     internal int Level { get; }
-    internal string DisplayText => Number == null ? Text : Number + " " + Text;
+    internal string MarkedText => Number == null ? Text : Number + " " + Text;
+    internal string DisplayText => KompasTextRuns.PlainText(MarkedText);
 }
 
 internal sealed class DrawingOptions
@@ -261,7 +263,7 @@ internal sealed class DrawingOptions
 [DataContract]
 internal sealed class Preferences
 {
-    internal const int CurrentVersion = 5;
+    internal const int CurrentVersion = 8;
 
     [DataMember(Order = 0)]
     public int Version { get; set; } = CurrentVersion;
@@ -279,101 +281,20 @@ internal sealed class Preferences
     [DataMember(Order = 5)] public List<FilterPreset> Presets { get; set; } = new List<FilterPreset>();
     [DataMember(Order = 6, EmitDefaultValue = false)] public FilterPreset? LastPreset { get; set; }
     [DataMember(Order = 7, EmitDefaultValue = false)] public string? RememberedDeveloper { get; set; }
+    [DataMember(Order = 8)] public List<BuilderPreset> BuilderPresets { get; set; } = new List<BuilderPreset>();
+    [DataMember(Order = 9, EmitDefaultValue = false)] public BuilderPreset? LastBuilder { get; set; }
+    [DataMember(Order = 10)] public List<string> Developers { get; set; } = new List<string>();
+    [DataMember(Order = 11, EmitDefaultValue = false)] public RuleBook? LocalRules { get; set; }
+    [DataMember(Order = 12, EmitDefaultValue = false)] public DrawingPreferences? Drawing { get; set; }
+    // Fingerprint of the file we read. Never serialized or transferred.
+    internal string Snapshot { get; set; } = "";
+    internal void EnableInsertion()
+    {
+        if (Drawing == null) return;
+        Drawing = Drawing.Copy();
+        Drawing.InsertDemand = true;
+    }
     internal Preferences Copy() => (Preferences)MemberwiseClone();
-}
-
-internal sealed class PreferencesStore
-{
-    private static readonly DataContractJsonSerializer Serializer =
-        new DataContractJsonSerializer(typeof(Preferences));
-    private readonly string path;
-
-    internal PreferencesStore(string path) => this.path = path;
-
-    internal static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "KompasDrawingTools", "settings.json");
-
-    internal Preferences Load()
-    {
-        Preferences value;
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            value = (Preferences?)Serializer.ReadObject(stream) ??
-                throw new IOException("Файл настроек не содержит данных.");
-        }
-        catch (FileNotFoundException) { return new Preferences { Templates = ReadBuiltInTemplates() }; }
-        catch (DirectoryNotFoundException) { return new Preferences { Templates = ReadBuiltInTemplates() }; }
-
-        if (value.Version < 1 || value.Version > Preferences.CurrentVersion || value.Templates == null ||
-            value.Templates.Any(template => template == null || string.IsNullOrWhiteSpace(template.Name)))
-            throw new IOException("Файл настроек содержит неподдерживаемые данные.");
-
-        foreach (DemandTemplate template in value.Templates)
-        {
-            template.Migrate(allNumbered: value.Version == 1);
-            if (template.Contents.Length == 0)
-                throw new IOException("В шаблоне отсутствуют пункты.");
-            if (value.Version < 4)
-                template.AddSentenceEndings();
-            _ = template.GetParagraphs().ToArray();
-        }
-
-        if (value.Version == 1)
-        {
-            var knownNames = new HashSet<string>(
-                value.Templates.Select(template => template.Name), StringComparer.CurrentCultureIgnoreCase);
-            value.Templates.AddRange(ReadBuiltInTemplates().Where(template => knownNames.Add(template.Name)));
-        }
-        if (value.Version < 5)
-        {
-            value.RememberAuthor = !string.IsNullOrWhiteSpace(value.Author);
-            value.RememberedDeveloper = value.RememberAuthor ? value.Author : null;
-        }
-        value.Presets ??= new List<FilterPreset>();
-        value.Presets.RemoveAll(p => p?.Valid != true);
-        if (value.LastPreset?.Valid != true) value.LastPreset = null;
-        value.Version = Preferences.CurrentVersion;
-
-        return value;
-    }
-
-    internal static List<DemandTemplate> ReadBuiltInTemplates()
-    {
-        using Stream stream = typeof(PreferencesStore).Assembly
-            .GetManifestResourceStream("KompasDrawingTools.DemandTemplates.json") ??
-            throw new IOException("В приложении отсутствуют готовые шаблоны.");
-        var templateSerializer = new DataContractJsonSerializer(typeof(List<DemandTemplate>));
-        return (List<DemandTemplate>?)templateSerializer.ReadObject(stream) ??
-            throw new IOException("Готовые шаблоны не удалось прочитать.");
-    }
-
-    internal void Save(Preferences value)
-    {
-        string directory = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(directory);
-        string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-
-        try
-        {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
-            {
-                Serializer.WriteObject(stream, value);
-                stream.Flush(true);
-            }
-
-            if (File.Exists(path))
-                File.Replace(temporary, path, null);
-            else
-                File.Move(temporary, path);
-        }
-        finally
-        {
-            if (File.Exists(temporary))
-                File.Delete(temporary);
-        }
-    }
 }
 
 internal sealed class UserInputException : Exception

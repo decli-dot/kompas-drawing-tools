@@ -5,3 +5,17 @@
 *.suo
 KompasDrawingTools.catalog.json
 KompasDrawingTools.catalog.json.lock
+debug.log
+docs/audit/
+*.profile.json
+*.settings.json
+settings.json
+settings.json.*
+Backups/
+*.cdw
+*.cdw.bak
+*.tmp
+*.exe
+*.zip
+*.pdb
+**/__pycache__/

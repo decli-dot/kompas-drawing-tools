@@ -5,6 +5,54 @@ using System.Windows.Forms;
 
 namespace KompasDrawingTools;
 
+// Use the Windows tab control for keyboard navigation, accessibility and page
+// lifetime. Only the strip is painted to match the application's theme.
+internal sealed class WorkspaceTabs : TabControl
+{
+    internal WorkspaceTabs()
+    {
+        Dock = DockStyle.Fill;
+        AccessibleName = "Инструменты";
+        Font = InterfaceStyle.Section;
+        SizeMode = TabSizeMode.Fixed;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int width = 0;
+        foreach (TabPage page in TabPages)
+            width = Math.Max(width, TextRenderer.MeasureText(page.Text, Font).Width);
+        ItemSize = new Size(width + this.Dp(20), this.Dp(42));
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(InterfaceStyle.Canvas);
+        int y = DisplayRectangle.Top - 1;
+        using var divider = new Pen(InterfaceStyle.Border);
+        g.DrawLine(divider, 0, y, Width, y);
+        using var marker = new SolidBrush(InterfaceStyle.Accent);
+        for (int i = 0; i < TabCount; i++)
+        {
+            var tab = GetTabRect(i);
+            bool selected = SelectedIndex == i;
+            var ink = selected ? InterfaceStyle.Ink : InterfaceStyle.Muted;
+            TextRenderer.DrawText(g, TabPages[i].Text, Font, tab, ink, TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            if (!selected) continue;
+            int h = this.Dp(3);
+            g.FillRectangle(marker, tab.Left + this.Dp(4), y - h + 1, tab.Width - this.Dp(8), h);
+            if (Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(tab, -2, -2), ink, InterfaceStyle.Canvas);
+        }
+        base.OnPaint(e);
+    }
+}
+
 internal sealed class SurfacePanel : Panel
 {
     private readonly int radius;
@@ -74,7 +122,10 @@ internal sealed class CommandButton : Button
             ink = InterfaceStyle.Disabled;
             fill = style == CommandStyle.Quiet ? bg : InterfaceStyle.Subtle;
         }
-        else if (hovered || pressed) fill = InterfaceStyle.Blend(fill, ink, pressed ? .12f : .06f);
+        else if ((hovered || pressed) && !SystemInformation.HighContrast)
+            fill = style == CommandStyle.Accent
+                ? InterfaceStyle.ActiveAccent(fill, ink == Color.Black, pressed)
+                : InterfaceStyle.Blend(fill, ink, pressed ? .12f : .06f);
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using var path = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(4));
@@ -291,13 +342,19 @@ internal sealed class InputField : Panel
         bool face = (e.State & DrawItemState.ComboBoxEdit) != 0;
         bool selected = (e.State & DrawItemState.Selected) != 0 && !face;
         var bg = face ? BackColor : selected ? InterfaceStyle.Selection : InterfaceStyle.Surface;
-        var fg = !combo.Enabled || e.Index < 0 ? InterfaceStyle.Disabled : selected ? InterfaceStyle.SelectionInk : InterfaceStyle.Ink;
+        var fg = selected ? InterfaceStyle.SelectionInk : !combo.Enabled || e.Index < 0 ? InterfaceStyle.Disabled : InterfaceStyle.Ink;
         using var fill = new SolidBrush(bg);
         e.Graphics.FillRectangle(fill, e.Bounds);
         var rect = e.Bounds;
         if (face) rect.Width = Math.Max(1, Math.Min(rect.Width, viewport.Width - combo.Left - rect.X - this.Dp(2)));
         else
         {
+            if (selected)
+            {
+                using var marker = new SolidBrush(fg);
+                e.Graphics.FillRectangle(marker, rect.Left + this.Dp(2), rect.Top + this.Dp(4),
+                    this.Dp(3), Math.Max(1, rect.Height - this.Dp(8)));
+            }
             rect.X += this.Dp(10);
             rect.Width = Math.Max(1, rect.Width - this.Dp(14));
         }

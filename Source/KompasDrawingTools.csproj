@@ -11,12 +11,11 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>KompasDrawingTools</AssemblyName>
     <AssemblyTitle>Инструменты для КОМПАС-3D</AssemblyTitle>
-    <Version>0.2.2</Version>
+    <Deterministic>true</Deterministic>
+    <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Source</PathMap>
+    <Version>0.4.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Runtime.Serialization" />
-    <Reference Include="System.Net.Http" />
-    <EmbeddedResource Include="DemandTemplates.json" LogicalName="KompasDrawingTools.DemandTemplates.json" />
-    <EmbeddedResource Include="UpdateChannel.txt" LogicalName="KompasDrawingTools.UpdateChannel.txt" />
   </ItemGroup>
 </Project>

@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Windows.Forms;
+using System.Windows.Forms.Automation;
 using Microsoft.Win32;
 
 namespace KompasDrawingTools;
@@ -26,8 +27,8 @@ internal static class InterfaceStyle
     internal static Color InputBorder => Tone(0xBFC3C9, 0x606060, SystemColors.WindowText);
     internal static Color Accent => SystemInformation.HighContrast ? SystemColors.Highlight : SystemAccent;
     internal static Color OnAccent => SystemInformation.HighContrast ? SystemColors.HighlightText : Dark ? Color.Black : Color.White;
-    internal static Color Selection => SystemInformation.HighContrast ? SystemColors.Highlight : Blend(Surface, Accent, Dark ? .23f : .10f);
-    internal static Color SelectionInk => SystemInformation.HighContrast ? SystemColors.HighlightText : Ink;
+    internal static Color Selection => Accent;
+    internal static Color SelectionInk => OnAccent;
     internal static Color Error => Tone(0xA4262C, 0xFF99A4, SystemColors.WindowText);
     internal static Color Preview => Surface;
 
@@ -57,14 +58,22 @@ internal static class InterfaceStyle
     private static Color ReadAccent()
     {
         int bgr = Setting(@"Software\Microsoft\Windows\DWM", "AccentColor", 0xD77800);
-        Color color = Color.FromArgb(bgr & 255, (bgr >> 8) & 255, (bgr >> 16) & 255);
+        return AdjustAccent(Color.FromArgb(bgr & 255, (bgr >> 8) & 255, (bgr >> 16) & 255), Dark);
+    }
+
+    internal static Color AdjustAccent(Color color, bool dark)
+    {
         double Linear(byte c) => c <= 10 ? c / 3294.6 : Math.Pow((c / 255d + .055) / 1.055, 2.4);
         double Luminance(Color c) => .2126 * Linear(c.R) + .7152 * Linear(c.G) + .0722 * Linear(c.B);
         // Maintain contrast for the primary action even with a very light or dark user accent.
-        while (Dark ? Luminance(color) < .40 : Luminance(color) > .18)
-            color = Blend(color, Dark ? Color.White : Color.Black, .10f);
+        while (dark ? Luminance(color) < .40 : Luminance(color) > .18)
+            color = Blend(color, dark ? Color.White : Color.Black, .10f);
         return color;
     }
+
+    // Keep contrast with the label when the button changes state.
+    internal static Color ActiveAccent(Color accent, bool dark, bool pressed) =>
+        Blend(accent, dark ? Color.White : Color.Black, pressed ? .22f : .10f);
 
     private static Color Tone(int light, int dark, Color highContrast) => SystemInformation.HighContrast
         ? highContrast : Color.FromArgb((Dark ? dark : light) | unchecked((int)0xFF000000));
@@ -101,6 +110,24 @@ internal static class InterfaceStyle
     {
         ColumnCount = columns, RowCount = rows, Dock = DockStyle.Fill, Margin = Padding.Empty
     };
+
+    internal static void Rows(TableLayoutPanel layout, params int[] heights)
+    {
+        foreach (int height in heights)
+            layout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
+    }
+
+    internal static ComboBox Choice(bool editable = false) => new ComboBox
+    {
+        DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList,
+        IntegralHeight = false, MaxDropDownItems = 12, DropDownHeight = 324
+    };
+
+    internal static void SetLiveText(Label label, string text, bool urgent = false)
+    {
+        label.LiveSetting = urgent ? AutomationLiveSetting.Assertive : AutomationLiveSetting.Polite;
+        if (label.Text != text) label.Text = text;
+    }
 
     internal static Label Caption(string text, Font font, Color? ink = null) => new Label
     {

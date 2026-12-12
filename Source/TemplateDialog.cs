@@ -15,7 +15,8 @@ internal sealed class TemplateDialog : Form
 
     internal DemandTemplate? Result { get; private set; }
 
-    internal TemplateDialog(DemandTemplate? original, IReadOnlyCollection<DemandTemplate> existing)
+    internal TemplateDialog(DemandTemplate? original, IReadOnlyCollection<DemandTemplate> existing,
+        Action<DemandTemplate>? saveTemplate = null)
     {
         string title = original == null ? "Новый шаблон" : "Изменение шаблона";
         Configure(this, title, new Size(980, 585), new Size(650, 420));
@@ -115,7 +116,7 @@ internal sealed class TemplateDialog : Form
             column.DefaultCellStyle.NullValue = "Все";
             items.Columns.Add(column);
         }
-        ConditionColumn("Материал", ProductFilter.Steels.Concat(new[] { ProductFilter.Mixed }).ToArray(), 154);
+        ConditionColumn("Материал", ProductFilter.SelectableSteels, 154);
         ConditionColumn("Категория", ProductFilter.Categories.Concat(new[] { ProductFilter.OtherCategories }).ToArray(), 93);
         items.DefaultValuesNeeded += (_, args) => args.Row.Cells[1].Value = kind.Items[1];
         items.KeyDown += PasteParagraphs;
@@ -139,6 +140,9 @@ internal sealed class TemplateDialog : Form
         var save = new CommandButton("Сохранить шаблон", style: CommandStyle.Accent) { Anchor = AnchorStyles.Right };
         var cancel = new CommandButton("Отмена") { Anchor = AnchorStyles.Right,
             Margin = new Padding(8, 0, 0, 0), DialogResult = DialogResult.Cancel };
+        var error = Caption("", Small, Error);
+        error.Margin = new Padding(0, 0, 8, 0);
+        actions.Controls.Add(error, 0, 0);
         actions.Controls.Add(save, 1, 0);
         actions.Controls.Add(cancel, 2, 0);
         table.Controls.Add(actions, 0, 6);
@@ -157,7 +161,7 @@ internal sealed class TemplateDialog : Form
         {
             try
             {
-                items.EndEdit();
+                if (!items.EndEdit()) throw new UserInputException("Завершите редактирование текущего пункта.");
                 var entries = items.Rows.Cast<DataGridViewRow>().Where(row => !row.IsNewRow)
                     .Select(row =>
                     {
@@ -168,7 +172,7 @@ internal sealed class TemplateDialog : Form
                             { Steel = Condition(2), Category = Condition(3) };
                     });
                 DemandTemplate parsed = DemandTemplate.FromEditor(name.Text, entries);
-                if (existing.Any(item => item != original &&
+                if (saveTemplate == null && existing.Any(item => item != original &&
                     string.Equals(item.Name, parsed.Name, StringComparison.CurrentCultureIgnoreCase)))
                     throw new UserInputException("Шаблон с таким названием уже есть.");
 
@@ -178,13 +182,21 @@ internal sealed class TemplateDialog : Form
                 if (parsed.Contents.Any(row => row.Category != null) && scope?.Weld != null && !scope.IsPipe)
                     throw new UserInputException("Категории применяются к сварке трубопроводов.");
                 parsed.Scope = scope;
+                // Keep the grid, row conditions and original text alive until the write succeeds.
+                saveTemplate?.Invoke(parsed);
                 Result = parsed;
                 DialogResult = DialogResult.OK;
             }
-            catch (UserInputException ex)
+            catch (Exception ex)
             {
-                ContentDialog.Inform(this, "Проверьте шаблон", ex.Message);
+                SetLiveText(error, "Не сохранено. " + ex.Message, urgent: true);
             }
+        };
+        FormClosing += (_, e) =>
+        {
+            if (DialogResult != DialogResult.OK && error.Text.Length != 0 && e.CloseReason == CloseReason.UserClosing &&
+                !ContentDialog.Ask(this, "Закрыть шаблон?", "Несохранённые изменения будут потеряны.", "Закрыть"))
+                e.Cancel = true;
         };
     }
 

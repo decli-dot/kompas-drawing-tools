@@ -24,7 +24,7 @@ internal static class CompositeSelection
     {
         var filters = new List<ProductFilter> { new ProductFilter { Product = ProductFilter.Assembly, Type = ProductFilter.Detachable } };
         foreach (string weld in ProductFilter.Welds)
-        foreach (string steel in ProductFilter.Steels)
+        foreach (string steel in ProductFilter.SelectableSteels)
         foreach (string? category in weld == ProductFilter.Pipe ? ProductFilter.Categories : new string?[] { null })
             filters.Add(new ProductFilter { Product = ProductFilter.Assembly, Type = ProductFilter.Permanent,
                 Weld = weld, Steel = steel, Category = category });
@@ -69,7 +69,7 @@ internal sealed class ComponentDialog : Form
         Configure(this, "Состав комбинированной сборки", new Size(840, 455), new Size(530, 340));
         StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
         var grid = Grid(1, 3); grid.Padding = new Padding(16, 8, 16, 4);
-        MainForm.Rows(grid, 44, 0, 54); Controls.Add(grid);
+        InterfaceStyle.Rows(grid, 44, 0, 54); Controls.Add(grid);
         grid.Controls.Add(Caption("Выберите сварные и разъёмные соединения сборки", Strong), 0, 0);
         var rows = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false,
             HorizontalScrollbar = true, BackColor = Surface, ForeColor = Ink, AccessibleName = "Соединения сборки" };

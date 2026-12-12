@@ -37,6 +37,7 @@ internal sealed class DemandFrame
 
     internal SheetRectangle Rectangle { get; set; }
     internal int Rows { get; set; }
+    internal DemandFrame Copy() => new DemandFrame(Rectangle, Rows);
 }
 
 internal static class TechnicalDemandLayout
@@ -87,6 +88,14 @@ internal static class TechnicalDemandLayout
         if (!result.Matches(ReadBounds(demand)) && !Fits(result))
             throw new UserInputException("КОМПАС изменил габариты итоговой рамки ТТ.");
         return result;
+    }
+
+    internal static bool SameBounds(double[] expected, double[] actual)
+    {
+        if (expected.Length != actual.Length) return false;
+        for (int i = 0; i < expected.Length; i++)
+            if (!SheetRectangle.Close(expected[i], actual[i])) return false;
+        return true;
     }
 
     internal static double[] ReadBounds(ComDispatch demand) =>

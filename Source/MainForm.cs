@@ -13,11 +13,14 @@ internal sealed partial class MainForm : Form
     private readonly PreferencesStore store;
     private readonly CatalogStore catalogStore;
     private readonly DemandFrameMonitor frameMonitor;
+    private readonly WorkspaceTabs tabs = new WorkspaceTabs();
+    private readonly TabPage drawingPage;
     private Preferences preferences = new Preferences();
     private bool preferencesAvailable = true;
     private string? preferencesError;
 
     private readonly ComboBox author = Choice();
+    private readonly Label authorHint = Caption("Добавьте фамилии в «Профиле организации»", Small, Muted);
     private readonly OptionCheck rememberAuthor = new OptionCheck("Запомнить выбор");
     private readonly TextBox company = new TextBox { MaxLength = 256 };
     private readonly OptionCheck fillAuthor = new OptionCheck("Фамилия разработчика");
@@ -29,8 +32,9 @@ internal sealed partial class MainForm : Form
     private readonly OptionCheck brackets = new OptionCheck("Знак в скобках");
     private readonly OptionCheck fillDemand = new OptionCheck("Вставить технические требования", toggle: true);
     private readonly ComboBox template = Choice();
+    private const string ReadyTitle = "Готовые варианты технических требований";
     private readonly OptionCheck technicalCharacteristic = new OptionCheck("На чертеже есть техническая характеристика");
-    private readonly TextBox demandPreview = new TextBox
+    private readonly DemandPreviewBox demandPreview = new DemandPreviewBox
     {
         Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.None,
         BackColor = Surface, ForeColor = Ink, BorderStyle = BorderStyle.None, Font = Body,
@@ -41,8 +45,10 @@ internal sealed partial class MainForm : Form
     private string? connectionError;
     private readonly Label status = Caption("", Small, Muted);
     private readonly Label emptyPreview = Caption("", Body, Muted);
+    private const string AutomaticHint = "Выберите тип детали в конструкторе ТТ или отключите автоматический выбор и задайте шероховатость вручную.";
+    private readonly Label roughnessHint = Caption(AutomaticHint, Small, Error);
     private readonly RoughnessPreview symbolPreview = new RoughnessPreview { Dock = DockStyle.Fill, Margin = Padding.Empty };
-    private DemandTemplate? SelectedTemplate => template.SelectedItem as DemandTemplate;
+    private DemandTemplate? SelectedTemplate => (template.SelectedItem as ReadyVariant)?.Template;
 
     internal MainForm() : this(new PreferencesStore(PreferencesStore.DefaultPath), new CatalogStore(CatalogStore.DefaultPath)) { }
 
@@ -52,18 +58,22 @@ internal sealed partial class MainForm : Form
         Configure(this, "Инструменты для КОМПАС-3D v23", new Size(1050, 780), new Size(470, 460));
         StartPosition = FormStartPosition.CenterScreen;
         frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true));
-        FormClosed += (_, _) => { frameMonitor.Dispose(); updateLifetime.Cancel(); updateLifetime.Dispose(); };
+        FormClosed += (_, _) => frameMonitor.Dispose();
         LoadPreferences();
 
-        var root = Grid(1, 3);
-        root.Padding = new Padding(24, 8, 24, 0);
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 101));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
+        drawingPage = BuildDrawingPage();
+        tabs.TabPages.Add(drawingPage);
+        var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 6, 20, 0) };
+        updates.Click += async (_, _) => await CheckUpdates(true);
+        root.Controls.Add(updates);
+        root.Controls.Add(tabs);
+        root.Layout += (_, _) =>
+        {
+            int header = tabs.DisplayRectangle.Top;
+            updates.Location = new Point(root.DisplayRectangle.Right - updates.Width,
+                root.Padding.Top + (header - updates.Height) / 2);
+        };
         Controls.Add(root);
-        root.Controls.Add(BuildHeader(), 0, 0);
-        root.Controls.Add(new DrawingWorkspace(BuildStamp(), BuildRoughness(), BuildDemands()), 0, 1);
-        root.Controls.Add(BuildFooter(), 0, 2);
 
         active = preferences.LastPreset ?? new FilterPreset();
         LoadCatalog();
@@ -79,36 +89,51 @@ internal sealed partial class MainForm : Form
             if (rememberAuthor.Checked) SaveIdentity();
         };
         WireRoughnessPreview();
-        SetFilter(active);
+        RestoreVariant();
         Shown += (_, _) =>
         {
+            FitPreviewScrollbar();
             RefreshDrawing();
+            tabs.SelectedIndexChanged += (_, _) =>
+            {
+                if (tabs.SelectedTab == drawingPage) RefreshDrawing(resetStatus: false);
+            };
             Activated += RefreshAfterActivation;
-            _ = CheckUpdates(false);
             if (preferencesError != null) ShowError(preferencesError);
         };
     }
 
-    private Control BuildHeader()
+    private TabPage BuildDrawingPage()
     {
-        var layout = Grid(3, 2);
-        layout.Padding = new Padding(0, 0, 0, 14);
+        var page = new TabPage("Заполнение чертежа")
+        {
+            Name = "drawing", BackColor = Canvas, Font = Body, Padding = Padding.Empty
+        };
+        var layout = Grid(1, 3);
+        Rows(layout, 56, 0, 60);
+        layout.SizeChanged += (_, _) =>
+        {
+            int height = this.Dp(layout.ClientSize.Width < this.Dp(660) ? 94 : 60);
+            if (layout.RowStyles[2].Height != height) layout.RowStyles[2].Height = height;
+        };
+        layout.Controls.Add(BuildDrawingHeader(), 0, 0);
+        layout.Controls.Add(new DrawingWorkspace(BuildStamp(), BuildRoughness(), BuildDemands()), 0, 1);
+        layout.Controls.Add(BuildFooter(), 0, 2);
+        page.Controls.Add(layout);
+        return page;
+    }
+
+    private Control BuildDrawingHeader()
+    {
+        var layout = Grid(3, 1);
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 26));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        var title = Caption("Оформление чертежа", Title);
-        layout.Controls.Add(title, 0, 0);
-        layout.SetColumnSpan(title, 2);
-        updates.Anchor = AnchorStyles.Right;
-        updates.Click += async (_, _) => await CheckUpdates(true);
-        layout.Controls.Add(updates, 2, 0);
-        layout.Controls.Add(Caption(Glyph.Document, Icons, Muted), 0, 1);
-        layout.Controls.Add(drawingName, 1, 1);
+        layout.Controls.Add(Caption(Glyph.Document, Icons, Muted), 0, 0);
+        layout.Controls.Add(drawingName, 1, 0);
         var refresh = new CommandButton("Обновить", Glyph.Refresh) { Anchor = AnchorStyles.Right };
-        refresh.Click += (_, _) => { RefreshCatalog(); RefreshDrawing(); };
-        layout.Controls.Add(refresh, 2, 1);
+        refresh.Click += (_, _) => { if (RefreshCatalog()) RefreshDrawing(); };
+        layout.Controls.Add(refresh, 2, 0);
         return layout;
     }
 
@@ -129,12 +154,6 @@ internal sealed partial class MainForm : Form
         return row;
     }
 
-    internal static void Rows(TableLayoutPanel layout, params int[] heights)
-    {
-        foreach (int height in heights)
-            layout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
-    }
-
     private Control BuildStamp()
     {
         var layout = Grid(1, 7);
@@ -142,7 +161,10 @@ internal sealed partial class MainForm : Form
         layout.Controls.Add(Caption("Основная надпись", Section), 0, 0);
         layout.Controls.Add(fillAuthor, 0, 1);
         layout.Controls.Add(new InputField(author, "Фамилия разработчика", "Выберите фамилию"), 0, 2);
-        layout.Controls.Add(rememberAuthor, 0, 3);
+        var identity = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        identity.Controls.Add(rememberAuthor);
+        identity.Controls.Add(authorHint);
+        layout.Controls.Add(identity, 0, 3);
         layout.Controls.Add(fillCompany, 0, 4);
         layout.Controls.Add(new InputField(company, "Организация-разработчик"), 0, 5);
         signatures.Anchor = AnchorStyles.Left;
@@ -153,7 +175,14 @@ internal sealed partial class MainForm : Form
             signers = dialog.Values;
             ShowSignerCount();
         };
-        layout.Controls.Add(signatures, 0, 6);
+        var actions = Grid(2, 1);
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var profile = new CommandButton("Профиль организации…", style: CommandStyle.Quiet) { Anchor = AnchorStyles.Right };
+        profile.Click += (_, _) => ShowProfile();
+        actions.Controls.Add(signatures, 0, 0);
+        actions.Controls.Add(profile, 1, 0);
+        layout.Controls.Add(actions, 0, 6);
         return Card(layout);
     }
 
@@ -178,6 +207,7 @@ internal sealed partial class MainForm : Form
         layout.Controls.Add(new InputField(sign, "Способ получения поверхности"), 0, 5);
         layout.Controls.Add(brackets, 0, 6);
         var preview = new SurfacePanel(Preview, 4) { Dock = DockStyle.Fill, Padding = new Padding(3) };
+        preview.Controls.Add(roughnessHint);
         preview.Controls.Add(symbolPreview);
         layout.Controls.Add(preview, 0, 7);
         return Card(layout);
@@ -188,17 +218,19 @@ internal sealed partial class MainForm : Form
         var layout = Grid(1, 8);
         Rows(layout, 38, 40, 28, 23, 34, 39, 30, 0);
         layout.Controls.Add(SectionHeader("Технические требования", fillDemand), 0, 0);
-        var filter = new CommandButton("Подобрать по фильтрам") { Anchor = AnchorStyles.Left };
+        var builder = new CommandButton("Конструктор ТТ", style: CommandStyle.Accent);
+        builder.Click += (_, _) => ChooseBuilder();
+        var filter = templateFilters;
         filter.Click += (_, _) => ChooseFilter();
         var filterCommands = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false,
             Padding = new Padding(0, 3, 0, 0) };
-        filterCommands.Controls.Add(filter); filterCommands.Controls.Add(rememberFilters);
+        filterCommands.Controls.Add(builder); filterCommands.Controls.Add(filter); filterCommands.Controls.Add(rememberFilters);
         rememberFilters.Click += (_, _) => RememberFilters();
         layout.Controls.Add(filterCommands, 0, 1);
         layout.Controls.Add(filterSummary, 0, 2);
-        layout.Controls.Add(Caption("Вариант шаблона", Small, Muted), 0, 3);
+        layout.Controls.Add(Caption(ReadyTitle, Small, Muted), 0, 3);
         template.DisplayMember = nameof(DemandTemplate.Name);
-        layout.Controls.Add(new InputField(template, "Шаблон технических требований", "Выберите вариант"), 0, 4);
+        layout.Controls.Add(new InputField(template, ReadyTitle, "Выберите вариант"), 0, 4);
         layout.Controls.Add(technicalCharacteristic, 0, 5);
         layout.Controls.Add(Caption("Предпросмотр", Strong), 0, 6);
         var preview = new SurfacePanel(Surface, 4) { Dock = DockStyle.Fill, Padding = new Padding(14, 12, 8, 10) };
@@ -222,18 +254,15 @@ internal sealed partial class MainForm : Form
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         status.Margin = new Padding(0, 0, 12, 0);
+        status.Cursor = Cursors.Hand;
+        status.AccessibleDescription = "Открыть полный текст и сводку. Ctrl+Shift+D";
+        status.Click += (_, _) => ShowDiagnostics();
         row.Controls.Add(status, 0, 0);
         var apply = new CommandButton("Применить к чертежу", Glyph.Apply, CommandStyle.Accent) { Anchor = AnchorStyles.Right };
         apply.Click += (_, _) => Apply();
         row.Controls.Add(apply, 1, 0);
         return row;
     }
-
-    internal static ComboBox Choice(bool editable = false) => new ComboBox
-    {
-        DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList,
-        IntegralHeight = false, MaxDropDownItems = 12, DropDownHeight = 324
-    };
 
     private void WireRoughnessPreview()
     {
@@ -272,11 +301,10 @@ internal sealed partial class MainForm : Form
 
     private void LoadPreferences()
     {
-        try { preferences = store.Load(); }
+        try { preferences = store.Load(catalogStore); }
         catch (Exception ex)
         {
             preferencesAvailable = false;
-            preferences.Templates = PreferencesStore.ReadBuiltInTemplates();
             preferencesError = "Не удалось прочитать настройки. Файл оставлен для восстановления." +
                 Environment.NewLine + PreferencesStore.DefaultPath + Environment.NewLine + ex.Message;
         }
@@ -285,23 +313,28 @@ internal sealed partial class MainForm : Form
     private void UpdateDemandPreview()
     {
         DemandTemplate? selected = SelectedTemplate;
+        templateFilters.Visible = catalog.Templates.Count != 0;
+        rememberFilters.Visible = builderSelection == null && catalog.Templates.Count != 0;
         rememberFilters.Enabled = preferencesAvailable && active.Filter.Complete && selected != null;
         bool requiresFilters = selected != null && NeedsConditions(selected);
         fillDemand.Enabled = selected != null && !requiresFilters;
         if (!fillDemand.Enabled && fillDemand.Checked) fillDemand.Checked = false;
         technicalCharacteristic.Enabled = selected != null && fillDemand.Checked;
         emptyPreview.Visible = selected == null || requiresFilters;
-        emptyPreview.Text = template.Items.Count == 0 ? "В каталоге нет требований для выбранных фильтров." : "Выберите вариант шаблона.";
+        emptyPreview.Text = template.Items.Count == 0
+            ? "Создайте набор в «Конструкторе ТТ» и нажмите «Запомнить…»."
+            : "Выберите готовый вариант технических требований.";
         if (requiresFilters) emptyPreview.Text = "Выберите материал и применимые фильтры изделия.";
+        if (builderSelection != null && selected == null) emptyPreview.Text = "Набор требует проверки. Откройте конструктор ТТ.";
         demandPreview.Visible = selected != null && !requiresFilters;
-        demandPreview.Text = selected == null ? "" : (technicalCharacteristic.Checked && fillDemand.Checked
-            ? "Технические требования" + Environment.NewLine + Environment.NewLine : "") + selected.Preview;
+        demandPreview.ShowRequirements(selected == null ? "" : (technicalCharacteristic.Checked && fillDemand.Checked
+            ? "Технические требования" + Environment.NewLine + Environment.NewLine : "") + selected.MarkedPreview);
     }
 
     private void FitPreviewScrollbar()
     {
         if (!demandPreview.IsHandleCreated || demandPreview.ClientSize.Height == 0) return;
-        int lastLine = demandPreview.GetLineFromCharIndex(demandPreview.TextLength);
+        int lastLine = demandPreview.GetLineFromCharIndex(Math.Max(0, demandPreview.TextLength - 1));
         bool overflow = (lastLine + 1) * demandPreview.Font.Height > demandPreview.ClientSize.Height;
         var bars = overflow ? ScrollBars.Vertical : ScrollBars.None;
         if (demandPreview.ScrollBars != bars) demandPreview.ScrollBars = bars;
@@ -313,7 +346,7 @@ internal sealed partial class MainForm : Form
         // COM rejects outgoing calls until that message has returned.
         BeginInvoke(new Action(() =>
         {
-            if (!Disposing && !IsDisposed) RefreshDrawing(resetStatus: false);
+            if (!Disposing && !IsDisposed && tabs.SelectedTab == drawingPage) RefreshDrawing(resetStatus: false);
         }));
     }
 
@@ -330,6 +363,7 @@ internal sealed partial class MainForm : Form
             drawingPath = null;
             if (resetStatus || connectionError != ex.Message)
                 SetStatus(ex.Message, isError: true);
+            diagnostics = DrawingDiagnostics.Failure("Подключение", ex);
             connectionError = ex.Message;
         }
     }
@@ -360,9 +394,17 @@ internal sealed partial class MainForm : Form
             if (!Confirm(name, options))
                 return;
 
+            EnsureCurrentCatalog();
             DrawingResult result = doc.Apply(options);
             if (result.DemandFrame != null)
-                frameMonitor.Watch(doc, result.DemandFrame);
+            {
+                try { frameMonitor.Watch(doc, result.DemandFrame); }
+                catch (Exception ex)
+                {
+                    result.Record("ТТ записаны, но автоматическая подстройка рамки не подключена", ex);
+                }
+            }
+            diagnostics = DrawingDiagnostics.Summary(result);
             if (result.Errors.Count > 0)
                 ShowResult(result);
 
@@ -385,11 +427,30 @@ internal sealed partial class MainForm : Form
                 ContentDialog.Inform(this, "Сохранение настроек", ex.Message);
             }
         }
-        catch (Exception ex) { ShowError(ex.Message); }
+        catch (Exception ex)
+        {
+            diagnostics = DrawingDiagnostics.Failure("Применение", ex);
+            ShowError(ex.Message);
+        }
+    }
+
+    private string diagnostics = "Операций ещё не было.";
+    private void ShowDiagnostics()
+    {
+        string summary = DrawingDiagnostics.Report(diagnostics);
+        if (catalog.Migration.Count > 0)
+            summary += Environment.NewLine + string.Join(Environment.NewLine, catalog.Migration);
+        if (!ContentDialog.Ask(this, "Состояние и диагностика",
+            status.Text + Environment.NewLine + Environment.NewLine +
+            "Для копирования без имён, путей и текста чертежа" + Environment.NewLine + summary,
+            "Копировать сводку")) return;
+        try { Clipboard.SetText(summary); }
+        catch (Exception ex) { ContentDialog.Inform(this, "Буфер обмена", ex.Message); }
     }
 
     private DrawingOptions ReadOptions()
     {
+        EnsureCurrentCatalog();
         var options = new DrawingOptions
         {
             Author = fillAuthor.Checked ? author.SelectedItem as string ?? throw new UserInputException("Выберите фамилию разработчика из справочника.") : null,
@@ -424,11 +485,16 @@ internal sealed partial class MainForm : Form
     {
         var lines = new List<string>();
         if (result.Completed.Count > 0)
-            lines.Add("Записано: " + string.Join(", ", result.Completed) + ".");
+            lines.Add("Записано — " + string.Join(", ", result.Completed) + ".");
+        if (result.Restored.Count > 0)
+            lines.Add("Восстановлено и проверено — " + string.Join(", ", result.Restored) + ".");
+        if (result.RecoveryUncertain)
+            lines.Add("Не удалось подтвердить восстановление. Не сохраняйте поверх исходного файла, пока не сверите чертёж.");
         if (result.Errors.Count > 0)
         {
+            lines.AddRange(result.Notes);
             lines.AddRange(result.Errors);
-            if (result.UndoGrouped)
+            if (result.UndoGrouped && (result.Completed.Count > 0 || result.RecoveryUncertain))
                 lines.Add("Проверьте чертёж. Внесённые правки можно отменить в КОМПАСе командой Ctrl+Z.");
         }
         bool hasErrors = result.Errors.Count > 0;
@@ -456,7 +522,7 @@ internal sealed partial class MainForm : Form
     private void SetStatus(string message, bool isError = false)
     {
         status.ForeColor = isError ? Error : Muted;
-        status.Text = message;
+        SetLiveText(status, message, isError);
     }
 
     private static void BindToggle(CheckBox toggle, params Control[] controls)

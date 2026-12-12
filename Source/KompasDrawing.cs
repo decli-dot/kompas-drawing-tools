@@ -9,11 +9,11 @@ using System.Text.RegularExpressions;
 
 namespace KompasDrawingTools;
 
-internal sealed class KompasDrawing : IDisposable
+internal sealed partial class KompasDrawing : IDisposable
 {
     private const int DrawingDocumentType = 1;
     private const int TechnicalDemandStyle = 2;
-    private const int PlainTextComponent = 0;
+    private const int MiddleTextSize = 2; // ksTextMiddle
     private const int NumberedParagraph = 1;
     private const int UnnumberedParagraph = 3;
     private const int CenterAlignment = 1;
@@ -33,7 +33,12 @@ internal sealed class KompasDrawing : IDisposable
     internal string PathName => document.Get<string>("PathName");
     internal bool Active => document.GetBool("Active");
     internal object EventSource => document.RuntimeObject;
-    internal KompasDrawing Retain() => new KompasDrawing(document.Retain(), document.GetTypeLibrary());
+    internal KompasDrawing Retain()
+    {
+        var retained = document.Retain();
+        try { return new KompasDrawing(retained, retained.GetTypeLibrary()); }
+        catch { retained.Dispose(); throw; }
+    }
 
     internal static KompasDrawing FromEventSource(object source)
     {
@@ -72,40 +77,62 @@ internal sealed class KompasDrawing : IDisposable
             throw new UserInputException("Открой КОМПАС‑3D v23 и чертёж. Запускай обе программы от одного пользователя с одинаковыми правами.");
     }
 
-    internal DrawingResult Apply(DrawingOptions options)
+    internal DrawingResult Apply(DrawingOptions options, Action? verify = null)
     {
-        if (!document.GetBool("Active") || document.GetBool("ReadOnly"))
-            throw new UserInputException("Активный чертёж изменился или стал доступен только для чтения.");
-
+        EnsureWritable();
         var report = new DrawingResult();
-        using var undo = TryOpenUndoContainer(report);
+        using var backup = new DrawingBackup(typeLibrary, report);
+        var changes = new DrawingChanges();
         try
         {
-            if (options.StampFields().Any())
-                ApplyBlock(report, "Основная надпись", () => WriteStamp(options));
-
-            if (options.Roughness != null)
-                ApplyBlock(report, "Неуказанная шероховатость", () => WriteRoughness(options.Roughness));
-
+            // Start with the block most likely to fail (page overflow). Never
+            // touch the stamp or roughness when the requirements cannot fit.
             if (options.Template != null)
-                ApplyBlock(report, "Технические требования", () =>
-                    WriteTechnicalDemand(options.Template, options.HasTechnicalCharacteristic, report));
+                PrepareDemand(changes, backup, options.Template, options.HasTechnicalCharacteristic, report);
+            if (options.StampFields().Any())
+                PrepareStamp(changes, backup, options, report);
+            if (options.Roughness != null)
+                PrepareRoughness(changes, options.Roughness);
+
+            backup.ReturnTo(document);
+            EnsureWritable();
+        }
+        catch (Exception error)
+        {
+            report.Record("Подготовка чертежа прервана до записи", error);
+            return report;
+        }
+
+        using var undo = TryOpenUndoContainer();
+        try
+        {
+            changes.Apply(report, () =>
+            {
+                EnsureWritable();
+                verify?.Invoke();
+            });
         }
         finally
         {
             if (undo != null)
-            {
-                try { undo.Set("UndoContainer", false); }
-                catch (COMException ex)
+                report.Cleanup("История отмены КОМПАСа", () =>
                 {
-                    report.Errors.Add("История отмены КОМПАСа: " + ex.Message);
-                }
-            }
+                    undo.Set("UndoContainer", false);
+                    if (undo.GetBool("UndoContainer"))
+                        throw new UserInputException("КОМПАС не закрыл группу команд.");
+                    report.UndoGrouped = true;
+                });
         }
         return report;
     }
 
-    private ComDispatch? TryOpenUndoContainer(DrawingResult report)
+    private void EnsureWritable()
+    {
+        if (!document.GetBool("Active") || document.GetBool("ReadOnly"))
+            throw new UserInputException("Активный чертёж изменился или стал доступен только для чтения.");
+    }
+
+    private ComDispatch? TryOpenUndoContainer()
     {
         ComDispatch? undo = null;
         try
@@ -114,7 +141,6 @@ internal sealed class KompasDrawing : IDisposable
             if (undo.GetBool("EnableUndo") && !undo.GetBool("UndoContainer"))
             {
                 undo.Set("UndoContainer", true);
-                report.UndoGrouped = true;
                 return undo;
             }
         }
@@ -124,44 +150,129 @@ internal sealed class KompasDrawing : IDisposable
         return null;
     }
 
-    private static void ApplyBlock(DrawingResult report, string label, Action apply)
+    private void PrepareStamp(DrawingChanges changes, DrawingBackup backup, DrawingOptions options, DrawingResult report)
     {
-        try
-        {
-            apply();
-            report.Completed.Add(label);
-        }
-        catch (COMException ex) { report.Errors.Add(label + " — " + ex.Message); }
-        catch (UserInputException ex) { report.Errors.Add(label + " — " + ex.Message); }
-    }
-
-    private void WriteStamp(DrawingOptions options)
-    {
-        using ComDispatch sheets = document.RequireObject("LayoutSheets");
-        if (sheets.GetInt("Count") == 0)
-            throw new UserInputException("В чертеже нет листов с оформлением.");
-
-        using ComDispatch sheet = sheets.RequireObject("Item", 0);
-        using ComDispatch stamp = sheet.GetObject("Stamp") ??
+        using var sheet = OpenFirstSheet();
+        using var stamp = sheet.GetObject("Stamp") ??
             throw new UserInputException("У первого листа нет основной надписи.");
         var fields = options.StampFields().ToArray();
-        var cells = new List<ComDispatch>();
-        try
+        var original = new (string Value, ComDispatch? Copy)[fields.Length];
+        for (int i = 0; i < fields.Length; i++)
         {
-            // Resolve all requested cells before modifying any of them.
-            foreach (var field in fields) cells.Add(stamp.RequireObject("Text", field.Id));
-            for (int i = 0; i < fields.Length; i++) cells[i].Set("Str", fields[i].Value);
-            stamp.Call("Update");
+            using var cell = stamp.RequireObject("Text", fields[i].Id);
+            string value = cell.Get<string>("Str");
+            // Assign retains formatting and links. Blank cells need no scratch
+            // text. Do not strip formatting from an already correct field.
+            original[i] = (value, value != fields[i].Value && cell.GetInt("Count") > 0
+                ? backup.Copy(cell, fields[i].Id) : null);
         }
-        finally { foreach (var cell in cells) cell.Dispose(); }
 
-        using var stored = sheet.RequireObject("Stamp");
-        foreach (var field in fields)
+        bool modified = fields.Where((field, i) => field.Value != original[i].Value).Any();
+        var buffer = modified ? backup.StampBuffer() : null;
+
+        void Write(bool restore)
         {
-            using var cell = stored.RequireObject("Text", field.Id);
-            if (cell.Get<string>("Str") != field.Value)
-                throw new UserInputException("КОМПАС не подтвердил запись в графу «" + field.Label + "».");
+            using var first = OpenFirstSheet();
+            object? update = true;
+            if (buffer != null)
+            {
+                using var current = first.RequireObject("Stamp");
+                var cells = new List<ComDispatch>();
+                try
+                {
+                    foreach (var field in fields) cells.Add(current.RequireObject("Text", field.Id));
+                    for (int i = 0; i < fields.Length; i++)
+                    {
+                        if (original[i].Value == fields[i].Value) continue;
+                        if (restore && original[i].Copy != null)
+                            RequireSuccess(cells[i].Call("Assign", original[i].Copy), "возврат графы «" + fields[i].Label + "»");
+                        else
+                        {
+                            // Assign gives a native per-cell acknowledgement,
+                            // unlike simply putting a string via IDispatch.
+                            RequireSuccess(buffer.Call("Assign", cells[i]), "подготовка графы «" + fields[i].Label + "»");
+                            buffer.Set("Str", restore ? original[i].Value : fields[i].Value);
+                            RequireSuccess(cells[i].Call("Assign", buffer), "запись графы «" + fields[i].Label + "»");
+                        }
+                    }
+                    update = current.Call("Update");
+                }
+                finally { foreach (var cell in cells) cell.Dispose(); }
+            }
+
+            using var savedSheet = OpenFirstSheet();
+            using var stored = savedSheet.RequireObject("Stamp");
+            for (int i = 0; i < fields.Length; i++)
+            {
+                using var cell = stored.RequireObject("Text", fields[i].Id);
+                string expected = restore ? original[i].Value : fields[i].Value;
+                if (cell.Get<string>("Str") != expected || update is false && !StampLinesMatch(cell, expected))
+                    throw new UserInputException("КОМПАС не подтвердил запись в графу «" + fields[i].Label + "».");
+            }
+            // v23 can return false despite successful Assign on every cell
+            // and persisted values after reopen. Require both readbacks above
+            // and a dirty document for new writes. Never accept null.
+            if (update is false && (restore || document.GetBool("Changed")))
+            {
+                if (!restore) report.Notes.Insert(0, "КОМПАС не подтвердил обновление штампа. Графы сверены по строкам.");
+            }
+            else RequireSuccess(update, "обновление основной надписи");
         }
+
+        changes.Add("Основная надпись", () => Write(false), () => Write(true));
+    }
+
+    private static bool StampLinesMatch(ComDispatch cell, string expected)
+    {
+        var text = new StringBuilder();
+        int count = cell.GetInt("Count");
+        for (int i = 0; i < count; i++)
+        {
+            using var line = cell.RequireObject("TextLine", i);
+            text.Append(line.Get<string>("Str"));
+        }
+        return text.ToString() == expected.Replace("\r", "").Replace("\n", "");
+    }
+
+    private void PrepareRoughness(DrawingChanges changes, Roughness setting)
+    {
+        using var drawing = OpenDrawingInterface();
+        using var rough = drawing.RequireObject("SpecRough");
+        bool existed = rough.GetBool("IsCreated");
+        bool automatic = existed && rough.GetBool("AutoPlacement");
+        int sign = existed ? rough.GetInt("SignType") : 0;
+        string text = existed ? rough.Get<string>("Text") : "";
+        bool brackets = existed && rough.GetBool("AddSign");
+        double x = existed && !automatic ? rough.Get<double>("X") : 0;
+        double y = existed && !automatic ? rough.Get<double>("Y") : 0;
+        double distance = existed ? rough.Get<double>("Distance") : 0;
+
+        void Restore()
+        {
+            using var doc = OpenDrawingInterface();
+            using (var current = doc.RequireObject("SpecRough"))
+            {
+                if (existed)
+                {
+                    current.Set("AutoPlacement", automatic);
+                    current.Set("SignType", sign);
+                    current.Set("Text", text);
+                    current.Set("AddSign", brackets);
+                    current.Set("Distance", distance);
+                    if (!automatic) { current.Set("X", x); current.Set("Y", y); }
+                    RequireSuccess(current.Call("Update"), "восстановление неуказанной шероховатости");
+                }
+                else if (current.GetBool("IsCreated"))
+                    RequireSuccess(current.Call("Delete"), "удаление нового знака шероховатости");
+            }
+            using var old = doc.RequireObject("SpecRough");
+            if (old.GetBool("IsCreated") != existed || existed &&
+                (old.GetInt("SignType") != sign || old.Get<string>("Text") != text || old.GetBool("AddSign") != brackets ||
+                 old.GetBool("AutoPlacement") != automatic || !SheetRectangle.Close(old.Get<double>("Distance"), distance) ||
+                 !automatic && (!SheetRectangle.Close(old.Get<double>("X"), x) || !SheetRectangle.Close(old.Get<double>("Y"), y))))
+                throw new UserInputException("Знак или его положение отличаются от исходных.");
+        }
+        changes.Add("Неуказанная шероховатость", () => WriteRoughness(setting), Restore);
     }
 
     private void WriteRoughness(Roughness setting)
@@ -199,65 +310,86 @@ internal sealed class KompasDrawing : IDisposable
             throw new UserInputException("Обозначение с выбранными параметрами не найдено в чертеже.");
     }
 
-    private void WriteTechnicalDemand(DemandTemplate template, bool heading, DrawingResult report)
+    private void PrepareDemand(DrawingChanges changes, DrawingBackup backup,
+        DemandTemplate template, bool heading, DrawingResult report)
     {
         var lines = new List<DemandParagraph>();
         if (heading)
             lines.Add(new DemandParagraph("Технические требования", null, 0));
         lines.AddRange(template.GetParagraphs());
-
         SheetRectangle available = ReadDemandArea(out string sheetDescription);
-
         using var drawing = OpenDrawingInterface();
         using var demand = drawing.RequireObject("TechnicalDemand");
-        using var text = demand.RequireObject("Text");
         bool existed = demand.GetBool("IsCreated");
-        bool wasAutomatic = demand.GetBool("AutoPlacement");
+        bool wasAutomatic = existed && demand.GetBool("AutoPlacement");
         double[]? oldBounds = existed && !wasAutomatic ? TechnicalDemandLayout.ReadBounds(demand) : null;
+        using var text = demand.RequireObject("Text");
+        var original = existed ? CaptureParagraphs(text) : null;
+        var oldText = existed ? backup.Copy(text) : null;
 
-        // A native copy also retains special signs, links and paragraph formatting on rollback.
-        using var scratch = existed ? CreateHiddenDrawing() : null;
-        try
+        void Write()
         {
-            using var copy = scratch?.QueryInterface(ComDispatch.FindInterface(typeLibrary, "IDrawingDocument"));
-            using var copyDemand = copy?.RequireObject("TechnicalDemand");
-            using var oldText = copyDemand?.RequireObject("Text");
-            if (oldText != null)
-                RequireSuccess(oldText.Call("Assign", text), "копирование прежних ТТ");
+            using var doc = OpenDrawingInterface();
+            using var current = doc.RequireObject("TechnicalDemand");
+            using var body = current.RequireObject("Text");
+            current.Set("AutoPlacement", false);
+            current.Set("BlocksGabarits", available.Coordinates);
+            WriteParagraphs(body, lines, heading);
+            RequireSuccess(current.Call("Update"), "запись технических требований");
+            SheetRectangle frame = TechnicalDemandLayout.Fit(current, available);
+            using var stored = doc.RequireObject("TechnicalDemand");
+            VerifyParagraphs(stored, lines, heading);
+            double[] saved = TechnicalDemandLayout.ReadBounds(stored);
+            if (stored.GetBool("AutoPlacement") || !frame.Matches(saved))
+                throw new UserInputException("КОМПАС изменил размещение технических требований.");
+            report.DemandFrame = new DemandFrame(frame, body.GetInt("Count"));
+            report.Notes.Add($"ТТ · {sheetDescription} · левая {saved[0]:0.##}, правая {saved[2]:0.##}, " +
+                $"нижняя {saved[1]:0.##}, верхняя {saved[3]:0.##} мм.");
+        }
 
-            try
-            {
-                demand.Set("AutoPlacement", false);
-                demand.Set("BlocksGabarits", available.Coordinates);
-                WriteParagraphs(text, lines, heading);
-                RequireSuccess(demand.Call("Update"), "запись технических требований");
-                SheetRectangle frame = TechnicalDemandLayout.Fit(demand, available);
-
-                using var stored = drawing.RequireObject("TechnicalDemand");
-                VerifyParagraphs(stored, lines, heading);
-                double[] saved = TechnicalDemandLayout.ReadBounds(stored);
-                if (stored.GetBool("AutoPlacement") || !frame.Matches(saved))
-                    throw new UserInputException("КОМПАС изменил размещение технических требований.");
-                report.DemandFrame = new DemandFrame(frame, text.GetInt("Count"));
-                report.Notes.Add($"ТТ · {sheetDescription} · левая {saved[0]:0.##}, правая {saved[2]:0.##}, " +
-                    $"нижняя {saved[1]:0.##}, верхняя {saved[3]:0.##} мм.");
-            }
-            catch (Exception error) when (error is COMException || error is UserInputException)
+        void Restore()
+        {
+            using var doc = OpenDrawingInterface();
+            using (var current = doc.RequireObject("TechnicalDemand"))
             {
                 if (oldText != null)
                 {
-                    RequireSuccess(text.Call("Assign", oldText), "восстановление прежнего текста");
-                    demand.Set("AutoPlacement", wasAutomatic);
-                    if (oldBounds != null)
-                        demand.Set("BlocksGabarits", oldBounds);
-                    RequireSuccess(demand.Call("Update"), "восстановление прежних ТТ");
+                    using var body = current.RequireObject("Text");
+                    RequireSuccess(body.Call("Assign", oldText), "восстановление прежнего текста");
+                    current.Set("AutoPlacement", wasAutomatic);
+                    if (oldBounds != null) current.Set("BlocksGabarits", oldBounds);
+                    RequireSuccess(current.Call("Update"), "восстановление прежних ТТ");
                 }
-                else if (demand.GetBool("IsCreated"))
-                    RequireSuccess(demand.Call("Delete"), "отмена вставки ТТ");
-                throw;
+                else if (current.GetBool("IsCreated"))
+                    RequireSuccess(current.Call("Delete"), "отмена вставки ТТ");
             }
+            using var stored = doc.RequireObject("TechnicalDemand");
+            if (stored.GetBool("IsCreated") != existed)
+                throw new UserInputException("Изменилось наличие технических требований.");
+            if (original == null) return;
+            using var restored = stored.RequireObject("Text");
+            if (stored.GetBool("AutoPlacement") != wasAutomatic ||
+                oldBounds != null && !TechnicalDemandLayout.SameBounds(oldBounds, TechnicalDemandLayout.ReadBounds(stored)) ||
+                !original.SequenceEqual(CaptureParagraphs(restored)))
+                throw new UserInputException("Текст, нумерация или рамка ТТ отличаются от исходных.");
         }
-        finally { scratch?.Call("Close", 0); }
+
+        changes.Add("Технические требования", Write, Restore);
+    }
+
+    // Capture the old document directly, without interpreting foreign markup
+    // as a generated template. The native IText copy is the restoration source.
+    private static List<(string, int, int, double)> CaptureParagraphs(ComDispatch text)
+    {
+        var rows = new List<(string, int, int, double)>();
+        int count = text.GetInt("Count");
+        for (int i = 0; i < count; i++)
+        {
+            using var row = text.RequireObject("TextLine", i);
+            rows.Add((row.Get<string>("Str"), row.GetInt("Numbering"), row.GetInt("Level"),
+                Math.Round(row.Get<double>("IndentedLine"), 3)));
+        }
+        return rows;
     }
 
     private static ComDispatch CreateHiddenDrawing()
@@ -288,35 +420,75 @@ internal sealed class KompasDrawing : IDisposable
         }
         try
         {
-            previous.Rectangle = TechnicalDemandLayout.Fit(demand, available);
+            var fitted = TechnicalDemandLayout.Fit(demand, available);
             previous.Rows = text.GetInt("Count");
+            previous.Rectangle = fitted;
         }
-        catch (Exception e) when (e is COMException || e is UserInputException)
+        catch (Exception primary)
         {
-            demand.Set("BlocksGabarits", bounds);
-            RequireSuccess(demand.Call("Update"), "восстановление границ ТТ");
+            try
+            {
+                demand.Set("BlocksGabarits", bounds);
+                RequireSuccess(demand.Call("Update"), "восстановление границ ТТ");
+                if (!TechnicalDemandLayout.SameBounds(bounds, TechnicalDemandLayout.ReadBounds(demand)))
+                    throw new UserInputException("Границы ТТ отличаются от исходных.");
+            }
+            catch (Exception recovery)
+            {
+                throw new UserInputException(primary.Message + " Не подтверждено восстановление рамки. " + recovery.Message);
+            }
             throw;
         }
     }
 
-    private static void WriteParagraphs(ComDispatch text, IReadOnlyList<DemandParagraph> lines, bool heading)
+    private void WriteParagraphs(ComDispatch text, IReadOnlyList<DemandParagraph> lines, bool heading)
     {
         if (text.GetInt("Count") > 0)
             RequireSuccess(text.Call("Clear"), "очистка содержимого ТТ");
         text.Set("Style", TechnicalDemandStyle);
+        Guid? fontId = null;
         for (int i = 0; i < lines.Count; i++)
         {
             var paragraph = lines[i];
             bool title = heading && i == 0;
             using var line = text.Call("Add") as ComDispatch ??
                 throw new UserInputException("КОМПАС не создал абзац ТТ.");
-            using var item = line.Call("Add") as ComDispatch ??
-                throw new UserInputException("КОМПАС не создал текст абзаца ТТ.");
-            item.Set("ItemType", PlainTextComponent);
-            item.Set("NewLine", true);
-            item.Set("Str", paragraph.Text);
-            RequireSuccess(item.Call("Update"), $"запись текста абзаца {i + 1}");
             line.Set("Style", TechnicalDemandStyle);
+            bool first = true;
+            bool restoreFont = false;
+            string? baseFont = null;
+            foreach (var run in KompasTextRuns.Encode(paragraph.Text))
+            {
+                using var item = line.Call("Add") as ComDispatch ??
+                    throw new UserInputException("КОМПАС не создал текст абзаца ТТ.");
+                item.Set("ItemType", run.Type);
+                item.Set("NewLine", first);
+                if (run.Type == KompasTextRuns.Special) item.Set("Number", KompasTextRuns.RoughnessNumber);
+                item.Set("Str", run.Text);
+                if (run.Type == KompasTextRuns.Upper) item.Set("SizeFactor", MiddleTextSize);
+                if (restoreFont || KompasTextRuns.NeedsFontCheck(run.Text))
+                {
+                    fontId ??= ComDispatch.FindInterface(typeLibrary, "ITextFont");
+                    if (baseFont == null)
+                    {
+                        // A newly added item has an empty font until its first Update.
+                        using var initial = first ? item.Retain() : line.RequireObject("TextItem", 0);
+                        using var style = initial.QueryInterface(fontId.Value);
+                        baseFont = style.Get<string>("FontName");
+                        if (baseFont.Length == 0) baseFont = "GOST type A";
+                    }
+                    string? replacement = KompasTextRuns.SymbolFont(baseFont, run.Text);
+                    if (replacement != null || restoreFont)
+                    {
+                        using var font = item.QueryInterface(fontId.Value);
+                        font.Set("FontName", replacement ?? baseFont);
+                    }
+                    // The next item inherits the previous font unless explicitly reset.
+                    restoreFont = replacement != null;
+                }
+                RequireSuccess(item.Call("Update"), $"запись текста абзаца {i + 1}");
+                first = false;
+            }
             line.Set("Level", paragraph.Number == null ? 0 : paragraph.Level);
             line.Set("Numbering", paragraph.Number == null ? UnnumberedParagraph : NumberedParagraph);
             line.Set("Align", title ? CenterAlignment : JustifiedAlignment);
@@ -360,7 +532,9 @@ internal sealed class KompasDrawing : IDisposable
                     if (!listOK || !SheetRectangle.Close(line.Get<double>("IndentedLine"), indent))
                         throw new UserInputException($"КОМПАС изменил нумерацию или красную строку абзаца {index + 1}.");
                 }
-                content.Append(item.Get<string>("Str"));
+                int kind = item.GetInt("ItemType");
+                content.Append(KompasTextRuns.Decode(kind, item.Get<string>("Str"),
+                    kind == KompasTextRuns.Special ? item.GetInt("Number") : 0));
             }
         }
         CheckText();
@@ -404,7 +578,7 @@ internal sealed class KompasDrawing : IDisposable
     private static UserInputException NativeWriteError(Exception api7, Exception api5) =>
         new UserInputException("API 7 — " + api7.Message + Environment.NewLine + "API 5 — " + api5.Message);
 
-    private static void RequireSuccess(object? result, string operation)
+    internal static void RequireSuccess(object? result, string operation)
     {
         if (result == null || !Convert.ToBoolean(result, CultureInfo.InvariantCulture))
             throw new UserInputException("КОМПАС не подтвердил операцию «" + operation + "».");
@@ -415,13 +589,4 @@ internal sealed class KompasDrawing : IDisposable
         document.Dispose();
         Marshal.ReleaseComObject(typeLibrary);
     }
-}
-
-internal sealed class DrawingResult
-{
-    internal DemandFrame? DemandFrame { get; set; }
-    internal List<string> Completed { get; } = new List<string>();
-    internal List<string> Errors { get; } = new List<string>();
-    internal List<string> Notes { get; } = new List<string>();
-    internal bool UndoGrouped { get; set; }
 }

@@ -11,7 +11,8 @@ namespace KompasDrawingTools;
 internal sealed class DemandFrameMonitor : IDisposable
 {
     private static readonly Guid FileNotify = new Guid("324C1A45-67AD-41FB-BE57-624F930646F1");
-    private readonly Dictionary<string, DemandFrame> files = new Dictionary<string, DemandFrame>(StringComparer.OrdinalIgnoreCase);
+    private readonly DemandFrameHistory files = new();
+    private string? saveTarget;
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 700 };
     private readonly Action<string> reportError;
     private KompasDrawing? drawing;
@@ -33,29 +34,50 @@ internal sealed class DemandFrameMonitor : IDisposable
     internal void Watch(KompasDrawing document, DemandFrame fitted)
     {
         Detach();
-        drawing = document.Retain();
-        frame = fitted;
-        Remember();
-        source = drawing.EventSource;
-        // DISPIDs from ksDocumentFileNotify in the installed SDK.
-        ComEventsHelper.Combine(source, FileNotify, 2, new Notification(OnClose));
-        ComEventsHelper.Combine(source, FileNotify, 3, new BeforeSave(OnSave));
-        ComEventsHelper.Combine(source, FileNotify, 4, new Notification(OnSaved));
-        ComEventsHelper.Combine(source, FileNotify, 5, new Notification(OnActivate));
-        timer.Start();
+        try
+        {
+            drawing = document.Retain();
+            frame = fitted.Copy();
+            source = drawing.EventSource;
+            // DISPIDs from ksDocumentFileNotify in the installed SDK.
+            ComEventsHelper.Combine(source, FileNotify, 2, new Notification(OnClose));
+            ComEventsHelper.Combine(source, FileNotify, 3, new BeforeSave(OnSave));
+            ComEventsHelper.Combine(source, FileNotify, 4, new Notification(OnSaved));
+            ComEventsHelper.Combine(source, FileNotify, 5, new Notification(OnActivate));
+            Remember();
+            timer.Start();
+        }
+        catch
+        {
+            // Subscription may have failed halfway through. The drawing itself
+            // has already been verified and must not be written a second time.
+            timer.Stop();
+            Detach();
+            throw;
+        }
     }
 
     private void Remember()
     {
-        string? name = drawing?.PathName;
-        if (!string.IsNullOrEmpty(name) && frame != null) files[name!] = frame;
+        if (frame != null && drawing != null) files.Remember(drawing.PathName, frame);
     }
 
     private bool OnActivate() { pending = true; return true; }
     private bool OnClose() { closed = true; return true; }
-    private bool OnSaved() { saved = true; return true; }
+    private bool OnSaved()
+    {
+        // Save As can be followed by Close before the next UI tick.
+        // Cache the confirmed target now, without calling across apartments.
+        string? name = Interlocked.Exchange(ref saveTarget, null);
+        var fitted = frame;
+        if (fitted != null && name != null && name.EndsWith(".cdw", StringComparison.OrdinalIgnoreCase))
+            files.Remember(name, fitted);
+        saved = true;
+        return true;
+    }
     private bool OnSave(string name)
     {
+        Interlocked.Exchange(ref saveTarget, name);
         if (pending) CheckFrame(source);
         return true;
     }
@@ -70,7 +92,7 @@ internal sealed class DemandFrameMonitor : IDisposable
             using var proxy = eventSource == null ? null : KompasDrawing.FromEventSource(eventSource);
             (proxy ?? drawing).RefitEditedDemand(frame);
         }
-        catch (Exception e) when (e is COMException || e is UserInputException)
+        catch (Exception e)
         { Interlocked.Exchange(ref message, "Размещение ТТ: " + e.Message); }
         finally { Volatile.Write(ref checking, 0); }
     }
@@ -78,8 +100,8 @@ internal sealed class DemandFrameMonitor : IDisposable
     private void Tick()
     {
         if (Volatile.Read(ref checking) != 0) return;
-        var error = Interlocked.Exchange(ref message, null);
-        if (error != null) reportError(error);
+        var notice = Interlocked.Exchange(ref message, null);
+        if (notice != null) reportError(notice);
         try
         {
             if (closed) Detach();
@@ -91,7 +113,8 @@ internal sealed class DemandFrameMonitor : IDisposable
             }
             // Rebind a reopened copy without applying the template or changing other drawings.
             using var active = KompasDrawing.Connect();
-            if (files.TryGetValue(active.PathName, out var known))
+            var known = files.Find(active.PathName);
+            if (known != null)
             {
                 Watch(active, known);
                 CheckFrame();
@@ -99,26 +122,37 @@ internal sealed class DemandFrameMonitor : IDisposable
         }
         catch (UserInputException) { } // No active drawing in the text editor.
         catch (COMException) { Detach(); } // Document or KOMPAS has closed.
+        catch (Exception error)
+        {
+            timer.Stop();
+            Detach();
+            reportError("Автоматическая подстройка рамки остановлена. " + error.Message);
+        }
     }
 
     private void Detach()
     {
-        if (source != null)
+        var current = source;
+        source = null;
+        if (current != null)
         {
-            try
+            void Remove(int id, Delegate handler)
             {
-                ComEventsHelper.Remove(source, FileNotify, 2, new Notification(OnClose));
-                ComEventsHelper.Remove(source, FileNotify, 3, new BeforeSave(OnSave));
-                ComEventsHelper.Remove(source, FileNotify, 4, new Notification(OnSaved));
-                ComEventsHelper.Remove(source, FileNotify, 5, new Notification(OnActivate));
+                try { ComEventsHelper.Remove(current, FileNotify, id, handler); }
+                catch (Exception ex) when (ex is COMException or InvalidComObjectException or ArgumentException)
+                { /* A closed document can have disconnected individual handlers. */ }
             }
-            catch (COMException) { }
-            Marshal.ReleaseComObject(source);
-            source = null;
+            Remove(2, new Notification(OnClose));
+            Remove(3, new BeforeSave(OnSave));
+            Remove(4, new Notification(OnSaved));
+            Remove(5, new Notification(OnActivate));
+            try { Marshal.ReleaseComObject(current); }
+            catch (InvalidComObjectException) { }
         }
         drawing?.Dispose();
         drawing = null;
         frame = null;
+        saveTarget = null;
         closed = pending = saved = false;
     }
 
@@ -126,5 +160,23 @@ internal sealed class DemandFrameMonitor : IDisposable
     {
         timer.Dispose();
         Detach();
+    }
+}
+
+// A tracked drawing is mutable. Each path owns a separate snapshot of
+// the last saved placement, even after a series of Save As commands.
+internal sealed class DemandFrameHistory
+{
+    private readonly Dictionary<string, DemandFrame> entries = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void Remember(string path, DemandFrame frame)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        lock (entries) entries[path] = frame.Copy();
+    }
+
+    internal DemandFrame? Find(string path)
+    {
+        lock (entries) return entries.TryGetValue(path, out var saved) ? saved.Copy() : null;
     }
 }

@@ -13,7 +13,7 @@ internal sealed class FilterDialog : Form
     private readonly ComboBox[] choices = new ComboBox[5];
     private readonly Control[] captions = new Control[5], inputs = new Control[5];
     private readonly TableLayoutPanel fields = Grid(2, 5);
-    private readonly ComboBox saved = MainForm.Choice();
+    private readonly ComboBox saved = Choice();
     private readonly bool editingScope;
     private bool loading;
     private readonly CommandButton chooseParts = new CommandButton("Состав сборки…");
@@ -33,7 +33,7 @@ internal sealed class FilterDialog : Form
         ShowInTaskbar = false;
         var root = Grid(1, 5);
         root.Padding = new Padding(20, 12, 20, 6);
-        MainForm.Rows(root, 42, editingScope ? 1 : 36, 0, editingScope ? 1 : 38, 48);
+        Rows(root, 42, editingScope ? 1 : 36, 0, editingScope ? 1 : 38, 48);
         Controls.Add(root);
         root.Controls.Add(Caption(editingScope ? "Для каких изделий подходит шаблон" : "Фильтры изделия", Section), 0, 0);
         if (!editingScope) root.Controls.Add(new InputField(saved, "Сохранённые наборы фильтров", "Сохранённые фильтры"), 0, 1);
@@ -46,7 +46,7 @@ internal sealed class FilterDialog : Form
             int index = i;
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
             fields.Controls.Add(captions[i] = Caption(labels[i], Body), 0, i);
-            var combo = choices[i] = MainForm.Choice();
+            var combo = choices[i] = Choice();
             var input = new InputField(combo, labels[i]) { Margin = new Padding(0, 2, 0, 2) };
             fields.Controls.Add(inputs[i] = input, 1, i);
             combo.SelectedIndexChanged += (_, _) =>
@@ -72,6 +72,7 @@ internal sealed class FilterDialog : Form
             };
         }
         var list = presets?.ToList() ?? new List<FilterPreset>();
+        var status = Caption("", Small, Muted);
         void ReloadPresets()
         {
             saved.Items.Clear();
@@ -87,6 +88,8 @@ internal sealed class FilterDialog : Form
             var favorites = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
             var remember = new CommandButton("Запомнить", Glyph.Add);
             var forget = new CommandButton("Забыть набор", Glyph.Delete, CommandStyle.Quiet);
+            forget.Enabled = false;
+            saved.SelectedIndexChanged += (_, _) => forget.Enabled = saved.SelectedItem is FilterPreset;
             favorites.Controls.AddRange(new Control[] { remember, forget });
             root.Controls.Add(favorites, 0, 3);
             remember.Click += (_, _) =>
@@ -106,11 +109,26 @@ internal sealed class FilterDialog : Form
             forget.Click += (_, _) =>
             {
                 if (!(saved.SelectedItem is FilterPreset preset)) return;
-                try { persist(preset, false); list.Remove(preset); ReloadPresets(); }
+                if (!ContentDialog.Ask(this, "Забыть набор?", preset.Label + Environment.NewLine +
+                    "Набор сразу исчезнет из сохранённых фильтров. Шаблоны останутся в каталоге.", "Забыть")) return;
+                try
+                {
+                    persist(preset, false);
+                    list.Remove(preset);
+                    ReloadPresets();
+                    forget.Enabled = false;
+                    SetLiveText(status, "Набор удалён. Можно запомнить заново.");
+                }
                 catch (Exception ex) { ContentDialog.Inform(this, "Сохранение фильтров", ex.Message); }
             };
         }
         var actions = AdminWindows.Actions(out var accept, out var cancel, editingScope ? "Готово" : "Подобрать");
+        if (!editingScope)
+        {
+            cancel.Text = "Закрыть";
+            cancel.Size = cancel.GetPreferredSize(Size.Empty);
+        }
+        ((TableLayoutPanel)actions).Controls.Add(status, 0, 0);
         root.Controls.Add(actions, 0, 4);
         AcceptButton = accept; CancelButton = cancel;
         accept.Click += (_, _) =>
@@ -144,7 +162,7 @@ internal sealed class FilterDialog : Form
             Fill(0, ProductFilter.Products, filter.Product, true);
             Fill(1, filter.Types, filter.Type, filter.Product != null);
             Fill(2, ProductFilter.Welds, filter.Weld, filter.IsWeld);
-            Fill(3, ProductFilter.Steels, filter.Steel, filter.IsWeld && filter.Weld != null);
+            Fill(3, ProductFilter.SelectableSteels, filter.Steel, filter.IsWeld && filter.Weld != null);
             Fill(4, ProductFilter.Categories, filter.Category, filter.IsPipe);
             if (fields.RowCount == 6)
             {

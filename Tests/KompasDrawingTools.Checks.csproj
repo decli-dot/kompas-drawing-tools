@@ -6,14 +6,16 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
+    <DistributionDir Condition="'$(DistributionDir)' == ''">$(MSBuildProjectDirectory)\..\Source\bin\Release\distribution</DistributionDir>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Source/KompasDrawingTools.csproj" />
+    <EmbeddedResource Include="LegacyTemplates.json" LogicalName="LegacyTemplates.json" />
   </ItemGroup>
   <Target Name="BuildDistribution" DependsOnTargets="Build">
     <Error Condition="'$(Configuration)' != 'Release'" Text="BuildDistribution requires Release configuration." />
     <Exec Command="&quot;$(TargetPath)&quot;" />
     <Copy SourceFiles="$(TargetDir)KompasDrawingTools.exe"
-          DestinationFolder="$(MSBuildProjectDirectory)\..\Source\bin\Release\distribution" />
+          DestinationFolder="$(DistributionDir)" />
   </Target>
 </Project>

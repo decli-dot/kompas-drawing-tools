@@ -18,7 +18,7 @@ internal sealed class SignatureDialog : Form
         var grid = Grid(2, 6); grid.Padding = new Padding(20, 8, 20, 6);
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        MainForm.Rows(grid, 45, 41, 41, 41, 41, 0);
+        InterfaceStyle.Rows(grid, 45, 41, 41, 41, 41, 0);
         Controls.Add(grid);
         var title = Caption("Подписи основной надписи", Section);
         grid.Controls.Add(title, 0, 0); grid.SetColumnSpan(title, 2);
@@ -26,7 +26,7 @@ internal sealed class SignatureDialog : Form
         for (int i = 0; i < boxes.Length; i++)
         {
             grid.Controls.Add(Caption(Labels[i], Body), 0, i + 1);
-            var box = boxes[i] = MainForm.Choice();
+            var box = boxes[i] = InterfaceStyle.Choice();
             box.Items.Add("Не заполнять");
             foreach (string person in people) box.Items.Add(person);
             box.SelectedIndex = previous[i] != null && box.Items.Contains(previous[i]) ? box.Items.IndexOf(previous[i]) : 0;

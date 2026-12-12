@@ -7,7 +7,7 @@ namespace KompasDrawingTools;
 
 internal sealed class ContentDialog : Form
 {
-    private ContentDialog(string title, string message, string? action)
+    internal ContentDialog(string title, string message, string? action)
     {
         int width = 465;
         var measured = TextRenderer.MeasureText(message, Body, new Size(width - 60, int.MaxValue),
@@ -33,7 +33,14 @@ internal sealed class ContentDialog : Form
             Margin = new Padding(24, 0, 20, 10), BorderStyle = BorderStyle.None, BackColor = Surface,
             ForeColor = Ink, Font = Body, Text = message, AccessibleName = title
         };
-        body.ScrollBars = measured.Height > bodyHeight - 8 ? ScrollBars.Vertical : ScrollBars.None;
+        // Keep the safe initial button. Tab must also reach the end of long messages.
+        body.TabStop = measured.Height > bodyHeight - 8;
+        body.ScrollBars = body.TabStop ? ScrollBars.Vertical : ScrollBars.None;
+        if (body.TabStop) body.BorderStyle = BorderStyle.FixedSingle;
+        body.KeyDown += (_, e) =>
+        {
+            if (e.Control && e.KeyCode == Keys.A) { body.SelectAll(); e.SuppressKeyPress = true; }
+        };
         grid.Controls.Add(body, 0, 1);
         var footer = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty,
             BackColor = Subtle, ColumnCount = action == null ? 1 : 2, RowCount = 1, Padding = new Padding(20, 12, 20, 12) };

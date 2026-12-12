@@ -11,59 +11,51 @@ namespace KompasDrawingTools;
 [DataContract]
 internal sealed class CatalogData
 {
+    internal const int CurrentVersion = 8;
     [DataMember] public int Version { get; set; } = 1;
     [DataMember] public string Revision { get; set; } = "";
     [DataMember] public List<DemandTemplate> Templates { get; set; } = new List<DemandTemplate>();
     [DataMember] public List<string> Developers { get; set; } = new List<string>();
+    [DataMember(EmitDefaultValue = false)] public RuleBook? Builder { get; set; }
+    internal IReadOnlyList<string> Migration { get; set; } = Array.Empty<string>();
+    private RuleBook? initial;
+    internal RuleBook Rules => Builder ?? (initial ??= InitialRules.Create());
     [DataMember(EmitDefaultValue = false)] public string? UpdateFolder { get; set; }
     [DataMember] public byte[] Salt { get; set; } = Array.Empty<byte>();
     [DataMember] public byte[] Verifier { get; set; } = Array.Empty<byte>();
+    // Absent in legacy catalogs. Never accept a caller-supplied work factor.
+    [DataMember(EmitDefaultValue = false)] public int PasswordIterations { get; set; }
 
-    internal static CatalogData FromLegacy(Preferences preferences)
+    internal static CatalogData FromLegacy(Preferences preferences) => new CatalogData
     {
-        var packaged = PreferencesStore.ReadBuiltInTemplates();
-        var catalog = new CatalogData { Templates = new List<DemandTemplate>(preferences.Templates) };
-        if (!string.IsNullOrWhiteSpace(preferences.Author)) catalog.Developers.Add(preferences.Author.Trim());
-        foreach (var template in catalog.Templates.Where(t => t.Scope == null))
-        {
-            var known = packaged.Find(t => string.Equals(t.Name, template.Name, StringComparison.OrdinalIgnoreCase));
-            if (known == null)
-            {
-                if (string.Equals(template.Name, "Для листового металла", StringComparison.OrdinalIgnoreCase))
-                    template.Scope = new ProductFilter { Product = ProductFilter.Part, Type = ProductFilter.Sheet };
-                continue;
-            }
-            // An edited welding instruction can change its applicability. Keep ambiguous legacy templates
-            // available in the full catalog until the administrator assigns their conditions.
-            if (known.Scope?.IsWeld == true && template.Contents.Any(row =>
-                !known.Contents.Any(e => e.Text == row.Text && e.Level == row.Level && e.Numbered == row.Numbered))) continue;
-            template.Scope = known.Scope;
-            foreach (var entry in template.Contents)
-            {
-                var original = known.Contents.FirstOrDefault(e => e.Text == entry.Text && e.Level == entry.Level && e.Numbered == entry.Numbered);
-                if (original != null) { entry.Steel = original.Steel; entry.Category = original.Category; }
-            }
-            if (known.Scope?.IsPipe == true && template.Contents.Any(e => e.Category == ProductFilter.OtherCategories) &&
-                !template.Contents.Any(e => e.Category == "I"))
-                template.Entries = template.Contents.Concat(known.Contents.Where(e => e.Category == "I")).ToArray();
-        }
-        var tube = packaged.Single(t => t.Scope?.Type == ProductFilter.Tube);
-        if (!catalog.Templates.Any(t => t.Name.Equals(tube.Name, StringComparison.OrdinalIgnoreCase))) catalog.Templates.Add(tube);
-        return catalog;
-    }
+        Version = preferences.LocalRules == null ? 1 : CurrentVersion,
+        Templates = new List<DemandTemplate>(preferences.Templates),
+        Developers = new List<string>(preferences.Developers),
+        Builder = preferences.LocalRules
+    };
 
     internal void Validate()
     {
-        if (Version != 1 || string.IsNullOrEmpty(Revision) || Salt?.Length != 24 || Verifier?.Length != 32 ||
-            Templates == null || Developers == null || Developers.Any(string.IsNullOrWhiteSpace) ||
-            Templates.Any(t => t == null || string.IsNullOrWhiteSpace(t.Name) || t.Scope?.Valid == false || t.Contents.Length == 0) ||
-            Templates.GroupBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).Any(g => g.Count() > 1))
+        if ((Version < 1 || Version > CurrentVersion) || (Version >= 2 && Builder == null) ||
+            string.IsNullOrEmpty(Revision) || Salt?.Length != 24 || Verifier?.Length != 32 ||
+            (PasswordIterations != 0 && PasswordIterations != CatalogStore.CurrentIterations) ||
+            Developers == null || Developers.Any(string.IsNullOrWhiteSpace))
             throw new InvalidDataException("Неподдерживаемый или повреждённый каталог ТТ.");
-        foreach (var t in Templates)
+        Builder?.Validate();
+        ValidateTemplates(Templates);
+    }
+
+    internal static void ValidateTemplates(List<DemandTemplate> templates)
+    {
+        if (templates == null || templates.Any(t => t == null || string.IsNullOrWhiteSpace(t.Name) ||
+                t.Scope?.Valid == false || t.Contents.Length == 0) ||
+            templates.GroupBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).Any(g => g.Count() > 1))
+            throw new InvalidDataException("Проверьте названия и содержимое шаблонов ТТ.");
+        foreach (var t in templates)
         {
             _ = t.GetParagraphs().ToArray();
             foreach (var e in t.Contents)
-                if ((e.Steel != null && !(ProductFilter.Steels.Contains(e.Steel) || e.Steel == ProductFilter.Mixed)) ||
+                if ((e.Steel != null && !ProductFilter.SelectableSteels.Contains(e.Steel)) ||
                     (e.Category != null && !(ProductFilter.Categories.Contains(e.Category) || e.Category == ProductFilter.OtherCategories)))
                     throw new InvalidDataException("Неизвестное условие пункта в шаблоне «" + t.Name + "».");
         }
@@ -77,6 +69,7 @@ internal sealed class CatalogStore
     internal static string DefaultPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "KompasDrawingTools.catalog.json");
     private readonly string path;
     internal CatalogStore(string path) { this.path = path; }
+    internal string FilePath => path;
 
     internal CatalogData? Read()
     {
@@ -86,14 +79,19 @@ internal sealed class CatalogStore
             var data = (CatalogData?)new DataContractJsonSerializer(typeof(CatalogData)).ReadObject(file)
                 ?? throw new InvalidDataException("Файл каталога пуст.");
             data.Validate();
+            data.Migration = CatalogMigration.Upgrade(data);
             return data;
         }
         catch (FileNotFoundException) { return null; }
     }
 
-    private static byte[] Derive(string password, byte[] salt)
+    internal const int CurrentIterations = 600_000;
+    private const int LegacyIterations = 310_000;
+
+    private static byte[] Derive(string password, CatalogData data)
     {
-        using var key = new Rfc2898DeriveBytes(password, salt, 310000, HashAlgorithmName.SHA256);
+        int iterations = data.PasswordIterations == 0 ? LegacyIterations : CurrentIterations;
+        using var key = new Rfc2898DeriveBytes(password, data.Salt, iterations, HashAlgorithmName.SHA256);
         return key.GetBytes(32);
     }
 
@@ -117,7 +115,7 @@ internal sealed class CatalogStore
         internal static Session Open(CatalogStore store, string password)
         {
             var data = store.Read() ?? throw new UserInputException("Каталог администратора ещё не подготовлен.");
-            var key = Derive(password, data.Salt);
+            var key = Derive(password, data);
             if (!Equal(key, data.Verifier))
             {
                 Array.Clear(key, 0, key.Length);
@@ -128,14 +126,60 @@ internal sealed class CatalogStore
 
         internal static Session Create(CatalogStore store, CatalogData seed, string password)
         {
-            if (string.IsNullOrWhiteSpace(password)) throw new UserInputException("Введите пароль.");
+            ValidateNewPassword(password);
             var data = seed.Copy();
-            data.Salt = new byte[24];
-            using (var random = RandomNumberGenerator.Create()) random.GetBytes(data.Salt);
-            data.Verifier = Derive(password, data.Salt);
-            data.Revision = Guid.NewGuid().ToString("N");
+            SetPassword(data, password);
             store.Write(data, null, null);
             return new Session(store, data, (byte[])data.Verifier.Clone());
+        }
+
+        internal static void ValidateNewPassword(string password)
+        {
+            if (string.IsNullOrWhiteSpace(password) || password.Length < 12)
+                throw new UserInputException("Пароль должен содержать не менее 12 символов и не может состоять только из пробелов.");
+        }
+
+        private static void SetPassword(CatalogData data, string password)
+        {
+            data.Salt = new byte[24];
+            using (var random = RandomNumberGenerator.Create()) random.GetBytes(data.Salt);
+            data.PasswordIterations = CurrentIterations;
+            data.Verifier = Derive(password, data);
+            data.Revision = Guid.NewGuid().ToString("N");
+        }
+
+        // Unlocking a draft works even when the shared directory is unavailable.
+        // The current revision and verifier are still checked under the write lock.
+        internal void VerifyPassword(string password)
+        {
+            var key = Derive(password, Data);
+            try
+            {
+                if (!Equal(key, proof)) throw new UserInputException("Неверный пароль администратора.");
+            }
+            finally { Array.Clear(key, 0, key.Length); }
+        }
+
+        internal void ChangePassword(string currentPassword, string newPassword)
+        {
+            ValidateNewPassword(newPassword);
+            VerifyPassword(currentPassword);
+            if (newPassword == currentPassword)
+                throw new UserInputException("Новый пароль должен отличаться от текущего.");
+            var next = Data.Copy();
+            SetPassword(next, newPassword);
+            store.Write(next, Data.Revision, proof);
+            Array.Copy(next.Verifier, proof, proof.Length);
+            Data = next;
+        }
+
+        internal void Reload()
+        {
+            var current = store.Read();
+            if (current == null || !Equal(current.Verifier, proof) ||
+                current.PasswordIterations != Data.PasswordIterations || !Equal(current.Salt, Data.Salt))
+                throw new UserInputException("Каталог недоступен или пароль изменён. Войдите в редактор заново.");
+            Data = current;
         }
 
         internal void Save(List<DemandTemplate> templates, List<string> people)
@@ -145,6 +189,35 @@ internal sealed class CatalogStore
             next.Developers = people;
             next.Revision = Guid.NewGuid().ToString("N");
             store.Write(next, Data.Revision, proof);
+            Data = next;
+        }
+
+        internal void SaveBuilder(RuleBook rules)
+        {
+            rules.Validate();
+            var next = Data.Copy();
+            // Older versions must refuse to overwrite a catalog containing administrator rules.
+            next.Version = CatalogData.CurrentVersion;
+            next.Builder = rules.Copy();
+            next.Revision = Guid.NewGuid().ToString("N");
+            store.Write(next, Data.Revision, proof);
+            Data = next;
+        }
+
+        internal void Import(string revision, List<string> people, TransferSettings? settings, string? nextRevision = null)
+        {
+            if (Data.Revision != revision)
+                throw new UserInputException("Каталог изменился. Загрузите его заново перед импортом.");
+            var next = Data.Copy();
+            next.Developers = new List<string>(people);
+            if (settings != null)
+            {
+                next.Version = CatalogData.CurrentVersion;
+                next.Templates = settings.Templates;
+                next.Builder = settings.Rules;
+            }
+            next.Revision = nextRevision ?? Guid.NewGuid().ToString("N");
+            store.Write(next, revision, proof);
             Data = next;
         }
 
