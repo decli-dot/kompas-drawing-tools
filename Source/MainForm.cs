@@ -361,8 +361,9 @@ internal sealed partial class MainForm : Form
 
             try
             {
-                if (preferencesAvailable)
-                    SavePreferences(p => p.Company = company.Text.Trim());
+                string organization = company.Text.Trim();
+                if (preferencesAvailable && organization != preferences.Company)
+                    SavePreferences(p => p.Company = organization);
                 if (result.Errors.Count == 0)
                     SetStatus(result.Notes.Count > 0 ? string.Join(" ", result.Notes) : options.Template == null
                         ? "Изменения внесены. Сохраните чертёж в КОМПАСе."

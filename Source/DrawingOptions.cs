@@ -299,7 +299,7 @@ internal sealed class PreferencesStore
         Preferences value;
         try
         {
-            using var stream = File.OpenRead(path);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             value = (Preferences?)Serializer.ReadObject(stream) ??
                 throw new IOException("Файл настроек не содержит данных.");
         }
