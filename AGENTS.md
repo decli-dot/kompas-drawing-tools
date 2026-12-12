@@ -21,7 +21,7 @@
 
 Модельные проверки фильтров, доступа, подписей и версий запускаются командой `dotnet run --project .\Tests\KompasDrawingTools.Checks.csproj -c Release`.
 
-Для передачи пользователям выполни `dotnet build .\Tests\KompasDrawingTools.Checks.csproj -c Release -t:BuildProtectedRelease`. Цель запускает проверки на обфусцированной сборке и помещает готовый EXE в `Source\bin\Release\protected`. В релиз GitHub и в канал обновлений загрузи один и тот же файл из этой папки.
+Для передачи пользователям выполни `dotnet build .\Tests\KompasDrawingTools.Checks.csproj -c Release -t:BuildDistribution`. Цель проверяет компоновку широкого и узкого окна, переопределения WinForms и модель приложения, затем копирует проверенный EXE в `Source\bin\Release\distribution`. Для релиза GitHub и канала обновлений используй один и тот же файл из этой папки.
 
 ## Исходные файлы
 

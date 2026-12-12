@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$ExePath = (Join-Path $PSScriptRoot '..\Source\bin\Release\protected\KompasDrawingTools.exe')
+    [string]$ExePath = (Join-Path $PSScriptRoot '..\Source\bin\Release\distribution\KompasDrawingTools.exe')
 )
 
 $ErrorActionPreference = 'Stop'

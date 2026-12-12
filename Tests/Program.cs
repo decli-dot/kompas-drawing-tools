@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Security.Cryptography;
@@ -31,12 +33,45 @@ internal static class Program
         }
     }
 
+    private static void CheckWorkspace(MainForm form)
+    {
+        var workspace = Descendants(form).OfType<DrawingWorkspace>().Single();
+        var content = workspace.Controls[0];
+        var cards = content.Controls.Cast<Control>().ToArray();
+        Check(cards.Length == 3, "Missing drawing sections");
+        var stamp = cards[0];
+        var roughness = cards[1];
+        var demands = cards[2];
+
+        form.ClientSize = new Size(form.Dp(1050), form.Dp(780));
+        workspace.PerformLayout();
+        Check(content.Width == workspace.ClientSize.Width && stamp.Bottom < roughness.Top &&
+            stamp.Right < demands.Left && demands.Right == content.Width &&
+            roughness.Bottom == demands.Bottom && demands.Bottom == content.Height,
+            "The stamp, roughness and demands must fill two columns in the wide window");
+
+        form.ClientSize = new Size(form.Dp(550), form.Dp(600));
+        workspace.PerformLayout();
+        Check(stamp.Bottom < roughness.Top && roughness.Bottom < demands.Top &&
+            cards.All(card => card.Left == 0 && card.Width == content.Width && card.Height > 0) &&
+            demands.Bottom == content.Height && workspace.DisplayRectangle.Height >= content.Height,
+            "The narrow window must scroll through all three drawing sections");
+
+        // A renamed WinForms override can still compile and create a handle but never receive a callback.
+        const BindingFlags declared = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        foreach (var type in typeof(MainForm).Assembly.GetTypes().Where(t => typeof(Control).IsAssignableFrom(t)))
+        foreach (var method in type.GetMethods(declared))
+        {
+            if (method.IsVirtual && (method.Attributes & MethodAttributes.NewSlot) == 0)
+                Check(method.GetBaseDefinition().DeclaringType != type, "Lost WinForms override: " + type.Name + "." + method.Name);
+        }
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args.Contains("--protected"))
-            Check(typeof(KompasDrawing).Name != "KompasDrawing" && typeof(TechnicalDemandLayout).Name != "TechnicalDemandLayout",
-                "Release still contains the original drawing and layout type names");
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
         var catalog = PreferencesStore.ReadBuiltInTemplates();
         Check(catalog.Count == 13 && catalog.All(t => t.Scope?.Valid == true), "Missing or unclassified built-in template");
         var pipe = catalog.Single(t => t.Scope?.IsPipe == true);
@@ -79,6 +114,7 @@ internal static class Program
             using (var form = new MainForm(new PreferencesStore(legacy), new CatalogStore(Path.Combine(dir, "catalog.json"))))
             {
                 Check(form.Handle != IntPtr.Zero, "Main window handle");
+                CheckWorkspace(form);
                 var templates = Descendants(form).OfType<ComboBox>().Single(c => c.DisplayMember == "Name");
                 var names = templates.Items.Cast<object>().Select(item => templates.GetItemText(item));
                 Check(names.OrderBy(n => n).SequenceEqual(catalog.Select(t => t.Name).OrderBy(n => n)), "Template display names");
@@ -142,6 +178,6 @@ internal static class Program
             }
         }
         finally { foreach (string file in Directory.GetFiles(dir)) File.Delete(file); Directory.Delete(dir); }
-        Console.WriteLine("PASS: main window, 13 template names, filters, paragraphs, pipeline categories and materials, compound assemblies, Ra, stamp roles, migration, access, concurrent edits, presets and update sources.");
+        Console.WriteLine("PASS: wide and narrow layouts, WinForms overrides, 13 template names, filters, paragraphs, pipeline categories and materials, compound assemblies, Ra, stamp roles, migration, access, concurrent edits, presets and update sources.");
     }
 }

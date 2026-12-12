@@ -37,6 +37,8 @@ internal sealed partial class MainForm : Form
         AccessibleName = "Предпросмотр технических требований"
     };
     private readonly Label drawingName = Caption("Подключение к КОМПАСу…", Body);
+    private string? drawingPath;
+    private string? connectionError;
     private readonly Label status = Caption("", Small, Muted);
     private readonly Label emptyPreview = Caption("", Body, Muted);
     private readonly RoughnessPreview symbolPreview = new RoughnessPreview { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -81,6 +83,7 @@ internal sealed partial class MainForm : Form
         Shown += (_, _) =>
         {
             RefreshDrawing();
+            Activated += (_, _) => RefreshDrawing(resetStatus: false);
             _ = CheckUpdates(false);
             if (preferencesError != null) ShowError(preferencesError);
         };
@@ -304,27 +307,37 @@ internal sealed partial class MainForm : Form
         if (demandPreview.ScrollBars != bars) demandPreview.ScrollBars = bars;
     }
 
-    private void RefreshDrawing()
+    private void RefreshDrawing(bool resetStatus = true)
     {
         try
         {
             using var doc = KompasDrawing.Connect();
-            drawingName.Text = "Активный чертёж · " + DrawingName(doc);
-            SetStatus("Выберите данные для первого листа.");
+            DisplayDrawing(doc, resetStatus);
         }
         catch (Exception ex)
         {
             drawingName.Text = "Активный чертёж · нет подключения";
-            SetStatus(ex.Message, isError: true);
+            drawingPath = null;
+            if (resetStatus || connectionError != ex.Message)
+                SetStatus(ex.Message, isError: true);
+            connectionError = ex.Message;
         }
     }
 
-    private static string DrawingName(KompasDrawing doc)
+    private string DisplayDrawing(KompasDrawing doc, bool resetStatus = false)
     {
+        string path = doc.PathName;
         string name = doc.Name;
-        if (!string.IsNullOrWhiteSpace(name)) return name;
-        string filename = Path.GetFileName(doc.PathName);
-        return string.IsNullOrWhiteSpace(filename) ? "Чертёж без имени" : filename;
+        if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileName(path);
+        if (string.IsNullOrWhiteSpace(name)) name = "Чертёж без имени";
+        string caption = "Активный чертёж · " + name;
+        // Keep the last operation's result when returning to the same drawing.
+        if (resetStatus || drawingPath != path || drawingName.Text != caption)
+            SetStatus("Выберите данные для первого листа.");
+        drawingPath = path;
+        drawingName.Text = caption;
+        connectionError = null;
+        return name;
     }
 
     private void Apply()
@@ -333,8 +346,7 @@ internal sealed partial class MainForm : Form
         {
             var options = ReadOptions();
             using var doc = KompasDrawing.Connect();
-            string name = DrawingName(doc);
-            drawingName.Text = "Активный чертёж · " + name;
+            string name = DisplayDrawing(doc);
             if (!Confirm(name, options))
                 return;
 

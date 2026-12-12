@@ -9,25 +9,11 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Source/KompasDrawingTools.csproj" />
-    <PackageReference Include="Obfuscar" Version="3.0.2" PrivateAssets="all" IncludeAssets="build" />
   </ItemGroup>
-  <Target Name="BuildProtectedRelease" DependsOnTargets="Build">
-    <Error Condition="'$(Configuration)' != 'Release'" Text="BuildProtectedRelease requires Release configuration." />
-    <PropertyGroup>
-      <ProtectionWork>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'obfuscar'))</ProtectionWork>
-      <ProtectionConfig>$(ProtectionWork)project.xml</ProtectionConfig>
-      <ProductExe>KompasDrawingTools.exe</ProductExe>
-      <DistributionDir>$(MSBuildProjectDirectory)\..\Source\bin\Release\protected</DistributionDir>
-    </PropertyGroup>
-    <MakeDir Directories="$(ProtectionWork)" />
-    <Copy SourceFiles="../Tools/Obfuscar.xml" DestinationFiles="$(ProtectionConfig)" />
-    <XmlPoke XmlInputPath="$(ProtectionConfig)" Query="/Obfuscator/Var[@name='InPath']/@value" Value="$(TargetDir)" />
-    <XmlPoke XmlInputPath="$(ProtectionConfig)" Query="/Obfuscator/Var[@name='OutPath']/@value" Value="$(ProtectionWork)" />
-    <XmlPoke XmlInputPath="$(ProtectionConfig)" Query="/Obfuscator/Module[1]/@file" Value="$(TargetDir)$(ProductExe)" />
-    <XmlPoke XmlInputPath="$(ProtectionConfig)" Query="/Obfuscator/Module[2]/@file" Value="$(TargetPath)" />
-    <Exec Command="&quot;$(Obfuscar)&quot; &quot;$(ProtectionConfig)&quot;" />
-    <Copy SourceFiles="$(TargetPath).config" DestinationFolder="$(ProtectionWork)" />
-    <Exec Command="&quot;$(ProtectionWork)$(TargetFileName)&quot; --protected" />
-    <Copy SourceFiles="$(ProtectionWork)$(ProductExe)" DestinationFolder="$(DistributionDir)" />
+  <Target Name="BuildDistribution" DependsOnTargets="Build">
+    <Error Condition="'$(Configuration)' != 'Release'" Text="BuildDistribution requires Release configuration." />
+    <Exec Command="&quot;$(TargetPath)&quot;" />
+    <Copy SourceFiles="$(TargetDir)KompasDrawingTools.exe"
+          DestinationFolder="$(MSBuildProjectDirectory)\..\Source\bin\Release\distribution" />
   </Target>
 </Project>
