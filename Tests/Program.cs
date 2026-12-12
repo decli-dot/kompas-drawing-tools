@@ -168,7 +168,7 @@ internal static partial class Program
         {
             CheckDrawingConsistency();
             CheckInteractions(dir);
-            CheckReleaseRegressions(dir);
+            CheckReleaseRegressions();
             string legacy = Path.Combine(dir, "settings.json");
             using (var form = new MainForm(new PreferencesStore(legacy), new CatalogStore(Path.Combine(dir, "catalog.json"))))
             {

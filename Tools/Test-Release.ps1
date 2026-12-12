@@ -13,7 +13,8 @@ try {
     $checks = '.\Tests\bin\Release\net48\KompasDrawingTools.Checks.exe'
     $built = '.\Source\bin\Release\net48\KompasDrawingTools.exe'
     $tested = '.\Tests\bin\Release\net48\KompasDrawingTools.exe'
-    $version = ([xml](Get-Content -LiteralPath '.\Source\KompasDrawingTools.csproj' -Raw)).Project.PropertyGroup.Version
+    $project = [xml](Get-Content -LiteralPath '.\Source\KompasDrawingTools.csproj' -Raw)
+    $version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
     $out = ".\Source\bin\Release\v$version"
     $screens = ".\Tests\bin\Release\ui-$version"
     Invoke-CheckedCommand 'dotnet' @('build', '.\Source\KompasDrawingTools.csproj', '-c', 'Release')

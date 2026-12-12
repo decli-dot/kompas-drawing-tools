@@ -9,9 +9,11 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
-    private static void CheckReleaseRegressions(string root)
+    private static void CheckReleaseRegressions()
     {
-        var dir = Directory.CreateDirectory(Path.Combine(root, "release-tests"));
+        // A redirected Windows TEMP can already exceed 120 characters. Do not
+        // nest backup folders below the main suite's long per-run directory.
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
         try
         {
             CheckRuleOutput();
