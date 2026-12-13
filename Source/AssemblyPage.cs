@@ -22,6 +22,10 @@ internal sealed partial class AssemblyPage : TabPage
     private readonly CommandButton resetSearch = new CommandButton("×", style: CommandStyle.Quiet)
         { AccessibleName = "Очистить поиск", Visible = false };
     private readonly OptionCheck showPreview = new OptionCheck("Предпросмотр") { Checked = true };
+    private readonly OptionCheck showColumns = new("Параметры выгрузки")
+    {
+        AccessibleDescription = "Показать или скрыть столбцы параметров. Установленные флажки сохраняют действие."
+    };
     private readonly AssemblyPreview preview = new AssemblyPreview();
     private readonly Font sectionFont = new Font(Strong, FontStyle.Underline);
     private readonly TextBox folder = new TextBox();
@@ -64,6 +68,14 @@ internal sealed partial class AssemblyPage : TabPage
         operation?.Cancel();
         measuring?.Cancel();
     }
+
+    internal bool CanClose()
+    {
+        if (ConfirmLayoutChanges("Выход из программы")) return true;
+        closeAfter = false;
+        SetBusyState();
+        return false;
+    }
     internal void PauseMeasurement(Action onPaused)
     {
         afterMeasurement = onPaused;
@@ -91,7 +103,8 @@ internal sealed partial class AssemblyPage : TabPage
         return commandMenu;
     }
 
-    internal AssemblyPage(int savedWidth = 0, string? settingsFolder = null, bool autosave = true) : base("Состав изделия")
+    internal AssemblyPage(int savedWidth = 0, string? settingsFolder = null, bool autosave = true,
+        bool hideExportColumns = false) : base("Состав изделия")
     {
         recoveryRoot = settingsFolder;
         production.LayoutAutosave = autosave;
@@ -174,7 +187,24 @@ internal sealed partial class AssemblyPage : TabPage
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int i = 0; i < 7; i++) tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        tools.Controls.Add(showPreview, 0, 0);
+        var visibility = Grid(2, 1);
+        Rows(visibility, 0);
+        visibility.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 155));
+        visibility.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        visibility.Controls.Add(showPreview, 0, 0);
+        visibility.Controls.Add(showColumns, 1, 0);
+        tools.Controls.Add(visibility, 0, 0);
+        var optionsTip = new ToolTip();
+        optionsTip.SetToolTip(showColumns, showColumns.AccessibleDescription);
+        Disposed += (_, _) => optionsTip.Dispose();
+        showColumns.Checked = !hideExportColumns;
+        showColumns.CheckedChanged += (_, _) =>
+        {
+            table.EndEdit();
+            ShowApplicableColumns();
+            table.HorizontalScrollingOffset = 0;
+            ExportColumnsChanged?.Invoke(showColumns.Checked);
+        };
         tools.Controls.Add(Caption("Поиск", Body), 1, 0);
         tools.Controls.Add(new InputField(search, "Поиск по дереву") { Margin = new Padding(0, 4, 0, 7) }, 2, 0);
         tools.Controls.Add(resetSearch, 3, 0);
@@ -192,6 +222,14 @@ internal sealed partial class AssemblyPage : TabPage
         more.Click += (_, _) =>
         {
             var menu = PrepareMenu();
+            if (!showColumns.Visible)
+            {
+                var toggle = new ToolStripMenuItem(showColumns.Text) { Checked = showColumns.Checked,
+                    ToolTipText = showColumns.AccessibleDescription, Enabled = showColumns.Enabled };
+                toggle.Click += (_, _) => showColumns.Checked = !showColumns.Checked;
+                menu.Items.Add(toggle);
+                menu.Items.Add(new ToolStripSeparator());
+            }
             foreach (var action in new[] { found, selectAll, selectDxf, selectIges, clear, expand })
             {
                 if (action == expand && (expand.Visible || Summary || filtering) ||
@@ -240,18 +278,20 @@ internal sealed partial class AssemblyPage : TabPage
         void ResizeContents()
         {
             int width = center.Width;
-            bool full = width >= this.Dp(filtering ? 1150 : 1040);
-            bool compact = width < this.Dp(filtering ? 960 : 810);
+            bool full = width >= this.Dp(filtering ? 1350 : 1220);
+            bool compact = width < this.Dp(filtering ? 1150 : 950);
+            bool inline = width >= this.Dp(640);
+            showColumns.Visible = inline;
             totals.Visible = full;
             tools.ColumnStyles[4].Width = full ? 48 : 0;
             selectAll.Visible = selectIges.Visible = selectDxf.Visible = clear.Visible = !compact;
             more.Visible = compact;
             expand.Visible = !Summary && !filtering && width >= this.Dp(495);
-            found.Visible = filtering && width >= this.Dp(600);
+            found.Visible = filtering && width >= this.Dp(825);
             if (userPreview == null) showPreview.Checked = width >= this.Dp(850);
             int pane = previewWidth ?? Math.Min(this.Dp(415), Math.Max(this.Dp(200), (int)(width * .235)));
             pane = Math.Max(this.Dp(148), Math.Min(pane, width - this.Dp(200)));
-            tools.ColumnStyles[0].Width = this.Dp(155);
+            tools.ColumnStyles[0].Width = this.Dp(inline ? 340 : 155);
             center.ColumnStyles[0].Width = showPreview.Checked ? expandedPreview ? width : pane : 0;
             center.ColumnStyles[1].Width = showPreview.Checked && !expandedPreview ? this.Dp(11) : 0;
             table.Visible = !expandedPreview;
@@ -308,6 +348,13 @@ internal sealed partial class AssemblyPage : TabPage
         detail.Cursor = Cursors.Hand;
         detail.Click += (_, _) => ShowDetail();
         contents.Controls.Add(detail, 0, 2);
+        void SizeDetails()
+        {
+            bool visible = !expandedPreview && contents.Height >= this.Dp(240);
+            detail.Visible = visible;
+            contents.RowStyles[2].Height = visible ? this.Dp(44) : 0;
+        }
+        contents.SizeChanged += (_, _) => SizeDetails();
         panel.Controls.Add(contents);
         layout.Controls.Add(panel, 0, 1);
 
@@ -367,7 +414,8 @@ internal sealed partial class AssemblyPage : TabPage
             SizeHeader();
             layout.RowStyles[2].Height = RowHeight(46);
             layout.RowStyles[3].Height = RowHeight(layout.Width < this.Dp(905) ? 70 : 48);
-            contents.RowStyles[0].Height = contents.RowStyles[2].Height = RowHeight(44);
+            contents.RowStyles[0].Height = RowHeight(44);
+            SizeDetails();
             contents.ResumeLayout();
             layout.ResumeLayout();
             preview.Expanded = expandedPreview;
@@ -391,6 +439,7 @@ internal sealed partial class AssemblyPage : TabPage
     }
 
     internal event Action<int>? PreviewWidthChanged;
+    internal event Action<bool>? ExportColumnsChanged;
     private readonly Action resizeTools;
 
     protected override void Dispose(bool disposing)
@@ -616,23 +665,31 @@ internal sealed partial class AssemblyPage : TabPage
 
     internal void OpenAssembly(string file)
     {
-        if (Busy) return;
-        Run("Открытие сборки в КОМПАСе…", token =>
+        ReadComposition("Открытие сборки", "Открытие сборки в КОМПАСе…", token =>
         {
             using var session = new KompasAssembly(launch: true);
             return session.OpenAssembly(file, token);
-        }, Display);
+        });
     }
 
     private void RefreshComposition()
     {
-        if (Busy) return;
-        Display(null);
-        Run("Чтение активной сборки…", token =>
-            {
-                using var session = new KompasAssembly();
-                return session.Read(token);
-            }, Display);
+        ReadComposition("Обновление состава", "Чтение активной сборки…", token =>
+        {
+            using var session = new KompasAssembly();
+            return session.Read(token);
+        });
+    }
+
+    internal void ReadComposition(string action, string message, Func<CancellationToken, AssemblyComposition> read)
+    {
+        if (Busy || !ConfirmLayoutChanges(action)) return;
+        // Keep the current tree, selections and all layouts until the read succeeds.
+        Run(message, read, data =>
+        {
+            if (closeAfter || operation!.IsCancellationRequested) Message("Чтение отменено.");
+            else Display(data);
+        }, "Чтение отменено.");
     }
 
     internal void Display(AssemblyComposition? data)
@@ -645,8 +702,6 @@ internal sealed partial class AssemblyPage : TabPage
         optionsByItem.Clear();
         ResetSort();
         collapsed.Clear();
-        headings.Clear();
-        matches.Clear();
         beforeSearch = null;
         filtering = false;
         review.Clear();
@@ -656,7 +711,6 @@ internal sealed partial class AssemblyPage : TabPage
         log.Clear();
         results.Clear();
         ClearIssues();
-        table.Rows.Clear();
         title.Text = data?.Product.Description ?? "Активная сборка";
         if (data != null)
         {
@@ -669,11 +723,9 @@ internal sealed partial class AssemblyPage : TabPage
                 folder.Select(folder.TextLength, 0);
                 folder.ScrollToCaret();
             }
-            Populate(data);
-            OfferRecovery(data);
         }
-        filling = false;
-        UpdateTree();
+        RebuildRows(data);
+        if (data != null) OfferRecovery(data);
         SetBusyState();
     }
 
@@ -688,6 +740,9 @@ internal sealed partial class AssemblyPage : TabPage
             item.CountText(node.InParent, Volume), item.CountText(item.Quantity, Volume), size, item.FullMaterial, InitialStatus(item));
         var row = table.Rows[index];
         row.Tag = node;
+        if (!rowsByItem.TryGetValue(item, out var occurrences))
+            rowsByItem.Add(item, occurrences = new List<DataGridViewRow>());
+        occurrences.Add(row);
         foreach (var column in OptionFlags.Keys)
         {
             bool available = Eligible(item, column);
@@ -751,7 +806,7 @@ internal sealed partial class AssemblyPage : TabPage
 
     private void RefreshPreviewStatus(ComponentRow item)
     {
-        foreach (var row in RowsInTable.Where(r => Node(r).Item == item))
+        foreach (var row in Occurrences(item))
         {
             var cell = row.Cells["result"];
             if (results.TryGetValue(item, out var result) && item.PreviewProblem.Length == 0) ShowResult(row, result);
@@ -980,13 +1035,13 @@ internal sealed partial class AssemblyPage : TabPage
             var component = choices[index].Row;
             if (result.Dimensions.Length != 0) SetDimensions(component, result.Dimensions, "");
             results[component] = result;
-            foreach (var row in RowsInTable.Where(r => Node(r).Item == component)) ShowResult(row, result);
+            foreach (var row in Occurrences(component)) ShowResult(row, result);
             foreach (var note in result.Warnings) warnings.Add((component, note));
             foreach (var error in result.Errors) errors.Add((component, error));
             string auto = choices[index].Dxf && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
             string warning = component.Warning.Length > 0 ? "\r\nВнимание! " + component.Warning : "";
             log.Add(component.Description + " · " + component.Quantity + " шт." + auto + warning + "\r\n" + result.Details);
-            Message($"Обработано {index + 1} из {choices.Length}");
+            Message($"Выгрузка файлов · {index + 1} из {choices.Length} · {component.Description}");
         }
         var settings = CurrentOptions(data);
         var order = production.ForOrder(!all, Volume);
@@ -1044,7 +1099,7 @@ internal sealed partial class AssemblyPage : TabPage
         showLayout.Enabled = !Busy && composition?.Rows.Any(r=>r.CanDxf)==true;
         view.Enabled = open.Enabled = refresh.Enabled = !Busy;
         units.Enabled = !Busy && composition?.Rows.Any(r => r.Section == SpecificationSection.Materials) == true;
-        showPreview.Enabled = search.Enabled = resetSearch.Enabled = !Busy && composition != null;
+        showColumns.Enabled = showPreview.Enabled = search.Enabled = resetSearch.Enabled = !Busy && composition != null;
         preview.Paused = Busy || closeAfter || afterMeasurement != null;
         folder.Enabled = browse.Enabled = !Busy && composition != null;
         expand.Enabled = !Busy && !Summary && !filtering && composition != null;
@@ -1064,12 +1119,17 @@ internal sealed partial class AssemblyPage : TabPage
     private void SetDimensions(ComponentRow component, string dimensions, string problem)
     {
         component.Dimensions = dimensions;
-        foreach (var row in RowsInTable.Where(r => Node(r).Item == component))
+        foreach (var row in Occurrences(component))
         {
             row.Cells["size"].Value = dimensions;
             row.Cells["size"].ToolTipText = problem.Length > 0 ? problem : "Габариты развёртки в мм · X × Y";
         }
-        FitColumns("size");
+        // Run.Finish and the last measurement fit the whole column once.
+        // While results are streaming in only grow for a new wider value.
+        var size = table.Columns["size"];
+        int needed = TextRenderer.MeasureText(dimensions, Small, Size.Empty,
+            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + this.Dp(11);
+        if (size.Width < needed) size.Width = Math.Min(needed, this.Dp(430));
         if (table.CurrentRow?.Tag is ComponentNode node && node.Item == component) ShowDetail(false);
     }
 
@@ -1109,6 +1169,7 @@ internal sealed partial class AssemblyPage : TabPage
                 Post(() =>
                 {
                     if (measuring == job) measuring = null;
+                    if (composition == snapshot && !token.IsCancellationRequested) FitColumns("size");
                     job.Dispose();
                     AfterDocumentsClosed();
                 });
@@ -1118,7 +1179,8 @@ internal sealed partial class AssemblyPage : TabPage
         worker.Start();
     }
 
-    private void Run<T>(string message, Func<CancellationToken, T> work, Action<T> show)
+    private void Run<T>(string message, Func<CancellationToken, T> work, Action<T> show,
+        string cancelled = "Остановлено. Готовые файлы оставлены в папке.")
     {
         measuring?.Cancel();
         var request = operation = new CancellationTokenSource();
@@ -1151,7 +1213,7 @@ internal sealed partial class AssemblyPage : TabPage
             }
             catch (OperationCanceledException)
             {
-                Post(() => Finish(() => Message("Остановлено. Готовые файлы оставлены в папке.")));
+                Post(() => Finish(() => Message(cancelled)));
             }
             catch (Exception ex) { Post(() => Finish(() => Message(ex.Message, true))); }
         }) { IsBackground = true, Name = "КОМПАС — состав изделия" };

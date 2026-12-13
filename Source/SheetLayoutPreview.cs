@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
@@ -30,13 +31,17 @@ internal sealed partial class SheetLayoutPreview : Form
     };
     private SheetNester.Board Board => edits.Current(sheets.SelectedIndex);
 
-    internal SheetLayoutPreview(StockPlan plan,ComponentRow product,string directory,string? recoveryFolder=null)
+    internal SheetLayoutPreview(StockPlan plan,ComponentRow product,string directory,string? recoveryFolder=null,
+        IReadOnlyList<SheetEdits>? corrections=null)
     {
         if (plan.Sheets==0) throw new UserInputException("Нет размещённых листовых заготовок.");
         this.product=product;
+        ActivePlan=plan;
+        this.corrections=corrections ?? Array.Empty<SheetEdits>();
         this.directory=directory;
         this.recoveryFolder=recoveryFolder;
         edits=plan.Edits??=new SheetEdits(plan);
+        edits.CheckSavedFile();
         string scope=plan.Subset ? "выбранные позиции" : "вся сборка";
         windowTitle=$"Предпросмотр раскроя  ·  {product.Description}  ·  {scope}";
         Configure(this,windowTitle,new Size(1220,742),new Size(745,495));
@@ -83,18 +88,24 @@ internal sealed partial class SheetLayoutPreview : Form
         body.SetColumnSpan(top,2);
         AddEditor(body);
 
-        var sidebar=Grid(1,2);
-        Rows(sidebar,41,0);
+        var sidebar=Grid(1,3);
+        Rows(sidebar,85,41,0);
+        sidebar.Controls.Add(GapControls(body),0,0);
         caption.Padding=new Padding(14,0,4,0);
         caption.BackColor=Subtle;
-        sidebar.Controls.Add(caption,0,0);
-        sidebar.Controls.Add(parts,0,1);
+        sidebar.Controls.Add(caption,0,1);
+        sidebar.Controls.Add(parts,0,2);
         body.Controls.Add(sidebar,1,2);
         body.Controls.Add(viewer,0,2);
-        body.SizeChanged+=(_,_)=>{
+        void SizeSidebar()
+        {
             body.ColumnStyles[1].Width=this.Dp(body.Width<this.Dp(960) ? 218 : 265);
             parts.ItemHeight=this.Dp(54);
-        };
+        }
+        parts.ItemHeight=this.Dp(54);
+        body.SizeChanged+=(_,_)=>SizeSidebar();
+        Load+=(_,_)=>SizeSidebar();
+        DpiChanged+=(_,_)=>SizeSidebar();
         var bottom=Grid(4,1);
         Rows(bottom,0);
         bottom.Padding=new Padding(16,0,16,0);
@@ -133,7 +144,7 @@ internal sealed partial class SheetLayoutPreview : Form
             if (sheets.SelectedIndex<0 || updating) return;
             var group=edits.Group(sheets.SelectedIndex);
             format.Text=$"{ProductMaterial.Mm(group.Length)} × {ProductMaterial.Mm(group.Width)} мм   ·   " +
-                $"Зазор {ProductMaterial.Mm(plan.Gap)} мм" +
+                $"Зазор {ProductMaterial.Mm(ActivePlan.Gap)} мм" +
                 (body.Width<this.Dp(795) ? "" : $"   ·   Отступ {StockPlan.Edge} мм");
         }
         body.SizeChanged+=(_,_)=>DescribeSheet();
@@ -217,17 +228,24 @@ internal sealed partial class SheetLayoutPreview : Form
 
     protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
     {
+        if (recalculating!=null)
+        {
+            if (keyData==Keys.Escape) recalculating.Cancel();
+            return true;
+        }
         if (viewer.Moving || Transferring)
         {
             if (keyData==Keys.Escape) viewer.CancelMove();
             return true;
         }
+        if (gap.ContainsFocus && keyData==Keys.Enter) { applyGap.PerformClick();return true; }
         if (keyData==(Keys.Control|Keys.O)) { RequestFile();return true; }
         if (keyData==(Keys.Control|Keys.S) || keyData==(Keys.Control|Keys.Shift|Keys.S))
         {
-            SaveProject((keyData&Keys.Shift)!=0);
+            if (saveProject.Enabled) SaveProject((keyData&Keys.Shift)!=0);
             return true;
         }
+        if (gap.ContainsFocus) return base.ProcessCmdKey(ref msg,keyData);
         if (EditKey(keyData)) return true;
         if (!sheets.DroppedDown && !degrees.ContainsFocus)
         {

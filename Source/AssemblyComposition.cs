@@ -164,6 +164,7 @@ internal sealed class ComponentNode
 
 internal sealed class AssemblyComposition
 {
+    internal readonly SheetGeometryCache Flats = new();
     private readonly Dictionary<string, ComponentRow> byKey = new(StringComparer.OrdinalIgnoreCase);
     internal readonly List<ComponentRow> Rows = new();
     internal ComponentRow Product => Rows[0];
@@ -226,7 +227,10 @@ internal sealed class AssemblyComposition
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.CanDxf == other.CanDxf && row.Unfold == other.Unfold && row.TubeLengthMm == other.TubeLengthMm))
+        {
+            Flats.Forget();
             throw new UserInputException("Сборка или её компоненты изменились. Обновите состав и проверьте выбор.");
+        }
     }
 }
 
@@ -252,6 +256,7 @@ internal sealed class ExportResult
     internal CuttingDxf? Preview;
     internal string StockSummary = "", StockDetails = "";
     internal PreviewMesh? Solid, Changes;
+    internal string TubeComparison = "";
     internal readonly List<KompasAssembly.BendLocation> Bends = new();
     internal string Dimensions = "";
     internal readonly List<string> Files = new(), Errors = new(), Notes = new(), Warnings = new();

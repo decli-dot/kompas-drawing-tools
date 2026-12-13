@@ -44,6 +44,10 @@ internal sealed class StockPlan
     internal readonly List<ComponentRow> Supplies = new();
     internal readonly bool Subset, Volume, UseCutouts;
     internal readonly double Gap, Kerf;
+    // Keep the full source for format inference, even for a subset or a sheet
+    // emptied by a manual transfer. Replanning always starts from the order.
+    private readonly ProductionItem[] input;
+    private readonly ComponentRow[] sourceRows;
     internal int Sheets => Groups.Sum(g=>g.Boards.Count);
     internal IEnumerable<(int Number,StockGroup Group,SheetNester.Board Board)> SheetLayouts()
     {
@@ -65,12 +69,27 @@ internal sealed class StockPlan
         .Concat(Groups.Select(g=>g.Name+"   —   "+(g.Sheet ? $"{g.Count} лист. · рабочий формат {g.Usable} мм" : g.BarSizes)))
         .Concat(Notes.Select(n=>n.Item.Row.Description+"   ·   "+n.Note)));
 
-    private StockPlan(ProductionOptions options)
+    private StockPlan(ProductionOptions options, IReadOnlyList<ProductionItem> items, IEnumerable<ComponentRow> source)
     {
+        input=items.ToArray();
+        sourceRows=source.ToArray();
         (Subset, Volume, Gap, Kerf) = (options.Subset,options.Volume,options.SheetGap,options.Kerf);
         UseCutouts=options.UseCutouts;
         if (!(Gap >= 0 && Kerf >= 0 && Gap < double.PositiveInfinity && Kerf < double.PositiveInfinity))
             throw new UserInputException("Проверьте зазор листов и ширину пропила.");
+    }
+
+    internal StockPlan WithGap(double gap, IEnumerable<SheetEdits> corrections, CancellationToken token)
+    {
+        var options=new ProductionOptions
+        {
+            SheetGap=gap, Kerf=Kerf, UseCutouts=UseCutouts, Subset=Subset, Volume=Volume
+        };
+        options.Edits=corrections.FirstOrDefault(e=>e.Matches(input.Select(i=>i.Row),options));
+        var plan=Make(input,sourceRows,options,token);
+        if (plan.Sheets==0 || plan.Missed>Missed)
+            throw new UserInputException("При этом зазоре не все заготовки помещаются на листы. Прежний раскрой сохранён.");
+        return plan;
     }
 
     internal static string Material(ComponentRow row) => Regex.Replace(row.FullMaterial,@"\s+"," ").Trim();
@@ -78,8 +97,8 @@ internal sealed class StockPlan
     internal static StockPlan Make(IReadOnlyList<ProductionItem> items, IEnumerable<ComponentRow> source,
         ProductionOptions options, CancellationToken token)
     {
-        var plan = new StockPlan(options);
-        var formats = source.Where(r=>r.IsItem && r.Spec.SheetSize.HasValue)
+        var plan = new StockPlan(options,items,source);
+        var formats = plan.sourceRows.Where(r=>r.IsItem && r.Spec.SheetSize.HasValue)
             .GroupBy(r=>r.Spec.StockKey).ToDictionary(g=>g.Key,
                 g=>g.GroupBy(r=>r.Spec.SheetSize!.Value).Select(f=>f.First()).ToArray());
         var groups = new Dictionary<(string,double,double),StockGroup>();

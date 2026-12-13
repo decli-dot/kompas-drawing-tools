@@ -12,7 +12,11 @@ internal sealed partial class AssemblyPreview
     private int TubeMode => item?.CanIges == true ? tubeMode : 0;
     private ExportResult? tubePicture;
 
-    private string TubeCaption => TubeMode switch
+    private bool HasTubeSizes => TubeMode!=0 && tubePicture?.TubeComparison.Length>0;
+    private int TubeTextHeight => !HasTubeSizes ? this.Dp(38) :
+        this.Dp((TubeMode==2 ? 86 : 67)+(Width<this.Dp(265) ? 20 : 0));
+    private string TubeCaption => HasTubeSizes ?
+        (TubeMode==2 ? "Красным показаны изменения\n" : "")+tubePicture!.TubeComparison : TubeMode switch
     {
         2 => "Красным показаны изменённые участки исходной поверхности",
         1 => tubePicture?.Warnings.FirstOrDefault() ?? (sheetOptions == 0 ?

@@ -75,11 +75,21 @@ internal sealed partial class KompasAssembly
     internal PreviewMesh ReadPreview(AssemblyComposition tree, ComponentRow item, CancellationToken token)
     {
         using var doc = ActiveAssembly();
+        var data = new PreviewMesh();
+        WithCurrentPart(doc, tree, item, token, part =>
+            ReadGeometry(part, item.Kind == ComponentKind.Body ? item : null, Matrix4x4.Identity, 0, data, token));
+        if (data.Indices.Count == 0) throw new UserInputException("Нет геометрии для предпросмотра.");
+        data.PrepareMotion(token);
+        return data;
+    }
+
+    private void WithCurrentPart(ComDispatch doc, AssemblyComposition tree, ComponentRow item,
+        CancellationToken token, Action<ComDispatch>? read)
+    {
         const string changed = "Обновите состав для просмотра этой модели.";
         if (doc.GetInt("Reference") != tree.Reference) throw new UserInputException(changed);
         using var model = As(doc, "IKompasDocument3D1");
         using var main = model.RequireObject("MainTopPart");
-        var data = new PreviewMesh();
         void Locate(ComDispatch part, int depth)
         {
             token.ThrowIfCancellationRequested();
@@ -94,13 +104,10 @@ internal sealed partial class KompasAssembly
             if (part.GetInt("Reference") != item.PartReference ||
                 Convert.ToInt64(feature.Get<object>("UpdateStamp")) != item.Stamp)
                 throw new UserInputException(changed);
-            ReadGeometry(part, item.Kind == ComponentKind.Body ? item : null, Matrix4x4.Identity, 0, data, token);
+            read?.Invoke(part);
         }
         Locate(main, 0);
         if (!doc.GetBool("Active")) throw new UserInputException(changed);
-        if (data.Indices.Count == 0) throw new UserInputException("Нет геометрии для предпросмотра.");
-        data.PrepareMotion(token);
-        return data;
     }
 
     private void ReadGeometry(ComDispatch part, ComponentRow? selected, Matrix4x4 position, int depth,

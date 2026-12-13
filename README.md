@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**[Скачать EXE · 0.5.0](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.5.0/KompasDrawingTools.exe)** &nbsp; · &nbsp; [ZIP с инструкцией](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.5.0/KompasDrawingTools-0.5.0-win-x64.zip)
+**[Скачать EXE · 0.6.0](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.6.0/KompasDrawingTools.exe)** &nbsp; · &nbsp; [ZIP с инструкцией](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.6.0/KompasDrawingTools-0.6.0-win-x64.zip) &nbsp; · &nbsp; [Что нового](CHANGELOG.md)
 
 Windows x64 &nbsp; · &nbsp; .NET Framework 4.8
 
@@ -12,7 +12,7 @@ Windows x64 &nbsp; · &nbsp; .NET Framework 4.8
 
 ## Состав изделия
 
-В дереве видны детали каждой подсборки, в сводной таблице — их количество на всё изделие. Здесь для выгрузки выбраны передняя панель, крышка и монтажная планка.
+В дереве видны детали каждой подсборки, в сводной таблице — их количество на всё изделие. Снимите галочку **Параметры выгрузки**, чтобы освободить место для габаритов и материала. Настройки деталей сохранятся.
 
 ![Дерево корпуса шкафа с 3D-предпросмотром. У трёх листовых деталей включены углы гиба и маркировка.](docs/images/assembly.png)
 

@@ -67,6 +67,15 @@ internal sealed class SheetLayoutFile
     [DataMember] internal Edit[] History=Array.Empty<Edit>();
     [DataMember(EmitDefaultValue=false)] private string? checksum;
 
+    internal bool MatchesFile(string path)
+    {
+        try { return checksum!=null && checksum==Read(path).checksum; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or UserInputException)
+        {
+            return false;
+        }
+    }
+
     internal static UserInputException Invalid() => new("Файл раскроя повреждён или имеет неверный формат.");
 
     private static string Hash(byte[] bytes)
@@ -241,6 +250,7 @@ internal sealed class SheetLayoutFile
             var expected=data.checksum;
             data.checksum=null;
             if (expected!=Hash(data.Serialize())) throw Invalid();
+            data.checksum=expected;
             return data;
         }
         catch (Exception ex) when (ex is SerializationException or System.Xml.XmlException or FormatException or OverflowException or ArgumentException)

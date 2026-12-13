@@ -18,6 +18,10 @@ internal sealed partial class AssemblyPage
         ["chamfers"] = ExportOptions.RemoveChamfers, ["threads"] = ExportOptions.RemoveThreads
     };
     private readonly Dictionary<ComponentRow, ExportOptions> optionsByItem = new();
+    private readonly Dictionary<ComponentRow, List<DataGridViewRow>> rowsByItem = new();
+
+    private IEnumerable<DataGridViewRow> Occurrences(ComponentRow item) =>
+        rowsByItem.TryGetValue(item, out var rows) ? rows : Array.Empty<DataGridViewRow>();
     private readonly Dictionary<string, CheckBoxState> checkHeaders = new();
     private string? sortBy;
     private SortOrder direction;
@@ -187,10 +191,10 @@ internal sealed partial class AssemblyPage
         filling = true;
         try
         {
-            foreach (var row in RowsInTable)
+            foreach (var row in changed == null ? RowsInTable : Occurrences(changed))
             {
                 var item = Node(row).Item;
-                if (changed != null && item != changed || row.Cells[column].ReadOnly) continue;
+                if (row.Cells[column].ReadOnly) continue;
                 bool value = Checked(item, column);
                 if (!Equals(row.Cells[column].Value, value)) row.Cells[column].Value = value;
             }
@@ -246,6 +250,33 @@ internal sealed partial class AssemblyPage
     private static IEnumerable<ComponentNode> FlatOrder(IEnumerable<ComponentNode> nodes) =>
         nodes.OrderBy(n => n.Item.Marking.Length == 0).ThenBy(n => n.Item.Marking).ThenBy(n => n.Item.Name);
 
+    private void RebuildRows(AssemblyComposition? data, ComponentRow? restore = null)
+    {
+        // SuspendLayout alone does not stop DataGridView from measuring all
+        // existing rows on each insertion. Measure once, with the final data.
+        var sizing = table.AutoSizeRowsMode;
+        filling = true;
+        table.SuspendLayout();
+        try
+        {
+            table.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+            headings.Clear();
+            matches.Clear();
+            rowsByItem.Clear();
+            table.Rows.Clear();
+            if (data != null) Populate(data);
+            beforeSearch = restore == null ? null : Occurrences(restore).FirstOrDefault();
+            UpdateTree();
+            if (filtering) FitColumns();
+        }
+        finally
+        {
+            filling = false;
+            table.AutoSizeRowsMode = sizing;
+            table.ResumeLayout();
+        }
+    }
+
     private void Populate(AssemblyComposition data)
     {
         table.Columns["local"].Visible = !Summary;
@@ -262,8 +293,10 @@ internal sealed partial class AssemblyPage
     {
         if (composition == null) return;
         var items = filtering && Summary && matches.Count > 0 ? FoundItems() : composition.Rows;
+        if (!showColumns.Checked && table.CurrentCell is { } current && OptionFlags.ContainsKey(current.OwningColumn.Name))
+            table.CurrentCell = current.OwningRow.Cells["name"];
         foreach (string key in OptionFlags.Keys)
-            table.Columns[key].Visible = items.Any(item => Eligible(item, key));
+            table.Columns[key].Visible = showColumns.Checked && items.Any(item => Eligible(item, key));
         AdjustWrappedColumns();
     }
 
@@ -273,19 +306,7 @@ internal sealed partial class AssemblyPage
         table.EndEdit();
         var keep = table.CurrentRow?.Tag as ComponentNode;
         var restore = beforeSearch?.Tag as ComponentNode;
-        filling = true;
-        table.SuspendLayout();
-        try
-        {
-            headings.Clear();
-            matches.Clear();
-            table.Rows.Clear();
-            Populate(composition);
-            beforeSearch = RowsInTable.FirstOrDefault(r => Node(r).Item == restore?.Item);
-        }
-        finally { table.ResumeLayout(); filling = false; }
-        UpdateTree();
-        if (filtering) FitColumns();
+        RebuildRows(composition, restore?.Item);
         if (sortBy != null) SortTree();
         var target = RowsInTable.FirstOrDefault(r => Node(r).Item == keep?.Item && r.Visible);
         if (target != null) table.CurrentCell = target.Cells["name"];

@@ -47,6 +47,8 @@ internal static partial class Program
         });
 
         var exact=Sheet(known,1490,2990);
+        CheckFlatReuse(exact);
+        CheckTubeSizes();
         var size=exact.Row.Spec;
         Check(size.SheetSize==(1500,3000) && size.Thickness==1.5 && size.Grade=="08Х18Н10 (AISI 304)" &&
             size.StockKey==new ProductMaterial("Лист$d1.5 x 3000 × 1500 ГОСТ 19903-2015;08Х18Н10 (AISI 304) ГОСТ 5582-75$").StockKey,
@@ -56,6 +58,10 @@ internal static partial class Program
             "Sheet edge allowance and exact, unrounded dimensions");
         var infer=Sheet(missing,10,10);
         plan=StockPlan.Make(new[]{infer},new[]{infer.Row,exact.Row},options,default);
+        var gapPlan=plan.WithGap(4.5,Array.Empty<SheetEdits>(),default);
+        Check(gapPlan.Gap==4.5 && gapPlan.Sheets==1 && gapPlan.Missed==0 &&
+            gapPlan.Notes.Single().Note.Contains("1500 × 3000") && plan.Gap==3,
+            "Recalculate a subset preserving out-of-selection sheet formats");
         Check(plan.Sheets==1 && plan.Missed==0 && plan.Notes.Single().Note.Contains("1500 × 3000"),
             "Unique format from a position outside the selection");
         Check(Plan(infer,exact,Sheet(known.Replace("1500","1250"),20,20)).Missed==1 &&
@@ -65,6 +71,7 @@ internal static partial class Program
             "Ambiguous or incompatible stock selected");
         var pair=Sheet("Лист 3х60х113;Ст3",50,50,2);
         Check(Plan(pair).Sheets==1,"3 mm between sheets");
+        CheckGapPreview(Plan(pair),folder);
         options.SheetGap=3.1;
         Check(Plan(pair).Sheets==2,"Sheet gap setting");
         options.SheetGap=3;

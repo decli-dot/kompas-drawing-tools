@@ -13,6 +13,67 @@ internal static partial class Program
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern IntPtr PreviewInput(IntPtr window, int message, IntPtr keys, IntPtr coordinates);
 
+    private static void CheckRefreshSafety(AssemblyComposition tree, StockPlan changed)
+    {
+        // No CAD session: the small host hides the preview, all sizes are known
+        // and the reader is replaced with controlled completion paths.
+        foreach (var row in tree.Rows) row.Dimensions="100 × 100";
+        using var form=new Form { ClientSize=new Size(710,600), Opacity=0, ShowInTaskbar=false };
+        var tabs=new TabControl { Dock=DockStyle.Fill };
+        var page=new AssemblyPage(autosave:false);
+        tabs.TabPages.Add(page);
+        form.Controls.Add(tabs);
+        form.Show();
+        page.Display(tree);
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic;
+        typeof(AssemblyPage).GetMethod("Remember",flags)!.Invoke(page,new object[]{changed});
+        StockPlan? Last() => (StockPlan?)typeof(AssemblyPage).GetField("lastLayout",flags)!.GetValue(page);
+        var grid=Descendants(page).OfType<DataGridView>().Single();
+        var selected=grid.Rows.Cast<DataGridViewRow>().First(row=>!row.Cells[0].ReadOnly);
+        selected.Cells[0].Value=true;
+        selected.Cells["marking"].Value=true;
+        void Respond(DialogResult answer,Action action)
+        {
+            using var timer=new System.Windows.Forms.Timer { Interval=25 };
+            bool seen=false;
+            timer.Tick+=(_,_)=>{
+                var dialog=Application.OpenForms.OfType<ContentDialog>().FirstOrDefault();
+                if (dialog==null) return;
+                timer.Stop();
+                dialog.Opacity=0;
+                var button=Descendants(dialog).OfType<Button>().FirstOrDefault(b=>b.DialogResult==answer);
+                if (button==null) { dialog.Close();return; }
+                seen=true;
+                button.PerformClick();
+            };
+            timer.Start();
+            action();
+            Check(seen,"Missing unsaved layout confirmation");
+            var watch=Stopwatch.StartNew();
+            while (page.Busy && watch.Elapsed.TotalSeconds<10) { Application.DoEvents();Thread.Sleep(5); }
+            Check(!page.Busy,"Read did not finish");
+        }
+        Respond(DialogResult.Cancel,()=>Check(!page.CanClose(),"Cancelled close discarded a layout"));
+        bool ran=false;
+        Respond(DialogResult.Cancel,()=>page.ReadComposition("Чтение","Чтение",_=>{ ran=true;return tree; }));
+        Check(!ran && Last()==changed,"Read started despite cancellation");
+        foreach (bool cancel in new[]{true,false})
+        {
+            Respond(DialogResult.No,()=>page.ReadComposition("Чтение","Чтение",_=>{
+                if (cancel) throw new OperationCanceledException();
+                throw new IOException("Controlled read failure");
+            }));
+            Check(Last()==changed && changed.Edits!.Unsaved && selected.DataGridView==grid &&
+                selected.Cells[0].Value is true && selected.Cells["marking"].Value is true,
+                "Failed or cancelled read discarded selection, export flags or layout");
+        }
+        Respond(DialogResult.No,()=>page.ReadComposition("Чтение","Чтение",_=>tree));
+        Check(Last()==null && selected.DataGridView==null,"Successful refresh retained a stale layout");
+        form.Close();
+        Console.WriteLine("PASS: unsaved layout, cancelled close, failed read, preserved choices and confirmed refresh.");
+    }
+
     private static void ClickHeader(DataGridView grid, string name)
     {
         var column = grid.Columns[name];
@@ -300,6 +361,21 @@ internal static partial class Program
         var firstTube = Occurrences(cylinder).Single();
         firstTube.Cells["threads"].Value = true;
         firstTube.Cells["select"].Value = true;
+        var showColumns = Descendants(page).OfType<CheckBox>().Single(c => c.Text == "Параметры выгрузки");
+        grid.CurrentCell = firstTube.Cells["threads"];
+        showColumns.Checked = false;
+        Check(new[]{"angles","marking","frw","chamfers","threads"}.All(c=>!grid.Columns[c].Visible) &&
+            grid.Columns["select"].Visible && grid.CurrentRow==firstTube && grid.CurrentCell.OwningColumn.Name=="name",
+            "Collapse only the optional columns and keep the current component");
+        modes.SelectedIndex=1;
+        Check(!grid.Columns["threads"].Visible && Occurrences(cylinder).Single().Cells["threads"].Value is true,
+            "Keep invisible flags in summary mode");
+        modes.SelectedIndex=0;
+        showColumns.Checked=true;
+        firstTube=Occurrences(cylinder).Single();
+        Check(grid.Columns["threads"].Visible && firstTube.Cells["threads"].Value is true &&
+            firstTube.Cells["select"].Value is true && grid.AutoSizeRowsMode==DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders,
+            "Restoring columns lost the export options, selection or row height mode");
         grid.CurrentCell = firstTube.Cells["mark"];
         Check(assemblyGrid.CopyValue(false) == "Т.002" && assemblyGrid.CopyValue(true).Contains("\tТ.002\t") &&
             assemblyGrid.GetClipboardContent().GetText() == "Т.002" && grid.CurrentRow.ContextMenuStrip != null,

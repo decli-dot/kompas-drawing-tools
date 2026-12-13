@@ -51,7 +51,14 @@ internal sealed partial class AssemblyPreview
             if (TubeMode != 0) SelectTube(0);
             else if (Flat) { preferSheet = false; SwitchPreview(); }
         };
-        showSheet.Click += (_, _) => { if (!Flat || !Ready) { preferSheet = true; SwitchPreview(); } };
+        showSheet.Click += (_, _) =>
+        {
+            if (Flat && Ready) return;
+            // Re-enter through the model/version checks even when this row stayed selected.
+            sheet = null;
+            preferSheet = true;
+            SwitchPreview();
+        };
         locate.Click += (_, _) =>
         {
             if (sheet == null || !Flat) return;

@@ -7,9 +7,9 @@ namespace KompasDrawingTools;
 
 internal sealed class ContentDialog : Form
 {
-    internal ContentDialog(string title, string message, string? action)
+    internal ContentDialog(string title, string message, string? action, string? alternative = null)
     {
-        int width = 465;
+        int width = alternative == null ? 465 : 530;
         var measured = TextRenderer.MeasureText(message, Body, new Size(width - 60, int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
         int bodyHeight = Math.Max(38, Math.Min(240, measured.Height + 12));
@@ -43,19 +43,23 @@ internal sealed class ContentDialog : Form
         };
         grid.Controls.Add(body, 0, 1);
         var footer = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty,
-            BackColor = Subtle, ColumnCount = action == null ? 1 : 2, RowCount = 1, Padding = new Padding(20, 12, 20, 12) };
+            BackColor = Subtle, ColumnCount = action == null ? 1 : alternative == null ? 2 : 3,
+            RowCount = 1, Padding = new Padding(20, 12, 20, 12) };
         grid.Controls.Add(footer, 0, 2);
         var close = new CommandButton(action == null ? "Закрыть" : "Отмена",
             style: action == null ? CommandStyle.Accent : CommandStyle.Standard)
             { DialogResult = DialogResult.Cancel, Dock = DockStyle.Fill };
         if (action != null)
         {
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             var confirm = new CommandButton(action, style: CommandStyle.Accent) { Dock = DockStyle.Fill,
                 Margin = new Padding(0, 0, 6, 0), DialogResult = DialogResult.OK };
             footer.Controls.Add(confirm, 0, 0);
+            if (alternative != null)
+                footer.Controls.Add(new CommandButton(alternative) { Dock = DockStyle.Fill,
+                    Margin = new Padding(0, 0, 6, 0), DialogResult = DialogResult.No }, 1, 0);
         }
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / footer.ColumnCount));
+        for (int i = 0; i < footer.ColumnCount; i++)
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / footer.ColumnCount));
         footer.Controls.Add(close, footer.ColumnCount - 1, 0);
         CancelButton = AcceptButton = close;
         ActiveControl = close;

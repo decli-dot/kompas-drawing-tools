@@ -17,6 +17,25 @@ internal sealed partial class SheetEdits
     internal DateTime? AutosavedAt { get; private set; }
     internal bool IsSaved => project!=null && savedChange==Last && project.ManualCutouts==AllowCutouts;
     internal bool Unsaved => !IsSaved && (CanUndo || CanRedo || project!=null || AllowCutouts!=plan.UseCutouts);
+    internal double Gap => plan.Gap;
+    internal bool AutomaticCutouts => plan.UseCutouts;
+
+    internal bool UsesPath(string path) => FileName!=null &&
+        string.Equals(Path.GetFullPath(FileName),Path.GetFullPath(path),StringComparison.OrdinalIgnoreCase);
+
+    private void DetachFile()
+    {
+        // Keep the original geometry and history for replay and Save As.
+        FileName=null;
+        savedChange=null;
+    }
+
+    internal bool CheckSavedFile()
+    {
+        if (FileName==null || project?.MatchesFile(FileName)==true) return true;
+        DetachFile();
+        return false;
+    }
     internal int ActiveSheet;
     internal int[] ActiveParts=Array.Empty<int>();
     internal bool Manual;
@@ -62,13 +81,16 @@ internal sealed partial class SheetEdits
         };
     }
 
-    internal string? Save(string path,ComponentRow product)
+    internal string? Save(string path,ComponentRow product,IEnumerable<SheetEdits>? variants=null)
     {
         var file=Snapshot(product);
         file.Write(path);
         project=file;
         savedChange=Last;
         FileName=path;
+        if (variants!=null)
+            foreach (var other in variants)
+                if (other!=this && other.UsesPath(path)) other.DetachFile();
         try { RemoveRecovery(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

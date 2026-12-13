@@ -115,14 +115,16 @@ internal static partial class Program
             var prefs=storage.Load();
             Check(prefs.LayoutAutosave??true,"Autosave on by default");
             prefs.LayoutAutosave=false;
+            prefs.HideExportColumns=true;
             storage.Save(prefs);
-            Check(storage.Load().LayoutAutosave==false,"Persist autosave opt-out");
+            Check(storage.Load().LayoutAutosave==false && storage.Load().HideExportColumns,"Persist assembly preferences");
             var b=Fixture();
             var choices=file.Resolve(b.Tree);
             Check(file.Subset && file.Gap==3.2 && !file.AutomaticCutouts && choices.Count==2 &&
                 choices[b.Frame.Row]==(ExportOptions.BendAngles|ExportOptions.Mark),"Restore sheet options for the original selection");
             SheetEdits.Open(b.Plan,file,path,default);
             var resumed=b.Plan.Edits!;
+            Check(resumed.CheckSavedFile() && edits.CheckSavedFile(),"Verify saved and reopened file revisions");
             Check(resumed.IsSaved && resumed.CanUndo && resumed.CanRedo && resumed.Manual && !resumed.AllowCutouts &&
                 resumed.ActiveParts.SequenceEqual(new[]{1,2}) && resumed.AngleStep==12.5m && b.Plan.Nested==2 &&
                 b.Plan.Sheets==1 && resumed.Current(0).Parts[1].Shape.Item==b.Pair,"Restore with fresh model instances");
@@ -132,6 +134,9 @@ internal static partial class Program
             Check(resumed.IsSaved && resumed.Move(0,0,8,10,0,out _) && !resumed.IsSaved && !resumed.CanRedo,
                 "Edit and branch after load");
             resumed.Save(path,b.Tree.Product);
+            Check(!edits.CheckSavedFile() && edits.FileName==null && edits.Unsaved && edits.CanUndo &&
+                resumed.CheckSavedFile(),"External replacement must not be overwritten by quick save");
+            CheckRefreshSafety(a.Tree,a.Plan);
             var c=Fixture();
             SheetEdits.Open(c.Plan,SheetLayoutFile.Read(path),path,default);
             Check(c.Plan.Edits!.Current(0).Parts[0].X==8 && c.Plan.Edits.Current(0).Parts[0].Y==10,
@@ -150,6 +155,8 @@ internal static partial class Program
             Reject(()=>file.Resolve(a.Tree),"New sheet in full scope");
             var bytes=File.ReadAllBytes(path);
             File.WriteAllBytes(path,bytes.Take(bytes.Length/2).ToArray());
+            Check(!resumed.CheckSavedFile() && resumed.Unsaved && resumed.FileName==null,
+                "Do not overwrite an unreadable project by quick save");
             Reject(()=>SheetLayoutFile.Read(path),"Truncated layout");
             var text=System.Text.Encoding.UTF8.GetString(bytes);
             File.WriteAllText(path,text.Replace("\"Gap\":3.2","\"Gap\":3.1"));

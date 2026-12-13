@@ -288,6 +288,7 @@ internal sealed class Preferences
     [DataMember(Order = 12, EmitDefaultValue = false)] public DrawingPreferences? Drawing { get; set; }
     [DataMember(Order = 13, EmitDefaultValue = false)] public int PreviewWidth { get; set; }
     [DataMember(Order = 14, EmitDefaultValue = false)] public bool? LayoutAutosave { get; set; }
+    [DataMember(Order = 15, EmitDefaultValue = false)] public bool HideExportColumns { get; set; }
     // Fingerprint of the file we read. Never serialized or transferred.
     internal string Snapshot { get; set; } = "";
     internal void EnableInsertion()

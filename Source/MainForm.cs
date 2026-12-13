@@ -55,7 +55,7 @@ internal sealed partial class MainForm : Form
     internal MainForm(PreferencesStore store, CatalogStore catalogStore)
     {
         this.store = store; this.catalogStore = catalogStore;
-        Configure(this, "Инструменты для КОМПАС-3D v23", new Size(1050, 780), new Size(470, 460));
+        Configure(this, "Инструменты для КОМПАС-3D v23", new Size(1050, 780), new Size(470, 590));
         StartPosition = FormStartPosition.CenterScreen;
         frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true));
         FormClosed += (_, _) => frameMonitor.Dispose();
@@ -63,7 +63,14 @@ internal sealed partial class MainForm : Form
 
         drawingPage = BuildDrawingPage();
         tabs.TabPages.Add(drawingPage);
-        var assemblyPage = new AssemblyPage(preferences.PreviewWidth, store.Folder, preferences.LayoutAutosave ?? true);
+        var assemblyPage = new AssemblyPage(preferences.PreviewWidth, store.Folder, preferences.LayoutAutosave ?? true,
+            preferences.HideExportColumns);
+        assemblyPage.ExportColumnsChanged += visible =>
+        {
+            if (!preferencesAvailable || preferences.HideExportColumns == !visible) return;
+            try { SavePreferences(p => p.HideExportColumns = !visible); }
+            catch (Exception ex) { ShowError(ex.Message); }
+        };
         assemblyPage.LayoutAutosaveChanged += enabled => SavePreferences(p => p.LayoutAutosave = enabled);
         assemblyPage.PreviewWidthChanged += width =>
         {
@@ -90,6 +97,8 @@ internal sealed partial class MainForm : Form
                 e.Cancel = true;
                 assemblyPage.CancelAndClose();
             }
+            else if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && !assemblyPage.CanClose())
+                e.Cancel = true;
         };
         var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 6, 20, 0) };
         var about = new CommandButton("О программе", style: CommandStyle.Quiet)

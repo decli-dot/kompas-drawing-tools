@@ -191,16 +191,25 @@ internal static partial class Program
             bool chamfer = (mask & 1) != 0, thread = (mask & 2) != 0;
             tube.Cells["chamfers"].Value = chamfer;
             tube.Cells["threads"].Value = thread;
+            controls.OfType<CommandButton>().Single(c=>c.Text=="IGES").PerformClick();
+            WaitUntil(()=>preview.Ready && !preview.BuildingSheet);
+            if (mask is 0 or 3)
+            {
+                using var picture=new Bitmap(preview.Width,preview.Height);
+                preview.DrawToBitmap(picture,preview.ClientRectangle);
+                picture.Save(Path.Combine(output,$"sizes-{mask}.png"));
+            }
             path.Text = Path.Combine(dir.FullName, labels[mask]);
             export.PerformClick();
             WaitUntil(() => !page.Busy);
-            if (page.Measuring)
-            {
-                page.PauseMeasurement(() => { });
-                WaitUntil(() => !page.Measuring);
-            }
+            // Stay on the assembly tab. Pausing for a tab switch here would also
+            // suspend the next IGES preview while the test waits for it.
+            WaitUntil(() => !page.Measuring);
             string info = tube.Cells["result"].ToolTipText;
             Console.WriteLine(info);
+            Check(info.Contains("До ·") && info.Contains("После ·"),"Missing IGES size comparison");
+            Check(info.Contains("по материалу") || info.Contains("Сечение отличается") ||
+                info.Contains("Сечение не подтверждено"),"Missing material check for a round pipe");
             Check(info.Contains("Исключено фасок") == chamfer && info.Contains("Исключено резьб") == thread &&
                 File.Exists(Directory.GetFiles(path.Text, "*.igs").Single()), "Unexpected tube export");
             Check(hash == Hash() && intact(), "Modified inputs or leaked model");
