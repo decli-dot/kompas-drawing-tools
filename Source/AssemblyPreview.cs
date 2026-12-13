@@ -1,0 +1,444 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Numerics;
+using System.Threading;
+using System.Windows.Forms;
+using static KompasDrawingTools.InterfaceStyle;
+
+namespace KompasDrawingTools;
+
+internal sealed partial class AssemblyPreview : Control
+{
+    private readonly System.Windows.Forms.Timer delay = new() { Interval = 130 };
+    private readonly System.Windows.Forms.Timer settle = new() { Interval = 125 };
+    private readonly CommandButton expand = new("Расширить", style: CommandStyle.Quiet);
+    private readonly CommandButton fit = new("Вписать", style: CommandStyle.Quiet);
+    // A hidden drawing can momentarily be KOMPAS's ActiveDocument.
+    // Serialize CAD operations and give the selected row the next slot.
+    internal readonly object DocumentGate = new();
+    private readonly ManualResetEventSlim idle = new(true);
+    internal void WaitForPreview(CancellationToken token) => idle.Wait(token);
+    private readonly Dictionary<ComponentRow, PreviewMesh> cache = new();
+    private readonly LinkedList<ComponentRow> recent = new();
+    private int cachedTriangles;
+    private AssemblyComposition? tree;
+    private ComponentRow? item;
+    private CancellationTokenSource? request;
+    private Bitmap? frame;
+    private PreviewMesh? mesh;
+    private string note = "";
+    private bool paused, attempted, moving, expanded;
+    private Quaternion orientation;
+    private Matrix4x4 Rotation => Matrix4x4.CreateFromQuaternion(orientation);
+    private Vector3 pivot;
+    private Vector2 span, pan;
+    private float zoom;
+    private Point last;
+    private MouseButtons drag;
+    private Rectangle Area
+    {
+        get
+        {
+            int margin = this.Dp(6);
+            int head = Height < this.Dp(205) + DimensionRowHeight ? margin : this.Dp(68);
+            if (item?.CanDxf == true || item?.CanIges == true) head += this.Dp(36) + DimensionRowHeight;
+            int foot = Height < this.Dp(260) + DimensionRowHeight ? this.Dp(39) : this.Dp(Flat ? 99 : 77);
+            return new Rectangle(margin, head, Width - margin * 2, Height - head - foot);
+        }
+    }
+
+    internal event EventHandler? ExpandRequested;
+    internal void ToggleExpand() => ExpandRequested?.Invoke(this, EventArgs.Empty);
+    internal bool Ready => Flat ? sheet != null : mesh != null;
+    private int buildingSheets;
+    internal bool BuildingSheet => buildingSheets > 0;
+    internal event Action? SheetClosed;
+    internal bool Interactive => Ready;
+    internal bool Expanded
+    {
+        get => expanded;
+        set
+        {
+            expanded = value;
+            expand.Text = value ? "К дереву" : "Расширить";
+            LocateButtons();
+            Fit();
+        }
+    }
+
+    internal bool Paused
+    {
+        set
+        {
+            if (paused == value) return;
+            paused = value;
+            if (paused) Cancel();
+            Schedule();
+        }
+    }
+
+    internal AssemblyPreview()
+    {
+        Dock = DockStyle.Fill;
+        Margin = Padding.Empty;
+        AccessibleName = "Предпросмотр компонента";
+        DoubleBuffered = ResizeRedraw = true;
+        BackColor = Subtle;
+        Controls.Add(expand);
+        Controls.Add(fit);
+        ConfigureSheet();
+        expand.Click += (_, _) => ToggleExpand();
+        fit.Click += (_, _) => Fit();
+        delay.Tick += (_, _) => { delay.Stop(); Start(); };
+        settle.Tick += (_, _) =>
+        {
+            settle.Stop();
+            moving = false;
+            if (!Capture) KeepInView();
+            Redraw();
+        };
+        VisibleChanged += (_, _) =>
+        {
+            if (!Visible) Cancel();
+            Schedule();
+        };
+        LocateButtons();
+    }
+
+    internal void SetItem(AssemblyComposition? source, ComponentRow? component, ExportOptions options = ExportOptions.None)
+    {
+        options &= ExportOptions.BendAngles | ExportOptions.Mark | ExportOptions.Tube;
+        if (item == component && source == tree)
+        {
+            if (sheetOptions != options)
+            {
+                sheetOptions = options;
+                previewOverride = null;
+                sheet = null;
+                tubePicture = null;
+                if (TubeMode != 0) SelectTube(TubeMode == 2 && options == 0 ? 1 : TubeMode);
+                if (Flat) SwitchPreview();
+            }
+            return;
+        }
+        Cancel();
+        if (tree != source)
+        {
+            cache.Clear();
+            recent.Clear();
+            cachedTriangles = 0;
+        }
+        tree = source;
+        item = component;
+        sheetOptions = options;
+        sheet = null;
+        tubePicture = null;
+        tubeMode = 0;
+        ResetSheetTools();
+        LocateButtons();
+        AccessibleDescription = item?.Description ?? "";
+        attempted = false;
+        note = "";
+        mesh = null;
+        if (component != null && cache.TryGetValue(component, out mesh))
+        {
+            recent.Remove(component);
+            recent.AddLast(component);
+        }
+        ResetView();
+        Schedule();
+    }
+
+    private void Remember(ComponentRow row, PreviewMesh data)
+    {
+        int count = data.Indices.Count / 3;
+        while (recent.First != null && (cachedTriangles + count > 2_200_000 || recent.Count >= 50))
+        {
+            var first = recent.First.Value;
+            recent.RemoveFirst();
+            cachedTriangles -= cache[first].Indices.Count / 3;
+            cache.Remove(first);
+        }
+        recent.AddLast(row);
+        cache.Add(row, data);
+        cachedTriangles += count;
+    }
+
+    private void Schedule()
+    {
+        if (IsDisposed || Disposing) return;
+        fit.Enabled = Ready;
+        LocateButtons();
+        Cursor = Ready ? Flat && tool != Instrument.None ? Cursors.Cross : Cursors.Hand : Cursors.Default;
+        if (!paused && Visible && item != null && !Ready && !attempted && request == null)
+        {
+            idle.Reset();
+            delay.Start();
+        }
+        Invalidate();
+    }
+
+    private void Cancel()
+    {
+        delay.Stop();
+        request?.Cancel();
+        request?.Dispose();
+        request = null;
+        idle.Set();
+    }
+
+    private void Start()
+    {
+        var row = item;
+        var snapshot = tree;
+        if (!Visible || paused || row == null || snapshot == null || request != null || Ready) return;
+        var job = request = new CancellationTokenSource();
+        var token = job.Token;
+        bool unfold = Flat;
+        int tube = TubeMode;
+        var flags = PreviewOptions;
+        if (unfold || tube != 0) buildingSheets++;
+        note = unfold ? "Построение развёртки…" : tube != 0 ? "Подготовка IGES…" : "Загрузка 3D…";
+        Invalidate();
+        var worker = new Thread(() =>
+        {
+            PreviewMesh? data = null;
+            SheetPicture? picture = null;
+            ExportResult? tubeResult = null;
+            string error = "";
+            try
+            {
+                lock (DocumentGate)
+                {
+                    token.ThrowIfCancellationRequested();
+                    using var session = new KompasAssembly();
+                    if (unfold)
+                        picture = new SheetPicture(session.PreviewSheet(snapshot, row, flags));
+                    else if (tube != 0)
+                    {
+                        tubeResult = session.PreviewTube(snapshot, row, flags);
+                        data = tube == 2 ? tubeResult.Changes : tubeResult.Solid;
+                    }
+                    else data = session.ReadPreview(snapshot, row, token);
+                }
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                error = ex is UserInputException ? ex.Message : unfold ? "Развёртка недоступна. " + ex.Message :
+                    "3D недоступно. Проверьте активную сборку.";
+            }
+            finally
+            {
+                if (unfold || tube != 0)
+                {
+                    try
+                    {
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (--buildingSheets == 0) SheetClosed?.Invoke();
+                        }));
+                    }
+                    catch (InvalidOperationException) when (IsDisposed || Disposing || !IsHandleCreated) { }
+                }
+            }
+            try
+            {
+                if (!token.IsCancellationRequested) BeginInvoke(new Action(() =>
+                {
+                    if (job != request || IsDisposed) return;
+                    request = null;
+                    idle.Set();
+                    job.Dispose();
+                    attempted = true;
+                    if (unfold) { sheet = picture; ApplySheetTools(); }
+                    else mesh = data;
+                    if (tube != 0) tubePicture = tubeResult;
+                    else if (data != null) Remember(row, data);
+                    note = error;
+                    ResetView();
+                    Schedule();
+                    if (unfold && flags == sheetOptions) SheetStatus?.Invoke(row, picture?.Warning ?? error);
+                }));
+            }
+            catch (InvalidOperationException) when (IsDisposed || Disposing || !IsHandleCreated) { }
+        }) { Name = "КОМПАС — предпросмотр", IsBackground = true };
+        worker.SetApartmentState(ApartmentState.STA);
+        worker.Start();
+    }
+
+    private void ResetView()
+    {
+        orientation = mesh == null ? Quaternion.Identity : Quaternion.CreateFromRotationMatrix(MeshRenderer.InitialView(mesh));
+        Fit();
+    }
+
+    private void Fit()
+    {
+        if (mesh != null) (pivot, span) = MeshRenderer.Fit(mesh, Rotation);
+        zoom = 1;
+        pan = Vector2.Zero;
+        moving = false;
+        settle.Stop();
+        Redraw();
+    }
+
+    // Keep the pivot and scale fixed while dragging. Once released, only
+    // correct actual clipping and respect any deliberate zoom or pan.
+    private void KeepInView()
+    {
+        var area = Area;
+        if (Flat || mesh == null || zoom != 1 || pan != Vector2.Zero || area.Width <= 0 || area.Height <= 0) return;
+        var (center, extent) = MeshRenderer.Fit(mesh, Rotation);
+        var offset = Vector3.Abs(Vector3.Transform(center - pivot, Rotation));
+        float scale = Math.Min(area.Width / span.X, area.Height / span.Y);
+        if ((extent.X + 2 * offset.X) * scale <= area.Width &&
+            (extent.Y + 2 * offset.Y) * scale <= area.Height) return;
+        pivot = center;
+        span = Vector2.Max(extent, new Vector2(area.Width / scale, area.Height / scale));
+    }
+
+    private void Redraw(bool fast = false)
+    {
+        if (fast)
+        {
+            moving = true;
+            settle.Stop();
+            settle.Start();
+        }
+        frame?.Dispose();
+        frame = null;
+        Invalidate();
+    }
+
+    private void LocateButtons()
+    {
+        LocateSheetButtons();
+        int half = Math.Max(1, Width / 2 - this.Dp(2));
+        expand.Font = fit.Font = Width < this.Dp(190) ? Small : Body;
+        int y = Height - this.Dp(37);
+        expand.SetBounds(Width / 2, y, half, this.Dp(34));
+        fit.SetBounds(this.Dp(2), y, half, this.Dp(34));
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        LocateButtons();
+        Redraw();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (HandleSheetClick(e)) return;
+        if (!Area.Contains(e.Location) || !Ready ||
+            (e.Button != MouseButtons.Middle && e.Button != (Flat ? MouseButtons.Left : MouseButtons.Right))) return;
+        last = e.Location;
+        drag = e.Button;
+        Capture = true;
+        Focus();
+        Cursor = Cursors.SizeAll;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (Flat && sheet != null && !Capture && sheet.Hover(e.Location, Area, tool)) Invalidate();
+        if (!Capture || drag == MouseButtons.None || !Ready) return;
+        var delta = new Vector2(e.X - last.X, e.Y - last.Y);
+        if (drag == MouseButtons.Right)
+        {
+            var turn = Quaternion.CreateFromYawPitchRoll(delta.X * .011f, delta.Y * .011f, 0);
+            orientation = Quaternion.Normalize(Quaternion.Concatenate(orientation, turn));
+        }
+        else pan += delta;
+        last = e.Location;
+        Redraw(true);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (Capture) return;
+        drag = MouseButtons.None;
+        Cursor = Ready ? Flat && tool != Instrument.None ? Cursors.Cross : Cursors.Hand : Cursors.Default;
+        if (!moving) { KeepInView(); Redraw(); }
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        var area = Area;
+        if (!Ready || !area.Contains(e.Location)) return;
+        float next = Math.Max(.12f, Math.Min(Flat ? 500f : 30f, zoom * (float)Math.Pow(1.16, e.Delta / 120d)));
+        var cursor = new Vector2(e.X - area.X - area.Width / 2f, e.Y - area.Y - area.Height / 2f);
+        pan = cursor + (pan - cursor) * (next / zoom);
+        zoom = next;
+        Redraw(true);
+    }
+
+    protected override void OnDoubleClick(EventArgs e)
+    {
+        base.OnDoubleClick(e);
+        ResetView();
+        if (!Ready) { attempted = false; Schedule(); }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Subtle);
+        if (Width < 12 || Height < 12) return;
+        using var line = new Pen(InterfaceStyle.Border);
+        g.DrawRectangle(line, 0, 0, Width - 1, Height - 1);
+        int pad = this.Dp(6);
+        void CaptionAt(string text, Font font, Color ink, int y, int h)
+        {
+            if (h <= 0) return;
+            TextRenderer.DrawText(g, text, font, new Rectangle(pad, y, Width - 2 * pad, h), ink,
+                TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        }
+        var area = Area;
+        if (area.Width <= 0 || area.Height <= 0) return;
+        if (item == null) { CaptionAt("Выберите компонент", Small, Muted, area.Y, area.Height); return; }
+        if (Height >= this.Dp(205) + DimensionRowHeight)
+        {
+            CaptionAt(item.Name, Strong, Ink, pad, this.Dp(37));
+            CaptionAt(item.Marking, Small, Muted, this.Dp(43), this.Dp(24));
+        }
+        if (Flat && sheet != null)
+        {
+            sheet.Draw(g, area, zoom, pan, DeviceDpi / 96f, showDimensions.Checked);
+            if (Height >= this.Dp(260) + DimensionRowHeight)
+                CaptionAt(sheet.ToolCaption(tool) ?? (Width < this.Dp(235) ? sheet.CompactCaption : sheet.Caption), Small,
+                    sheet.Warning.Length > 0 ? Warning : Muted, area.Bottom, this.Dp(59));
+        }
+        else if (!Flat && mesh != null)
+        {
+            frame ??= MeshRenderer.Draw(mesh, area.Size, Rotation, pivot, span, pan, zoom, Subtle, moving);
+            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            g.DrawImage(frame, area);
+            if (Height >= this.Dp(260))
+                CaptionAt(TubeCaption, Small, TubeMode == 2 ? Warning : Muted, area.Bottom, this.Dp(38));
+        }
+        else CaptionAt(note.Length > 0 ? note : "Загрузка…", Small, Muted, area.Y, area.Height);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            Cancel();
+            delay.Dispose();
+            settle.Dispose();
+            frame?.Dispose();
+            cache.Clear();
+            recent.Clear();
+        }
+        base.Dispose(disposing);
+    }
+}

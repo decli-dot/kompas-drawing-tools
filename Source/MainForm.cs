@@ -63,15 +63,59 @@ internal sealed partial class MainForm : Form
 
         drawingPage = BuildDrawingPage();
         tabs.TabPages.Add(drawingPage);
+        var assemblyPage = new AssemblyPage(preferences.PreviewWidth, store.Folder, preferences.LayoutAutosave ?? true);
+        assemblyPage.LayoutAutosaveChanged += enabled => SavePreferences(p => p.LayoutAutosave = enabled);
+        assemblyPage.PreviewWidthChanged += width =>
+        {
+            if (!preferencesAvailable || preferences.PreviewWidth == width) return;
+            try { SavePreferences(p => p.PreviewWidth = width); }
+            catch (Exception ex) { ShowError(ex.Message); }
+        };
+        tabs.TabPages.Add(assemblyPage);
+        tabs.Deselecting += (_, e) =>
+        {
+            if (assemblyPage.Busy) e.Cancel = true;
+            else if (e.TabPage == assemblyPage && assemblyPage.Measuring)
+            {
+                // Wait for the private projection to close before the other
+                // tab asks KOMPAS for its active drawing.
+                e.Cancel = true;
+                assemblyPage.PauseMeasurement(() => tabs.SelectedTab = drawingPage);
+            }
+        };
+        FormClosing += (_, e) =>
+        {
+            if ((assemblyPage.Busy || assemblyPage.Measuring) && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                assemblyPage.CancelAndClose();
+            }
+        };
         var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 6, 20, 0) };
+        var about = new CommandButton("О программе", style: CommandStyle.Quiet)
+            { Name = "about", CompactGlyph = "\uE946", AccessibleName = "О программе и связь с автором" };
+        updates.Name = "updates";
+        var hints = new ToolTip();
+        hints.SetToolTip(about, "О программе и связь с автором (F1)");
+        hints.SetToolTip(updates, updates.Text);
+        Disposed += (_, _) => hints.Dispose();
+        about.Click += (_, _) => ShowAbout();
         updates.Click += async (_, _) => await CheckUpdates(true);
+        root.Controls.Add(about);
         root.Controls.Add(updates);
         root.Controls.Add(tabs);
         root.Layout += (_, _) =>
         {
             int header = tabs.DisplayRectangle.Top;
-            updates.Location = new Point(root.DisplayRectangle.Right - updates.Width,
-                root.Padding.Top + (header - updates.Height) / 2);
+            int available = root.DisplayRectangle.Width - tabs.ItemSize.Width * tabs.TabCount - this.Dp(14);
+            int updateWidth = updates.GetPreferredSize(Size.Empty).Width;
+            int aboutWidth = about.GetPreferredSize(Size.Empty).Width;
+            int icon = this.Dp(36);
+            if (updateWidth + aboutWidth > available) updateWidth = icon;
+            if (updateWidth + aboutWidth > available) aboutWidth = icon;
+            int top = root.Padding.Top + (header - updates.Height) / 2;
+            about.SetBounds(root.DisplayRectangle.Right - aboutWidth, top, aboutWidth, updates.Height);
+            updates.SetBounds(about.Left - this.Dp(4) - updateWidth, top, updateWidth, updates.Height);
         };
         Controls.Add(root);
 
@@ -97,10 +141,17 @@ internal sealed partial class MainForm : Form
             tabs.SelectedIndexChanged += (_, _) =>
             {
                 if (tabs.SelectedTab == drawingPage) RefreshDrawing(resetStatus: false);
+                if (tabs.SelectedTab == assemblyPage) assemblyPage.ShowComposition();
             };
             Activated += RefreshAfterActivation;
             if (preferencesError != null) ShowError(preferencesError);
         };
+    }
+
+    private void ShowAbout()
+    {
+        using var dialog = new AboutDialog(tabs.SelectedTab != drawingPage);
+        dialog.ShowDialog(this);
     }
 
     private TabPage BuildDrawingPage()

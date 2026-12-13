@@ -1,0 +1,327 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+
+namespace KompasDrawingTools;
+
+[Flags]
+internal enum ExportOptions
+{
+    None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, Sheet = BendAngles | DebugFragment | Mark,
+    RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads
+}
+
+internal sealed partial class KompasAssembly
+{
+    internal void Export(AssemblyComposition snapshot, IReadOnlyList<ExportChoice> choices, string folder,
+        CancellationToken token, Action<ExportChoice, ExportResult> completed, ProductionOptions? folders = null)
+    {
+        using var original = ActiveAssembly();
+        snapshot.CheckCurrent(Read(token));
+        Directory.CreateDirectory(folder);
+        using var docs = application.RequireObject("Documents");
+        foreach (var choice in choices.Where(c => c.Selected))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!original.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Выгрузка остановлена.");
+            var result = new ExportResult();
+            try
+            {
+                var row = choice.Row;
+                string dir = folders?.Folder(folder, row) ?? folder;
+                Directory.CreateDirectory(dir);
+                string destination = ExportFiles.AvailableBase(dir, row);
+                ExportComponent(docs, original, choice, destination, result);
+            }
+            catch (Exception ex) { result.Errors.Add(ex.Message); }
+            completed(choice, result);
+        }
+    }
+
+    // Use exactly the same private copy, embodiment and projection as export.
+    // A null destination returns geometry to the viewer without publishing files.
+    internal string MeasureSheet(AssemblyComposition snapshot, ComponentRow row) =>
+        PreviewSheet(snapshot, row, ExportOptions.None, false).Dimensions;
+
+    internal ExportResult PreviewSheet(AssemblyComposition snapshot, ComponentRow row, ExportOptions options, bool details = true)
+    {
+        using var original = ActiveAssembly();
+        if (original.GetInt("Reference") != snapshot.Reference || !row.CanDxf)
+            throw new UserInputException("Обновите состав.");
+        using var docs = application.RequireObject("Documents");
+        var result = new ExportResult();
+        ExportComponent(docs, original, new ExportChoice(row, false, true, options), null, result, details);
+        return result;
+    }
+
+    internal ExportResult PreviewTube(AssemblyComposition snapshot, ComponentRow row, ExportOptions options)
+    {
+        using var original = ActiveAssembly();
+        if (original.GetInt("Reference") != snapshot.Reference || !row.CanIges)
+            throw new UserInputException("Обновите состав.");
+        using var docs = application.RequireObject("Documents");
+        var result = new ExportResult();
+        ExportComponent(docs, original, new ExportChoice(row, true, false, options), null, result, true);
+        return result;
+    }
+
+    private PreviewMesh SolidMesh(ComDispatch part, ComponentRow row)
+    {
+        var mesh = new PreviewMesh();
+        ReadGeometry(part, row.Kind == ComponentKind.Body ? row : null, System.Numerics.Matrix4x4.Identity, 0, mesh, default);
+        if (mesh.Indices.Count == 0) throw new UserInputException("Нет геометрии для предпросмотра.");
+        return mesh;
+    }
+
+    private void ExportComponent(ComDispatch docs, ComDispatch original, ExportChoice choice, string? destination,
+        ExportResult result, bool details = false)
+    {
+        var row = choice.Row;
+        var options = choice.Options;
+        if (!File.Exists(row.FileName) || File.GetLastWriteTimeUtc(row.FileName) != row.FileTime)
+            throw new UserInputException("Файл компонента изменился или недоступен. Обновите состав.");
+        using var existing = docs.GetObject("Item", row.FileName);
+        if (existing != null && existing.GetBool("Changed"))
+            throw new UserInputException("У компонента есть несохранённые изменения. Сохраните модель и обновите состав.");
+
+        // A private copy allows a different embodiment or an unfold operation
+        // without changing the file used by KOMPAS or an open editor.
+        bool detail = string.Equals(Path.GetExtension(row.FileName), ".m3d", StringComparison.OrdinalIgnoreCase);
+        string? scratch = detail ? Path.Combine(Path.GetTempPath(), "KDT-" + Guid.NewGuid().ToString("N") + ".m3d") : null;
+        string source = row.FileName;
+        int messages = application.GetInt("HideMessage");
+        try
+        {
+            if (scratch != null)
+            {
+                source = scratch;
+                File.Copy(row.FileName, source);
+                File.SetAttributes(source, FileAttributes.Normal);
+            }
+            // Even a hidden associative view can ask to write recalculated
+            // mass properties. ksHideMessageNo must never become "Yes".
+            application.Set("HideMessage", 2);
+            using var doc = !detail && existing != null ? existing.Retain() :
+                docs.Call("Open", source, false, !detail) as ComDispatch ??
+                throw new UserInputException("Не удалось открыть модель компонента.");
+            bool owned = !doc.GetBool("Visible") && (detail || existing == null) &&
+                string.Equals(doc.Get<string>("PathName"), source, StringComparison.OrdinalIgnoreCase);
+            if (!owned && (detail || existing == null || !doc.IsSameObject(existing)))
+                throw new UserInputException("КОМПАС вернул другой документ.");
+            try
+            {
+                if (doc.GetInt("DocumentType") != (detail ? PartType : AssemblyType))
+                    throw new UserInputException("Тип модели не соответствует составу.");
+                using var model = As(doc, "IKompasDocument3D");
+                using var part = model.RequireObject("TopPart");
+                using var versions = As(part, "IEmbodimentsManager");
+                if (versions.GetInt("CurrentEmbodimentIndex") != row.Embodiment)
+                {
+                    if (!owned || !Convert.ToBoolean(versions.Call("SetCurrentEmbodiment", row.Embodiment)) ||
+                        versions.GetInt("CurrentEmbodimentIndex") != row.Embodiment)
+                        throw new UserInputException("Не удалось открыть нужное исполнение.");
+                    if (detail) SaveCopy(doc, source);
+                }
+
+                using var selected = model.RequireObject("TopPart");
+                using var feature = As(selected, "IFeature7");
+                if (!feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
+                    throw new UserInputException("Проверьте модель и внешние ссылки компонента.");
+                using var body = row.Kind == ComponentKind.Body ? FindBody(doc, feature, row) : null;
+                if (choice.Iges && body != null && destination != null)
+                    ExportFiles.Write(result, destination + ".igs", path => WriteBody(docs, doc, model, body, path));
+                else if (choice.Iges)
+                {
+                    if ((options & ExportOptions.Tube) != 0)
+                    {
+                        if (scratch == null || !owned || !row.RoundPart || doc.GetBool("ReadOnly"))
+                            throw new UserInputException("Для исключения операций нужна временная копия детали.");
+                        if (destination == null) result.Changes = TubeMesh(doc);
+                        SimplifyTube(model, selected, choice, result);
+                    }
+                    if (destination == null)
+                    {
+                        using var rebuilt = model.RequireObject("TopPart");
+                        result.Solid = row.RoundPart && scratch != null ? TubeMesh(doc) : SolidMesh(rebuilt, row);
+                        result.Changes?.HighlightDifference(result.Solid);
+                        return;
+                    }
+                    ExportFiles.Write(result, destination + ".igs", path => WriteIges(doc, path));
+                }
+                if (choice.Dxf)
+                {
+                    var flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
+                    var layout = new SheetLayout(flat);
+                    result.Dimensions = layout.Dimensions;
+                    if (options.HasFlag(ExportOptions.Mark))
+                    {
+                        if (string.IsNullOrWhiteSpace(row.ExportMarking))
+                            result.Warnings.Add("Без маркировки — нет обозначения в модели.");
+                        else
+                        {
+                            var letters = LoadLabel(docs, doc, true, row.ExportMarking, textOnly: true);
+                            string? location = layout.Place(flat, letters);
+                            if (location == null)
+                                result.Warnings.Add("Без маркировки — недостаточно места даже при высоте 2,5 мм.");
+                            else result.Notes.Add(location);
+                        }
+                    }
+                    // The order report uses exactly the contour sent to the
+                    // converter, with no second opening of the part.
+                    result.Preview = flat;
+                    if (destination == null) return;
+                    ExportFiles.Write(result, destination + ".dxf", flat.Save);
+                    if (options.HasFlag(ExportOptions.DebugFragment) && result.Files.Count > 0)
+                        ExportFiles.Write(result, destination + ".frw", path => WriteFragment(docs, doc, flat, path));
+                }
+            }
+            finally
+            {
+                if (owned) CloseHidden(doc, original);
+            }
+        }
+        finally
+        {
+            try { application.Set("HideMessage", messages); }
+            finally
+            {
+                if (scratch != null)
+                {
+                    File.Delete(scratch);
+                    File.Delete(scratch + ".bak");
+                }
+            }
+        }
+    }
+
+    private void WriteBody(ComDispatch docs, ComDispatch host, ComDispatch model, ComDispatch body, string path)
+    {
+        // Copy one B-rep into a new, unsaved part. Hiding the rest of the
+        // assembly would depend on the user's IGES visibility settings.
+        using var target = docs.Call("Add", PartType, false) as ComDispatch ??
+            throw new UserInputException("Не удалось создать временную деталь.");
+        try
+        {
+            using var dest = As(target, "IKompasDocument3D");
+            using var top = dest.RequireObject("TopPart");
+            using var container = As(top, "IModelContainer");
+            using var copies = container.RequireObject("CopiesGeometry");
+            using var copy = copies.Call("Add") as ComDispatch ??
+                throw new UserInputException("Не удалось добавить копию геометрии.");
+            copy.Set("ContextObjects", false);
+            using var feature = As(top, "IFeature7");
+            if (!Convert.ToBoolean(copy.Call("AddInitialObjectsFromExternalDocument", model, null, body)) ||
+                !Convert.ToBoolean(copy.Call("Update")) || !feature.GetBool("Valid") ||
+                Objects(feature.GetById(2010, "ResultBodies")).Count() != 1)
+                throw new UserInputException("Не удалось выделить одно тело трубы.");
+            WriteIges(target, path);
+        }
+        finally { CloseHidden(target, host); }
+    }
+
+    private ComDispatch FindBody(ComDispatch host, ComDispatch feature, ComponentRow row)
+    {
+        foreach (var item in Objects(feature.GetById(2010, "ResultBodies")))
+        {
+            using var body = As(item, "IBody7");
+            if (body.GetInt("BodyId") != row.BodyId) continue;
+            using var properties = As(application, "IPropertyMng");
+            using var material = properties.Call("GetProperty", host, 9d) as ComDispatch ??
+                throw new UserInputException("Нет свойства «Материал».");
+            if (!body.GetBool("IsSolid") || ReadBody(body, row, material).Key != row.Key)
+                throw new UserInputException("Свойства тела изменились. Обновите состав.");
+            return body.Retain();
+        }
+        throw new UserInputException("Исходное тело не найдено.");
+    }
+
+    private static void CloseHidden(ComDispatch document, ComDispatch previous)
+    {
+        try
+        {
+            if (document.GetBool("Active")) previous.Set("Active", true);
+        }
+        finally
+        {
+            if (document.GetBool("Visible") || !Convert.ToBoolean(document.Call("Close", 0)))
+                throw new UserInputException("Не удалось закрыть временный документ.");
+        }
+    }
+
+    private static void SaveCopy(ComDispatch doc, string path)
+    {
+        if (!string.Equals(doc.Get<string>("PathName"), path, StringComparison.OrdinalIgnoreCase) ||
+            doc.GetBool("Visible") || doc.GetBool("ReadOnly"))
+            throw new UserInputException("Временная копия модели недоступна.");
+        doc.Call("Save");
+        if (doc.GetBool("Changed")) throw new UserInputException("КОМПАС не сохранил временную копию.");
+    }
+
+    // After RebuildDocument some hidden M3D faces have no display tessellation.
+    // Use the same solids converter on both sides of the tube comparison.
+    private static PreviewMesh TubeMesh(ComDispatch doc)
+    {
+        string file = Path.Combine(Path.GetTempPath(), "KDT-" + Guid.NewGuid().ToString("N") + ".stl");
+        try
+        {
+            WriteIges(doc, file, true);
+            using var reader = new BinaryReader(File.OpenRead(file));
+            reader.ReadBytes(80);
+            uint count = reader.ReadUInt32();
+            var mesh = new PreviewMesh();
+            if (count == 0 || count > 1500000 || reader.BaseStream.Length != 84 + count * 50L)
+            {
+                // Some converter profiles emit ASCII even with FormatBinary set.
+                reader.BaseStream.Position = 0;
+                using var text = new StreamReader(reader.BaseStream);
+                string? line;
+                while ((line = text.ReadLine()) != null)
+                {
+                    if (!line.TrimStart().StartsWith("vertex ", StringComparison.OrdinalIgnoreCase)) continue;
+                    var p = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    float Number(int n) => float.Parse(p[n], System.Globalization.CultureInfo.InvariantCulture);
+                    if (p.Length != 4 || mesh.Points.Count >= 4500000) throw new InvalidDataException("Некорректная сетка трубы.");
+                    mesh.Indices.Add(mesh.Points.Count);
+                    mesh.Points.Add(new System.Numerics.Vector3(Number(1), Number(2), Number(3)));
+                }
+                if (mesh.Points.Count == 0 || mesh.Points.Count % 3 != 0)
+                    throw new UserInputException("Не удалось прочитать сетку трубы.");
+                return mesh;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                reader.ReadBytes(12);
+                for (int j = 0; j < 3; j++)
+                {
+                    mesh.Indices.Add(mesh.Points.Count);
+                    mesh.Points.Add(new System.Numerics.Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
+                }
+                reader.ReadUInt16();
+            }
+            return mesh;
+        }
+        finally { File.Delete(file); }
+    }
+
+    private static void WriteIges(ComDispatch doc, string path, bool mesh = false)
+    {
+        // IKompasDocument.SaveAs("*.igs") can produce a native ZIP with an
+        // IGES extension. API5 actually transfers the 3D model to C3D Converter.
+        using var api = ComDispatch.FromRunningObject("KOMPAS.Application.5") ??
+            throw new UserInputException("Недоступен API 5 КОМПАСа.");
+        using var model = api.Call("TransferInterface", doc, 1, 0) as ComDispatch ??
+            throw new UserInputException("Нет доступа к модели для IGES.");
+        using var options = model.Call("AdditionFormatParam") as ComDispatch ??
+            throw new UserInputException("Недоступны настройки IGES.");
+        options.Call("Init");
+        options.Set("format", mesh ? 6 : 4);
+        if (mesh) options.Set("formatBinary", true);
+        options.Set("lengthUnits", 1); // ksLUnMM
+        options.Call("SetObjectsOptions", 0, true); // solids
+        foreach (int option in new[] { 2, 4, 6, 10, 14, 16 }) options.Call("SetObjectsOptions", option, false);
+        if (!Convert.ToBoolean(model.Call("SaveAsToAdditionFormat", path, options)))
+            throw new UserInputException("КОМПАС не подтвердил преобразование модели.");
+    }
+}

@@ -13,7 +13,9 @@
     <AssemblyTitle>Инструменты для КОМПАС-3D</AssemblyTitle>
     <Deterministic>true</Deterministic>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Source</PathMap>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
+    <Authors>Павел П.</Authors>
+    <Company>Павел П.</Company>
   </PropertyGroup>
   <!-- The code in a release archive has no .git directory. Avoid embedding
        the checkout's previous commit, repository URL and Source Link map. -->
@@ -24,5 +26,11 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Numerics" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Xml.Linq" />
+    <EmbeddedResource Include="BendTemplates\гиб вовнутрь.frw" LogicalName="BendIn.frw" />
+    <EmbeddedResource Include="BendTemplates\гиб наружу.frw" LogicalName="BendOut.frw" />
   </ItemGroup>
 </Project>

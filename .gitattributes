@@ -1,3 +1,5 @@
+/.gitattributes text eol=lf
+/.gitignore text eol=lf
 *.cs text eol=lf
 *.csproj text eol=lf
 *.manifest text eol=lf
@@ -6,3 +8,5 @@
 *.ps1 text eol=lf
 *.py text eol=lf
 *.ico binary
+*.frw binary
+*.png binary

@@ -66,7 +66,7 @@ internal sealed partial class KompasDrawing : IDisposable
         }
     }
 
-    private static ComDispatch ConnectApplication()
+    internal static ComDispatch ConnectApplication()
     {
         ComDispatch? application = ComDispatch.FromRunningObject("KOMPAS.Application.7");
         if (application != null)
@@ -74,7 +74,7 @@ internal sealed partial class KompasDrawing : IDisposable
 
         using ComDispatch? api5 = ComDispatch.FromRunningObject("KOMPAS.Application.5");
         return api5?.Call("ksGetApplication7") as ComDispatch ??
-            throw new UserInputException("Открой КОМПАС‑3D v23 и чертёж. Запускай обе программы от одного пользователя с одинаковыми правами.");
+            throw new UserInputException("Откройте КОМПАС‑3D v23 и нужный документ. Запускайте обе программы от одного пользователя с одинаковыми правами.");
     }
 
     internal DrawingResult Apply(DrawingOptions options, Action? verify = null)

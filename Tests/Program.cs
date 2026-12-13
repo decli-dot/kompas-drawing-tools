@@ -86,6 +86,16 @@ internal static partial class Program
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args.Length == 3 && args[0] == "--assembly-cad")
+        {
+            CheckAssemblyCad(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]));
+            return;
+        }
+        if (args.Length == 4 && args[0] == "--assembly-cad" && args[3] is "--round-pipe" or "--dimensions" or "--production" or "--cutouts" or "--sheet-dxf" or "--layout-preview" or "--layout-edit" or "--layout-reopen" or "--layout-autosave" or "--layout-recover")
+        {
+            CheckAssemblyPreviewCad(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), args[3]);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--release-cad")
         {
             string a4 = CreateSheetCopy(4, true);
@@ -166,6 +176,9 @@ internal static partial class Program
         Directory.CreateDirectory(dir);
         try
         {
+            CheckAssemblyModel(dir);
+            CheckSupportAndTemplates();
+            CheckReportAttachments(dir);
             CheckDrawingConsistency();
             CheckInteractions(dir);
             CheckReleaseRegressions();
@@ -201,7 +214,16 @@ internal static partial class Program
             CheckLocalUpdates(store.Read()!.UpdateFolder!);
             CheckPasswordChange(dir);
         }
-        finally { foreach (string file in Directory.GetFiles(dir)) File.Delete(file); Directory.Delete(dir); }
+        finally
+        {
+            foreach (string file in Directory.GetFiles(dir)) File.Delete(file);
+            // Windows can propagate the read-only flag from a redirected TEMP.
+            // Only clear it on this run's private, empty test directory.
+            var scratch = new DirectoryInfo(dir);
+            if ((scratch.Attributes & FileAttributes.ReadOnly) != 0)
+                scratch.Attributes &= ~FileAttributes.ReadOnly;
+            scratch.Delete();
+        }
         Console.WriteLine("PASS: empty installation, drawing tab, wide and narrow layouts, WinForms overrides, legacy templates, filters, paragraphs, pipeline categories and materials, compound assemblies, Ra, stamp roles, migration, access, concurrent edits, presets and update sources.");
     }
 }

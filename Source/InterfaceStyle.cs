@@ -30,6 +30,7 @@ internal static class InterfaceStyle
     internal static Color Selection => Accent;
     internal static Color SelectionInk => OnAccent;
     internal static Color Error => Tone(0xA4262C, 0xFF99A4, SystemColors.WindowText);
+    internal static Color Warning => Tone(0x925400, 0xFFCD80, SystemColors.WindowText);
     internal static Color Preview => Surface;
 
     private static readonly string TextFamily = FamilyOr("Segoe UI Variable Text", "Segoe UI");
