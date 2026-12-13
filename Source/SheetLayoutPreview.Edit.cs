@@ -8,7 +8,7 @@ namespace KompasDrawingTools;
 
 internal sealed partial class SheetLayoutPreview
 {
-    private readonly SheetEdits edits;
+    private SheetEdits edits;
     private readonly OptionCheck manual=new("Ручная правка") { Dock=DockStyle.None };
     private readonly CommandButton undo=new("Отменить");
     private readonly CommandButton redo=new("Повторить");
@@ -50,24 +50,32 @@ internal sealed partial class SheetLayoutPreview
         openProject.Click+=(_,_)=>RequestFile();
         saveProject.Click+=(_,_)=>SaveProject(true);
         allow.Checked=edits.AllowCutouts;
-        allow.CheckedChanged+=(_,_)=>{ edits.AllowCutouts=allow.Checked; Describe(); Checkpoint(); };
+        allow.CheckedChanged+=(_,_)=>{
+            if (switchingPlan) return;
+            edits.AllowCutouts=allow.Checked; Describe(); Checkpoint();
+        };
         tips.SetToolTip(allow,"Разрешить новые вложения при ручной правке. На автоматический расчёт не влияет.");
         tips.SetToolTip(transfer,"Выберите деталь или группу и укажите место на листе того же материала и толщины.");
         var step=Caption("Шаг, °",Body);
         var help=Caption("ЛКМ — перенос     ·     ПКМ — поворот     ·     Ctrl + щелчок — выбор",Small,Muted);
         mode.Dock=step.Dock=help.Dock=DockStyle.None;
+        mode.AccessibleName="Состояние раскроя";
         var tools=new Control[]{step,degrees,clockwise,counter,undo,redo,reset,allow,transfer};
         strip.Controls.AddRange(tools);
         strip.Controls.AddRange(new Control[]{manual,mode,openProject,saveProject,save,help});
         void Arrange()
         {
             int D(int value)=>strip.Dp(value);
-            body.RowStyles[1].Height=D(manual.Checked ? 94 : 50);
             manual.SetBounds(D(16),D(8),D(150),D(34));
             allow.SetBounds(manual.Right,D(8),D(195),D(34));
             transfer.SetBounds(allow.Right,D(8),D(176),D(34));
-            bool compact=manual.Checked && strip.Width<D(1050);
-            save.Text=compact ? "DXF" : "Выгрузить DXF";
+            int start=manual.Checked ? transfer.Right+D(16) : manual.Right;
+            // Reserve the status before expanding the file commands. On the
+            // smallest widths the status has its own line below the tools.
+            int space=strip.Width-start-D(16+18+4);
+            bool compact=space<D(178+162+144+180);
+            bool shortDxf=space<D(40+40+144+180);
+            save.Text=shortDxf ? "DXF" : "Выгрузить DXF";
             int right=strip.Width-D(16);
             void FileButton(Control button,int width)
             {
@@ -75,12 +83,14 @@ internal sealed partial class SheetLayoutPreview
                 button.SetBounds(right,D(8),D(width),D(34));
                 right-=D(6);
             }
-            FileButton(save,compact ? 68 : 144);
+            FileButton(save,shortDxf ? 68 : 144);
             FileButton(saveProject,compact ? 40 : 178);
             FileButton(openProject,compact ? 40 : 162);
-            int start=manual.Checked ? transfer.Right+D(16) : manual.Right;
-            mode.SetBounds(start,D(8),Math.Max(0,right-start-D(4)),D(34));
-            mode.Visible=mode.Width>D(135);
+            int h=manual.Checked ? 94 : 50;
+            bool below=right-start-D(4)<D(180);
+            body.RowStyles[1].Height=D(h+(below ? 23 : 0));
+            if (below) mode.SetBounds(D(16),D(h-6),Math.Max(0,strip.Width-D(32)),D(23));
+            else mode.SetBounds(start,D(8),right-start-D(4),D(34));
             foreach (var c in tools) c.Visible=manual.Checked;
             int x=D(16),y=D(51);
             void Place(Control control,int w,int space=6)
@@ -109,7 +119,7 @@ internal sealed partial class SheetLayoutPreview
             finally { updating=false; }
             SelectParts(current<0 ? Array.Empty<int>() : new[]{current});
             Arrange();
-            Describe();
+            if (!switchingPlan) Describe();
         };
         degrees.ValueChanged+=(_,_)=>{
             string angle=ProductMaterial.Mm((double)degrees.Value)+"°";
@@ -158,6 +168,7 @@ internal sealed partial class SheetLayoutPreview
         transfer.Text=Transferring ? "Отменить перенос" : targets.Length==1 ? "На лист № "+(targets[0]+1) :
             targets.Length==0 ? "Нет подходящих листов" : "На другой лист…";
         transfer.Enabled=Transferring || targets.Length>0 && parts.SelectedIndex>=0;
+        UpdateGapControls();
     }
 
     private void ChooseDestination()

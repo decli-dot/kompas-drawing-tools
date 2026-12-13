@@ -17,6 +17,8 @@ internal sealed class ProductMaterial
     internal bool Sheet { get; }
     internal bool Pipe { get; }
     internal bool RoundPipe { get; }
+    internal double? OuterDiameter { get; }
+    internal double? WallThickness { get; }
     internal string Stock { get; } = "";
     internal string Grade { get; } = "";
     internal double? Thickness { get; }
@@ -89,9 +91,11 @@ internal sealed class ProductMaterial
                 // A profile's third value is its wall.
                 bool Read(int i, out double value) =>
                     double.TryParse(dimensions[i], NumberStyles.AllowDecimalPoint, Ru, out value);
-                RoundPipe = Read(0, out double diameter) && Read(1, out double wall) &&
+                bool hasDiameter=Read(0,out double diameter), hasWall=Read(1,out double wall);
+                RoundPipe = hasDiameter && hasWall &&
                     wall > 0 && diameter > 2 * wall &&
                     (dimensions.Length == 2 || dimensions.Length == 3 && Read(2, out double length) && length > diameter);
+                if (RoundPipe) (OuterDiameter,WallThickness)=(diameter,wall);
                 if (RoundPipe && dimensions.Length == 3)
                 {
                     dimensions = dimensions.Take(2).ToArray();

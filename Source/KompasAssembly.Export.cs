@@ -45,14 +45,32 @@ internal sealed partial class KompasAssembly
     internal string MeasureSheet(AssemblyComposition snapshot, ComponentRow row) =>
         PreviewSheet(snapshot, row, ExportOptions.None, false).Dimensions;
 
-    internal ExportResult PreviewSheet(AssemblyComposition snapshot, ComponentRow row, ExportOptions options, bool details = true)
+    internal ExportResult PreviewSheet(AssemblyComposition snapshot, ComponentRow row, ExportOptions options,
+        bool details = true, bool useCache = true)
     {
         using var original = ActiveAssembly();
         if (original.GetInt("Reference") != snapshot.Reference || !row.CanDxf)
+        {
+            snapshot.Flats.Forget();
             throw new UserInputException("Обновите состав.");
+        }
         using var docs = application.RequireObject("Documents");
+        if (useCache && snapshot.Flats.Find(row, options, details) is ExportResult cached)
+        {
+            try
+            {
+                using var open = docs.GetObject("Item", row.FileName);
+                CheckSource(open, row);
+                WithCurrentPart(original, snapshot, row, default, null);
+                snapshot.Flats.RecordHit();
+                return cached;
+            }
+            catch { snapshot.Flats.Forget(row); throw; }
+        }
+        if (useCache && details) WithCurrentPart(original, snapshot, row, default, null);
         var result = new ExportResult();
         ExportComponent(docs, original, new ExportChoice(row, false, true, options), null, result, details);
+        if (useCache) snapshot.Flats.Put(row, options, details, result);
         return result;
     }
 
@@ -75,16 +93,32 @@ internal sealed partial class KompasAssembly
         return mesh;
     }
 
+    private static void CheckSource(ComDispatch? existing, ComponentRow row)
+    {
+        if (!File.Exists(row.FileName) || File.GetLastWriteTimeUtc(row.FileName) != row.FileTime)
+            throw new UserInputException("Файл компонента изменился или недоступен. Обновите состав.");
+        if (existing != null && existing.GetBool("Changed"))
+            throw new UserInputException("У компонента есть несохранённые изменения. Сохраните модель и обновите состав.");
+    }
+
+    internal void CheckLayoutSources(StockPlan plan, CancellationToken token)
+    {
+        using var docs=application.RequireObject("Documents");
+        foreach (var row in plan.SheetLayouts().SelectMany(s=>s.Board.Parts).Select(p=>p.Shape.Item.Row).Distinct())
+        {
+            token.ThrowIfCancellationRequested();
+            using var open=docs.GetObject("Item",row.FileName);
+            CheckSource(open,row);
+        }
+    }
+
     private void ExportComponent(ComDispatch docs, ComDispatch original, ExportChoice choice, string? destination,
         ExportResult result, bool details = false)
     {
         var row = choice.Row;
         var options = choice.Options;
-        if (!File.Exists(row.FileName) || File.GetLastWriteTimeUtc(row.FileName) != row.FileTime)
-            throw new UserInputException("Файл компонента изменился или недоступен. Обновите состав.");
         using var existing = docs.GetObject("Item", row.FileName);
-        if (existing != null && existing.GetBool("Changed"))
-            throw new UserInputException("У компонента есть несохранённые изменения. Сохраните модель и обновите состав.");
+        CheckSource(existing, row);
 
         // A private copy allows a different embodiment or an unfold operation
         // without changing the file used by KOMPAS or an open editor.
@@ -140,6 +174,11 @@ internal sealed partial class KompasAssembly
                             throw new UserInputException("Для исключения операций нужна временная копия детали.");
                         if (destination == null) result.Changes = TubeMesh(doc);
                         SimplifyTube(model, selected, choice, result);
+                    }
+                    else if (row.RoundPart)
+                    {
+                        var size=TubeBounds(selected);
+                        CheckTubeSize(selected,row,size,size,result);
                     }
                     if (destination == null)
                     {

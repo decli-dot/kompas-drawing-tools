@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Windows.Forms;
 
 namespace KompasDrawingTools;
 
@@ -10,6 +11,49 @@ internal sealed partial class AssemblyPage
     private readonly string? recoveryRoot;
     private readonly HashSet<string> offeredRecovery=new(StringComparer.OrdinalIgnoreCase);
     internal event Action<bool>? LayoutAutosaveChanged;
+
+    internal bool ConfirmLayoutChanges(string action)
+    {
+        if (composition==null) return true;
+        var product=composition.Product;
+        IWin32Window owner=FindForm() ?? (IWin32Window)this;
+        var variants=corrections.ToArray();
+        for (int i=0;i<variants.Length;i++)
+        {
+            var edits=variants[i];
+            if (!edits.Unsaved) continue;
+            string scope=edits.Subset ? "выбранные позиции" : "вся сборка";
+            string recovery=edits.AutosavedAt.HasValue && File.Exists(edits.RecoveryPath)
+                ? "Автокопия останется доступна для восстановления."
+                : "Без сохранения последние правки будут потеряны.";
+            using var prompt=new ContentDialog("Сохранить изменения раскроя?",
+                $"{product.Description}\r\n{scope} · зазор {ProductMaterial.Mm(edits.Gap)} мм"+
+                (edits.AutomaticCutouts ? " · в вырезах" : "")+
+                $"\r\n\r\n{action} закроет этот вариант. {recovery}","Сохранить…","Не сохранять");
+            var result=prompt.ShowDialog(owner);
+            if (result==DialogResult.No) continue;
+            if (result!=DialogResult.OK) return false;
+            try
+            {
+                string? path=SheetLayoutPreview.ChooseSavePath(owner,product,folder.Text,edits);
+                if (path==null) return false;
+                if (variants.Any(other=>other!=edits && other.UsesPath(path)))
+                {
+                    ContentDialog.Inform(owner,"Выберите другое имя",
+                        "Этот файл связан с другим вариантом. Все правки оставлены в памяти.");
+                    return false;
+                }
+                if (edits.Save(path,product) is string warning)
+                    ContentDialog.Inform(owner,"Раскрой сохранён",warning);
+            }
+            catch (Exception ex)
+            {
+                ContentDialog.Inform(owner,"Не удалось сохранить раскрой",ex.Message);
+                return false;
+            }
+        }
+        return true;
+    }
 
     private void ConfigureProduction()
     {

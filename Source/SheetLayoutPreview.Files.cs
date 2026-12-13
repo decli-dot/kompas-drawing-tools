@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Windows.Forms;
 
@@ -55,10 +56,31 @@ internal sealed partial class SheetLayoutPreview
     {
         if (Transferring || viewer.Moving) throw new UserInputException("Сначала завершите перенос детали.");
         RememberView();
-        string? warning=edits.Save(path,product);
+        string? warning=edits.Save(path,product,OtherVariants());
         autosaveFailed=false;
         UpdateEditor();
         return warning;
+    }
+
+    private IEnumerable<SheetEdits> OtherVariants()
+    {
+        if (previousPlan?.Edits is { } previous) yield return previous;
+        foreach (var variant in corrections) yield return variant;
+    }
+
+    internal static string? ChooseSavePath(IWin32Window owner,ComponentRow product,string directory,SheetEdits edits)
+    {
+        string? path=edits.FileName;
+        string name="Раскрой "+ExportFiles.Stem(product)+(edits.Subset ? " (выбор)" : "")+
+            " · зазор "+ProductMaterial.Mm(edits.Gap)+" мм"+(edits.AutomaticCutouts ? " · в вырезах" : "");
+        using var dialog=new SaveFileDialog
+        {
+            Title="Сохранить раскрой с историей правок",Filter=SheetLayoutFile.Filter,
+            DefaultExt=SheetLayoutFile.Extension.TrimStart('.'),AddExtension=true,
+            OverwritePrompt=true,RestoreDirectory=true,InitialDirectory=InitialFolder(product,directory,path),
+            FileName=path==null ? name+SheetLayoutFile.Extension : Path.GetFileName(path)
+        };
+        return dialog.ShowDialog(owner)==DialogResult.OK ? dialog.FileName : null;
     }
 
     // Only committed changes reach this method. Write synchronously so the
@@ -84,20 +106,14 @@ internal sealed partial class SheetLayoutPreview
     {
         try
         {
-            string? path=edits.FileName;
-            if (choosePath || path==null)
+            if (!choosePath && !edits.CheckSavedFile())
             {
-                using var dialog=new SaveFileDialog
-                {
-                    Title="Сохранить раскрой с историей правок",Filter=SheetLayoutFile.Filter,
-                    DefaultExt=SheetLayoutFile.Extension.TrimStart('.'),AddExtension=true,
-                    OverwritePrompt=true,RestoreDirectory=true,InitialDirectory=InitialFolder(product,directory,path),
-                    FileName=path==null ? "Раскрой "+ExportFiles.Stem(product)+(edits.Subset ? " (выбор)" : "")+
-                        SheetLayoutFile.Extension : Path.GetFileName(path)
-                };
-                if (dialog.ShowDialog(this)!=DialogResult.OK) return;
-                path=dialog.FileName;
+                Checkpoint();
+                ContentDialog.Inform(this,"Файл раскроя изменился",
+                    "Файл заменён, удалён или недоступен для проверки. Выберите имя для сохранения текущего варианта.");
             }
+            string? path=choosePath || edits.FileName==null ? ChooseSavePath(this,product,directory,edits) : edits.FileName;
+            if (path==null) return;
             if (SaveLayout(path) is string warning) ContentDialog.Inform(this,"Раскрой сохранён",warning);
             details.ForeColor=InterfaceStyle.Accent;
             InterfaceStyle.SetLiveText(details,"Раскрой сохранён   ·   "+path,true);

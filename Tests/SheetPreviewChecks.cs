@@ -85,7 +85,7 @@ internal static partial class Program
                             list.SelectedIndices.Cast<int>().SequenceEqual(SheetLayoutFile.Read(path).Selected) &&
                             saved.Current(5).Parts.Count==3 && saved.Current(6).Parts.Count==1 &&
                             settings.UseCutouts && settings.SheetGap==3 &&
-                            controls.OfType<NumericUpDown>().Single().Value==30,"Project cursor, sheet, selection and settings");
+                            controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Шаг поворота, градусы").Value==30,"Project cursor, sheet, selection and settings");
                         Snap(dialog.Controls[0],"reopened");
                         void Command(string name)=>controls.OfType<Button>().Single(b=>b.Text==name).PerformClick();
                         Command("Повторить");
@@ -200,7 +200,7 @@ internal static partial class Program
                         Drag(place);
                         Check(edits.Changed && plan.Nested==11,"Drag with nested parts");
                         Check(draft==dialog.Autosaved,"Autosave opt-out or missing first checkpoint");
-                        controls.OfType<NumericUpDown>().Single().Value=30;
+                        controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Шаг поворота, градусы").Value=30;
                         controls.OfType<Button>().Single(b=>b.AccessibleName=="Повернуть против часовой стрелки").PerformClick();
                         var rotated=edits.Current(1);
                         Check(Math.Abs(rotated.Parts[4].Shape.Angle-30)<.001 && rotated.Parts[8].Host==rotated.Parts[4],
@@ -235,6 +235,25 @@ internal static partial class Program
                                 "Save layout with redo branch");
                         }
                         Snap(dialog.Controls[0],"saved");
+                        var gap=controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Зазор между деталями, мм");
+                        var applyGap=controls.OfType<Button>().Single(c=>c.AccessibleName=="Пересчитать раскрой с новым зазором");
+                        void SwitchGap()
+                        {
+                            applyGap.PerformClick();
+                            var wait=Stopwatch.StartNew();
+                            while (!gap.Enabled && wait.Elapsed.TotalSeconds<90) { Application.DoEvents(); Thread.Sleep(10); }
+                            Check(gap.Enabled,"Gap change did not finish");
+                        }
+                        gap.Value=5;
+                        SwitchGap();
+                        Check(dialog.ActivePlan.Gap==5 && dialog.ActivePlan.Edits?.Changed==false &&
+                            dialog.ActivePlan.Edits.FileName==null && !manual.Checked,"Recalculated plan inherited manual file or state");
+                        Snap(dialog.Controls[0],"gap-5");
+                        SwitchGap();
+                        Check(dialog.ActivePlan==plan && edits.Changed && edits.CanUndo && edits.CanRedo &&
+                            (draft ? dialog.Autosaved : edits.IsSaved) && list.SelectedIndex==2 && sheets.SelectedIndex==5 &&
+                            gap.Value==3 && manual.Checked,"Gap switch lost manual edits, selection, save or history");
+                        Console.WriteLine("PASS: switch gap 3-5-3 with manual transfer, selection and undo history.");
                         Click("Выгрузить DXF");
                     }
                     seen=true;

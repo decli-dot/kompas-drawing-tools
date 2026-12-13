@@ -174,18 +174,27 @@ internal sealed partial class AssemblyPage
         var data=composition;
         if (data==null || Busy || closeAfter || IsDisposed) return;
         using var window=new SheetLayoutPreview(plan,data.Product,folder.Text,
-            production.LayoutAutosave ? RecoveryFolder(data.Product) : null);
+            production.LayoutAutosave ? RecoveryFolder(data.Product) : null,corrections);
+        window.LeavingPlan+=Remember;
         var decision=window.ShowDialog(this);
+        if (window.ActivePlan!=plan)
+        {
+            plan=window.ActivePlan;
+            production.SheetGap=plan.Gap;
+            production.UseCutouts=plan.UseCutouts;
+        }
         Remember(plan);
         if (window.RequestedFile is string path) { OpenLayout(path);return; }
         if (plan.Edits?.IsSaved==true) Message("Раскрой сохранён · "+plan.Edits.FileName);
         else if (plan.Edits?.Unsaved==true)
             Message($"Раскрой · {plan.Sheets} лист. · "+(window.Autosaved ? "создана автокопия" : "правки только в памяти"));
         if (decision!=DialogResult.OK || Target(data) is not string target) return;
-        Run("Выгрузка раскроя из предпросмотра…",token=>
+        Run("Сверка состава перед выгрузкой раскроя…",token=>
         {
             using var session=new KompasAssembly();
             data.CheckCurrent(session.Read(token));
+            session.CheckLayoutSources(plan,token);
+            Post(()=>Message($"Выгрузка раскроя в DXF · листов {plan.Sheets}…"));
             var result=new ProductionBatch(data.Product);
             result.WritePreview(target,plan,token);
             return result.Output;
@@ -223,7 +232,9 @@ internal sealed partial class AssemblyPage
         {
             using var session = new KompasAssembly();
             var batch = session.InspectProduct(data,options,check,true,token,s=>Post(()=>Message(s)),cards:parameters.Cards);
-            if (!parameters.Cards) Post(()=>Message(previewLayout ? "Расчёт раскроя листов…" : "Расчёт раскроя листов и труб…"));
+            Post(()=>Message(previewLayout ? "Размещение заготовок на листах…" :
+                parameters.Cards && !parameters.Workbook && !parameters.Report && !parameters.SheetDxf ?
+                "Создание карт гибов…" : "Расчёт раскроя листов и труб…"));
             if (write) batch.WriteDocuments(target!,parameters,token);
             else batch.PlanStock(parameters,token);
             token.ThrowIfCancellationRequested();

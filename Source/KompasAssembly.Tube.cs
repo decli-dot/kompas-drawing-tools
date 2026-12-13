@@ -15,16 +15,16 @@ internal sealed partial class KompasAssembly
         }
     }
 
-    private string TubeBounds(ComDispatch part)
+    private (double X,double Y,double Z)? TubeBounds(ComDispatch part)
     {
         using var feature = As(part, "IFeature7");
         foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
         {
             using var body = As(obj, "IBody7");
             if (body.GetBool("IsSolid") && BodyBounds(body) is { } b)
-                return $"{ProductMaterial.Dimension(b.X)} × {ProductMaterial.Dimension(b.Y)} × {ProductMaterial.Dimension(b.Z)}";
+                return b;
         }
-        return "";
+        return null;
     }
 
     // These typed collections include renamed operations and operations inside
@@ -63,7 +63,7 @@ internal sealed partial class KompasAssembly
             throw new UserInputException("Операции в файле отличаются от сборки. Обновите состав.");
         bool chamfers = choice.Options.HasFlag(ExportOptions.RemoveChamfers);
         bool threads = choice.Options.HasFlag(ExportOptions.RemoveThreads);
-        string original = TubeBounds(part);
+        var original = TubeBounds(part);
         InspectTube(part, choice.Options);
         if (!Convert.ToBoolean(model.Call("RebuildDocument")))
             throw new UserInputException("Не удалось перестроить трубу после исключения операций.");
@@ -75,9 +75,7 @@ internal sealed partial class KompasAssembly
             throw new UserInputException("Не удалось исключить только выбранные операции. Проверьте зависимости модели.");
         if (chamfers) result.Notes.Add($"Исключено фасок при экспорте IGES · {before.Chamfers}");
         if (threads) result.Notes.Add($"Исключено резьб при экспорте IGES · {before.Threads}");
-        string final = TubeBounds(rebuilt);
-        if (original.Length > 0 && final.Length > 0 && original != final)
-            result.Warnings.Add($"Габариты изменились · {original} → {final} мм");
+        CheckTubeSize(rebuilt,choice.Row,original,TubeBounds(rebuilt),result);
 
         bool IsSolid(ComDispatch item)
         {

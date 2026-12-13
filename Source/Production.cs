@@ -212,15 +212,17 @@ internal sealed partial class KompasAssembly
         bool check, bool sheets, CancellationToken token, Action<string> status,
         Dictionary<ComponentRow,ExportResult>? exported = null, bool cards = false)
     {
+        status("Сверка состава перед подготовкой…");
         data.CheckCurrent(Read(token));
         var batch = new ProductionBatch(data.Product,data.Rows);
+        int total=choices.Keys.Count(r=>r.CanDxf), number=0, initialHits=data.Flats.Hits;
         foreach (var pair in choices)
         {
             token.ThrowIfCancellationRequested();
             var row = pair.Key;
             var i = new ProductionItem(row) { LayoutOptions=pair.Value };
             batch.Items.Add(i);
-            status($"{batch.Items.Count} из {choices.Count} · {row.Description}");
+            if (check) status($"Проверка позиций · {batch.Items.Count} из {choices.Count} · {row.Description}");
             if (!row.IsItem || row.Problem.Length != 0) continue;
             try
             {
@@ -231,16 +233,20 @@ internal sealed partial class KompasAssembly
             {
                 if (row.CanDxf && (check || sheets))
                 {
+                    status($"Подготовка развёрток · {++number} из {total} · {row.Description}");
                     if (!cards && !check && exported!=null && exported.TryGetValue(row,out var saved) &&
                         saved.Preview!=null) i.SetLayout(saved);
-                    else i.SetLayout(PreviewSheet(data, row, pair.Value, cards || check));
+                    else i.SetLayout(PreviewSheet(data, row, pair.Value, cards || check, useCache: !cards && !check));
                 }
-                if (check && row.CanIges && (pair.Value & ExportOptions.Tube) != 0)
+                if (check && row.RoundPart)
                     i.Issues.AddRange(PreviewTube(data, row, pair.Value).Warnings);
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add(ex.Message); }
         }
         if (check) batch.CheckDuplicates();
+        int reused=data.Flats.Hits-initialHits;
+        status(reused>0 ? $"Повторная сверка состава · использовано готовых развёрток {reused} из {total}" :
+            "Повторная сверка состава…");
         data.CheckCurrent(Read(token));
         return batch;
     }

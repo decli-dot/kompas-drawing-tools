@@ -44,7 +44,8 @@ internal sealed partial class AssemblyPreview : Control
             int margin = this.Dp(6);
             int head = Height < this.Dp(205) + DimensionRowHeight ? margin : this.Dp(68);
             if (item?.CanDxf == true || item?.CanIges == true) head += this.Dp(36) + DimensionRowHeight;
-            int foot = Height < this.Dp(260) + DimensionRowHeight ? this.Dp(39) : this.Dp(Flat ? 99 : 77);
+            int foot = Height < this.Dp(260) + DimensionRowHeight ? this.Dp(39) :
+                Flat ? this.Dp(99) : this.Dp(39) + TubeTextHeight;
             return new Rectangle(margin, head, Width - margin * 2, Height - head - foot);
         }
     }
@@ -423,7 +424,8 @@ internal sealed partial class AssemblyPreview : Control
             g.InterpolationMode = InterpolationMode.HighQualityBilinear;
             g.DrawImage(frame, area);
             if (Height >= this.Dp(260))
-                CaptionAt(TubeCaption, Small, TubeMode == 2 ? Warning : Muted, area.Bottom, this.Dp(38));
+                CaptionAt(TubeCaption, Small, TubeMode == 2 || HasTubeSizes && tubePicture!.Warnings.Count>0 ?
+                    Warning : Muted, area.Bottom, TubeTextHeight);
         }
         else CaptionAt(note.Length > 0 ? note : "Загрузка…", Small, Muted, area.Y, area.Height);
     }
