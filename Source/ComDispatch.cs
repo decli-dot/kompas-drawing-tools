@@ -142,6 +142,12 @@ internal sealed class ComDispatch : IDisposable
 
     internal void Set(string name, object value) => Invoke(name, PropertyPut, new[] { value });
 
+    // Some v23 Automation names do not match their spelling in the type
+    // library. Use the documented DISPID on the corresponding dual interface.
+    internal object? GetById(int id, string name) => Invoke(id, name, PropertyGet, Array.Empty<object?>());
+
+    internal void SetById(int id, string name, object value) => Invoke(id, name, PropertyPut, new[] { value });
+
     internal object? Call(string name, params object?[] arguments) => Invoke(name, Method, arguments);
 
     internal bool GetBool(string name) => Convert.ToBoolean(Get<object>(name), CultureInfo.InvariantCulture);
@@ -153,7 +159,12 @@ internal sealed class ComDispatch : IDisposable
         Guid iidNull = Guid.Empty;
         int result = VTable<GetIdsOfNamesDelegate>(5)(pointer, ref iidNull, new[] { name }, 1, LocaleId, out int id);
         CheckResult(result, name);
+        return Invoke(id, name, flags, arguments);
+    }
 
+    private object? Invoke(int id, string name, short flags, object?[] arguments)
+    {
+        Guid iidNull = Guid.Empty;
         var parameters = new DISPPARAMS { cArgs = arguments.Length };
         IntPtr output = IntPtr.Zero;
         int initialized = 0;
@@ -183,7 +194,7 @@ internal sealed class ComDispatch : IDisposable
                 VariantInit(output);
             }
 
-            result = VTable<InvokeDelegate>(6)(pointer, id, ref iidNull, LocaleId, flags,
+            int result = VTable<InvokeDelegate>(6)(pointer, id, ref iidNull, LocaleId, flags,
                 ref parameters, output, out EXCEPINFO exception, IntPtr.Zero);
             CheckResult(result, name, exception.bstrDescription);
 
@@ -221,10 +232,10 @@ internal sealed class ComDispatch : IDisposable
 
     private static void WriteVariant(object? value, IntPtr variant)
     {
-        if (value is OutDouble number)
+        if (value is OutValue output)
         {
-            Marshal.WriteInt16(variant, (short)(VarEnum.VT_BYREF | VarEnum.VT_R8));
-            Marshal.WriteIntPtr(variant, 8, number.Pointer);
+            Marshal.WriteInt16(variant, (short)(VarEnum.VT_BYREF | output.Type));
+            Marshal.WriteIntPtr(variant, 8, output.Pointer);
         }
         else if (value is ComDispatch dispatch)
         {
@@ -243,18 +254,31 @@ internal sealed class ComDispatch : IDisposable
         }
     }
 
-    internal sealed class OutDouble : IDisposable
+    internal class OutValue : IDisposable
     {
-        internal OutDouble()
+        internal OutValue(VarEnum type = VarEnum.VT_VARIANT)
         {
-            Pointer = Marshal.AllocCoTaskMem(sizeof(double));
+            Type = type;
+            Pointer = Marshal.AllocCoTaskMem(VariantSize);
             Marshal.WriteInt64(Pointer, 0);
+            if (type == VarEnum.VT_VARIANT) VariantInit(Pointer);
         }
 
+        internal VarEnum Type { get; }
         internal IntPtr Pointer { get; }
-        internal double Value => BitConverter.Int64BitsToDouble(Marshal.ReadInt64(Pointer));
+        internal object? Variant => Marshal.GetObjectForNativeVariant(Pointer);
 
-        public void Dispose() => Marshal.FreeCoTaskMem(Pointer);
+        public void Dispose()
+        {
+            if (Type == VarEnum.VT_VARIANT) VariantClear(Pointer);
+            Marshal.FreeCoTaskMem(Pointer);
+        }
+    }
+
+    internal sealed class OutDouble : OutValue
+    {
+        internal OutDouble() : base(VarEnum.VT_R8) { }
+        internal double Value => BitConverter.Int64BitsToDouble(Marshal.ReadInt64(Pointer));
     }
 
     private static void CheckResult(int result, string member, string? description = null)

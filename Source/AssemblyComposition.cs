@@ -1,0 +1,355 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace KompasDrawingTools;
+
+internal enum ComponentKind { Product, Assembly, Part, Body }
+
+// Section order follows ГОСТ Р 2.106-2019, 4.2.3, within each assembly.
+internal enum SpecificationSection { Complexes, Assemblies, Parts, Standard, Other, Materials, Kits }
+
+// Mass and volume belong to one occurrence. Round only after multiplying by
+// the occurrence count. Both unit preferences in IMassInertiaParam7 are local.
+internal readonly struct MaterialAmount
+{
+    internal readonly double? Kg, M3;
+    internal MaterialAmount(double? kg, double? m3)
+    {
+        Kg = kg is > 0 and < double.PositiveInfinity ? kg : null;
+        M3 = m3 is > 0 and < double.PositiveInfinity ? m3 : null;
+    }
+
+    internal static MaterialAmount FromModel(double? mass, int massUnits, double? volume, int lengthUnits)
+    {
+        double? kg = massUnits switch { 0 => mass / 1000, 1 => mass, 2 => mass * 1000, _ => null };
+        double? m3 = lengthUnits switch
+        {
+            0 => volume / 1e6, 1 => volume / 1e9, 2 => volume / 1e3, 3 => volume, _ => null
+        };
+        return new MaterialAmount(kg, m3);
+    }
+
+    internal string Format(int count, bool volume)
+    {
+        if ((volume ? M3 : Kg) is not double value) return "н/д";
+        double total = value * count;
+        return (total < 1e-9 ? "<0,000000001" : total.ToString(total < .001 ? "0.#########" :
+            volume ? "0.######" : "0.####", System.Globalization.CultureInfo.GetCultureInfo("ru-RU")))
+            + (volume ? " м³" : " кг");
+    }
+}
+
+internal sealed class ComponentRow
+{
+    internal string SectionName = "";
+    internal bool NoDrawing;
+    internal string Dimensions = "", PreviewProblem = "";
+    internal double? TubeLengthMm;
+    internal MaterialAmount Amount;
+    internal int[] PartPath = Array.Empty<int>();
+    internal int PartReference;
+    internal SpecificationSection Section => SectionName.Trim().ToLowerInvariant() switch
+    {
+        "комплексы" => SpecificationSection.Complexes,
+        "сборочные единицы" => SpecificationSection.Assemblies,
+        "детали" => SpecificationSection.Parts,
+        "стандартные изделия" => SpecificationSection.Standard,
+        "прочие изделия" => SpecificationSection.Other,
+        "материалы" => SpecificationSection.Materials,
+        "комплекты" => SpecificationSection.Kits,
+        _ when Standard => SpecificationSection.Standard,
+        _ when Kind == ComponentKind.Assembly => SpecificationSection.Assemblies,
+        _ => SpecificationSection.Parts
+    };
+    internal bool Purchased => Section is SpecificationSection.Standard or SpecificationSection.Other;
+    internal string SectionTitle => Section switch
+    {
+        SpecificationSection.Complexes => "Комплексы",
+        SpecificationSection.Assemblies => "Сборочные единицы",
+        SpecificationSection.Parts => "Детали",
+        SpecificationSection.Standard => "Стандартные изделия",
+        SpecificationSection.Other => "Прочие изделия",
+        SpecificationSection.Materials => "Материалы",
+        _ => "Комплекты"
+    };
+    internal string FullMaterial => Purchased ? "" : Material.Replace("$d", " ").Replace("$", "").Replace(";", "\n");
+    internal string CountText(int count, bool volume) =>
+        Section == SpecificationSection.Materials ? Amount.Format(count, volume) : count.ToString();
+    internal ComponentKind Kind;
+    internal string FileName = "", Marking = "", Name = "", Problem = "", BodyName = "";
+    internal string? ModelNumber;
+    internal string ExportMarking => ModelNumber ?? ExportFiles.WithoutCode(Marking);
+    private string material = "";
+    internal string Material
+    {
+        get => material;
+        set { material = value.Trim(); Spec = new ProductMaterial(material); }
+    }
+    internal ProductMaterial Spec { get; private set; } = new("");
+    internal bool Standard, Sheet, Unfold, HasBodies;
+    internal double? ModelThickness;
+    internal int BodyId;
+    internal (int Chamfers, int Threads) TubeFeatures;
+    internal string FeatureProblem = "";
+    internal bool RoundPart => CanIges && Kind == ComponentKind.Part && Spec.RoundPipe;
+    internal ExportOptions AvailableOptions => CanDxf ? ExportOptions.Sheet :
+        !RoundPart ? ExportOptions.None :
+        (TubeFeatures.Chamfers > 0 ? ExportOptions.RemoveChamfers : 0) |
+        (TubeFeatures.Threads > 0 ? ExportOptions.RemoveThreads : 0);
+    internal string Warning
+    {
+        get
+        {
+            if (FeatureProblem.Length != 0) return FeatureProblem;
+            if (Spec.Thickness is double t && ModelThickness is double actual && Math.Abs(t - actual) > 0.0001)
+                return $"Материал {ProductMaterial.Mm(t)} мм, модель {ProductMaterial.Mm(actual)} мм";
+            if (CanDxf && Spec.Thickness == null) return "Не определена толщина листа";
+            if (CanIges && Spec.Stock == "Труба") return "Не определён размер трубы";
+            if ((CanDxf || CanIges) && Spec.Grade.Length == 0) return "Не определена марка материала";
+            return "";
+        }
+    }
+    internal int Embodiment, Quantity = 1;
+    internal long Stamp;
+    internal DateTime FileTime;
+    internal bool IsItem => !Purchased && Section != SpecificationSection.Materials &&
+        (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
+    internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
+    internal bool CanDxf => Problem.Length == 0 && IsItem && Spec.Sheet && Sheet;
+    internal string Description => (Marking + " " + Name).Trim();
+    internal string TypeName => Kind switch
+    {
+        ComponentKind.Product => "Изделие",
+        _ when Section == SpecificationSection.Other => "Прочее изделие",
+        _ when Section == SpecificationSection.Standard => "Стандартное изделие",
+        _ when Section == SpecificationSection.Materials => "Материал",
+        ComponentKind.Assembly => "Подсборка",
+        ComponentKind.Body => "Тело",
+        _ when Sheet => "Листовая",
+        _ => "Деталь"
+    };
+    internal string Status => Purchased || Section == SpecificationSection.Materials ? "" :
+        Problem.Length != 0 ? Problem : HasBodies ? "Несколько тел" :
+        Warning.Length != 0 ? Warning :
+        Spec.Sheet && !Sheet ? "Нет развёртки" :
+        CanDxf && !Unfold ? "Авторазвёртка" : "";
+
+    // The same file can occur with different configurations. Local parts and
+    // solid bodies are scoped to their parent, even when their names match.
+    internal string Key => string.Join("\0", Kind, FileName, Embodiment, Marking, Name, Standard, Section, Material, BodyName);
+}
+
+// Occurrences under one parent form a branch. Different branches can point
+// to the same export row, whose quantity belongs to the whole product.
+internal sealed class ComponentNode
+{
+    internal ComponentNode(ComponentRow item, ComponentNode? parent)
+    {
+        Item = item;
+        Parent = parent;
+        Depth = parent == null ? 0 : parent.Depth + 1;
+    }
+
+    internal ComponentRow Item { get; }
+    internal ComponentNode? Parent { get; }
+    internal int Depth { get; }
+    internal int Instances;
+    internal int InParent => Instances / (Parent?.Instances ?? 1);
+    internal readonly List<ComponentNode> Children = new();
+    internal string Path => Parent == null ? Item.Description : Parent.Path + "  ›  " + Item.Description;
+}
+
+internal sealed class AssemblyComposition
+{
+    private readonly Dictionary<string, ComponentRow> byKey = new(StringComparer.OrdinalIgnoreCase);
+    internal readonly List<ComponentRow> Rows = new();
+    internal ComponentRow Product => Rows[0];
+    internal int Excluded;
+    internal int Reference;
+
+    // Identical stock can occur as different local solids (e.g. several
+    // pieces of insulation). Keep their previews distinct, but sum the stock.
+    internal MaterialAmount MaterialTotal(ComponentRow selected)
+    {
+        double? kg = 0, m3 = 0;
+        foreach (var row in Rows.Where(r => r.Section == SpecificationSection.Materials))
+        {
+            if (selected.Material.Length == 0 ? selected != row :
+                !selected.Material.Equals(row.Material, StringComparison.OrdinalIgnoreCase)) continue;
+            kg += row.Amount.Kg * row.Quantity;
+            m3 += row.Amount.M3 * row.Quantity;
+        }
+        return new MaterialAmount(kg, m3);
+    }
+
+    internal ComponentNode Root { get; private set; } = null!;
+    private readonly Dictionary<(ComponentNode?, ComponentRow), ComponentNode> nodes = new();
+    internal IEnumerable<ComponentNode> UniqueComponents => nodes.Values.Where(n => n.Parent != null)
+        .GroupBy(n => n.Item).Select(group => group.First());
+
+    internal ComponentNode Add(ComponentRow row, ComponentNode? parent = null)
+    {
+        int instances = row.Quantity;
+        if (byKey.TryGetValue(row.Key, out var existing))
+        {
+            existing.Quantity += instances;
+            if (row.Problem.Length > 0) existing.Problem = row.Problem;
+            existing.Unfold &= row.Unfold;
+            row = existing;
+        }
+        else
+        {
+            byKey.Add(row.Key, row);
+            Rows.Add(row);
+        }
+
+        if (!nodes.TryGetValue((parent, row), out var node))
+        {
+            node = new ComponentNode(row, parent);
+            nodes.Add((parent, row), node);
+            if (parent == null) Root = node;
+            else parent.Children.Add(node);
+        }
+        node.Instances += instances;
+        return node;
+    }
+
+    internal void CheckCurrent(AssemblyComposition current)
+    {
+        if (Reference != current.Reference || Rows.Count != current.Rows.Count ||
+            !Rows.All(row => current.byKey.TryGetValue(row.Key, out var other) &&
+                row.Quantity == other.Quantity && row.Stamp == other.Stamp && row.FileTime == other.FileTime &&
+                row.BodyId == other.BodyId && row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
+                row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
+                row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
+                row.CanDxf == other.CanDxf && row.Unfold == other.Unfold && row.TubeLengthMm == other.TubeLengthMm))
+            throw new UserInputException("Сборка или её компоненты изменились. Обновите состав и проверьте выбор.");
+    }
+}
+
+internal sealed class ExportChoice
+{
+    internal ExportChoice(ComponentRow row, bool iges, bool dxf, ExportOptions options = ExportOptions.None)
+    {
+        Row = row;
+        Iges = iges && row.CanIges;
+        Dxf = dxf && row.CanDxf;
+        Options = Selected ? options & row.AvailableOptions : ExportOptions.None;
+    }
+
+    internal ComponentRow Row { get; }
+    internal bool Iges { get; }
+    internal bool Dxf { get; }
+    internal ExportOptions Options { get; }
+    internal bool Selected => Iges || Dxf;
+}
+
+internal sealed class ExportResult
+{
+    internal CuttingDxf? Preview;
+    internal string StockSummary = "", StockDetails = "";
+    internal PreviewMesh? Solid, Changes;
+    internal readonly List<KompasAssembly.BendLocation> Bends = new();
+    internal string Dimensions = "";
+    internal readonly List<string> Files = new(), Errors = new(), Notes = new(), Warnings = new();
+    internal string Summary => string.Join(" · ", Files.Select(Path.GetExtension)
+        .Select(e => ExportFiles.Label(e) + " ✓").Concat(Warnings).Concat(Errors));
+    internal string Details => string.Join(Environment.NewLine, Files.Concat(Notes).Concat(Warnings).Concat(Errors));
+}
+
+internal static class ExportFiles
+{
+    // Body designations and free-form component properties can contain the
+    // suffix as plain text. Keep unknown suffixes and execution numbers intact.
+    private static readonly Regex DocumentCode = new(
+        @"(?:\s+|(?<=\d))(?:Э?МД|Э?СБ|Э?МСЕ|Э?МС|ВО|ГЧ|МЧ|МЭ|ТЧ|ЭЧ|УЧ|СП|ВП|ПЗ|ТУ)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    internal static string WithoutCode(string marking) => DocumentCode.Replace(marking.Trim(), "").TrimEnd();
+
+    internal static string Label(string extension) => extension switch
+    {
+        ".igs" => "IGES", ".frw" => "FRW", ".json" => "Версия",
+        ".xlsx" => "Ведомость", ".pdf" => "PDF", _ => "DXF"
+    };
+    internal static string Stem(ComponentRow row)
+    {
+        string name = row.IsItem ? string.Join(" _ ", row.Spec.Stock, row.Spec.Grade, row.ExportMarking, row.Name,
+            row.Quantity + " шт") : (row.ExportMarking + " " + row.Name).Trim();
+        if (name.Length == 0 && row.FileName.Length > 0) name = Path.GetFileNameWithoutExtension(row.FileName);
+        return SafeName(name);
+    }
+
+    internal static string SafeName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        name = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.', ' ');
+        if (name.Length == 0) name = "Компонент";
+        string device = name.Split('.')[0].TrimEnd().ToUpperInvariant();
+        if (device == "CON" || device == "PRN" || device == "AUX" || device == "NUL" ||
+            device.Length == 4 && (device.StartsWith("COM") || device.StartsWith("LPT")) && char.IsDigit(device[3]))
+            name = "_" + name;
+        return name;
+    }
+
+    internal static string ProductFolder(string parent, ComponentRow product)
+    {
+        string name = Stem(product);
+        return Path.GetFileName(parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            .Equals(name, StringComparison.OrdinalIgnoreCase) ? parent : Path.Combine(parent, name);
+    }
+
+    internal static string AvailableBase(string folder, ComponentRow row)
+    {
+        string stem = Path.Combine(folder, Stem(row));
+        string path = stem;
+        for (int i = 2; File.Exists(path + ".igs") || File.Exists(path + ".dxf") || File.Exists(path + ".frw"); i++)
+            path = stem + " (" + i + ")";
+        return path;
+    }
+
+    // Never hand a user file to a converter. Publish only a completed file,
+    // with an atomic no-replace move even if another export won the race.
+    internal static void Write(ExportResult result, string path, Action<string> convert)
+    {
+        string ext = Path.GetExtension(path);
+        string temp = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N") + ext);
+        try
+        {
+            convert(temp);
+            if (ext == ".igs") CheckIges(temp);
+            if (new FileInfo(temp).Length == 0) throw new InvalidDataException("Получен пустой файл.");
+            File.Move(temp, path);
+            result.Files.Add(path);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception error)
+        {
+            result.Errors.Add(Label(ext) + " — " + error.Message);
+        }
+        finally
+        {
+            try { File.Delete(temp); }
+            catch (Exception ex) { result.Errors.Add("Временный файл — " + ex.Message); }
+        }
+    }
+
+    internal static void CheckIges(string path)
+    {
+        using var reader = new StreamReader(path, System.Text.Encoding.Default);
+        const string sections = "SGDPT";
+        int index = -1;
+        string? line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            if (line.Length != 80) break;
+            int next = sections.IndexOf(line[72]);
+            if (next < 0 || next < index || next > index + 1) break;
+            index = next;
+            if (index == 4 && reader.EndOfStream) return;
+        }
+        throw new InvalidDataException("Конвертер не сформировал полный файл IGES.");
+    }
+}

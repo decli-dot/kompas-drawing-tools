@@ -188,14 +188,38 @@ internal static partial class Program
         using (var form = new MainForm(storage, store))
         {
             Show(form);
+            using (var about = new AboutDialog(false))
+            {
+                Show(about);
+                Capture(about, "about");
+            }
+            using (var report = new IssueDialog(true, _ => throw new InvalidOperationException("No mail client"),
+                (_, _, _, _) => System.Threading.Tasks.Task.FromResult(ReportStatus.Unconfirmed)))
+            {
+                Show(report);
+                Descendants(report).OfType<TextBox>().Single(t => t.Multiline).Text =
+                    "Открыл раскрой, выбрал второй лист и нажал «Весь лист».";
+                Capture(report, "report");
+                Descendants(report).OfType<Button>().Single(b => b.Text == "Отправить").PerformClick();
+                Check(Descendants(report).Any(c => c.Text.Contains("не подтвердил")), "Missing report status");
+                report.Size = report.MinimumSize;
+                Capture(report, "report-small");
+                var buttons = Descendants(report).OfType<Button>().Where(b => b.Parent is FlowLayoutPanel).ToArray();
+                Check(buttons.Length == 4 && buttons.All(b => b.Parent!.ClientRectangle.Contains(b.Bounds)), "Report actions clipped");
+                buttons.Single(b => b.Text == "Через почту…").PerformClick();
+                Check(Descendants(report).Any(c => c.Text.Contains("Не удалось открыть почту")), "Missing mail fallback");
+            }
             var tabs = Descendants(form).OfType<TabControl>().Single();
             void CheckStrip()
             {
-                var updates = Descendants(form).OfType<Button>().Single(b => !tabs.Contains(b));
+                var updates = Descendants(form).OfType<Button>().Single(b => b.Name == "updates");
+                var about = Descendants(form).OfType<Button>().Single(b => b.Name == "about");
                 var root = tabs.Parent!;
                 var rect = tabs.GetTabRect(0);
                 Check(rect.Width >= TextRenderer.MeasureText(tabs.TabPages[0].Text, tabs.Font).Width &&
-                    rect.Right + tabs.Left < updates.Left && root.ClientRectangle.Contains(updates.Bounds) &&
+                    tabs.GetTabRect(tabs.TabCount - 1).Right + tabs.Left < updates.Left && root.ClientRectangle.Contains(updates.Bounds) &&
+                    about.Left > updates.Right && root.ClientRectangle.Contains(about.Bounds) &&
+                    root.GetChildAtPoint(about.Location) == about &&
                     updates.Bottom <= tabs.Top + tabs.DisplayRectangle.Top && root.GetChildAtPoint(updates.Location) == updates,
                     "Tab or update command clipped: " + rect + " / " + updates.Bounds + " / " + root.ClientRectangle);
             }

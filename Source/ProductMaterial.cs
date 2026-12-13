@@ -1,0 +1,122 @@
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace KompasDrawingTools;
+
+internal sealed class ProductMaterial
+{
+    private static readonly Regex Prefix = new(@"^(Лист|Труба)(?!\p{L})", RegexOptions.IgnoreCase);
+    private static readonly Regex Size = new(
+        @"(?<![\p{L}\d.,])\d+(?:[.,]\d+)?(?:\s*[хx×*]\s*\d+(?:[.,]\d+)?){0,2}(?![\p{L}\d])",
+        RegexOptions.IgnoreCase);
+    private static readonly Regex Standard = new(@"\s*\b(?:ГОСТ|ТУ|ОСТ|DIN|EN)\b.*$", RegexOptions.IgnoreCase);
+    private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
+
+    internal bool Sheet { get; }
+    internal bool Pipe { get; }
+    internal bool RoundPipe { get; }
+    internal string Stock { get; } = "";
+    internal string Grade { get; } = "";
+    internal double? Thickness { get; }
+    internal (double Width, double Length)? SheetSize { get; }
+    internal string StockKey { get; } = "";
+    internal string ShortName => (Stock + " " + Grade).Trim();
+    internal static string Mm(double value) => value.ToString("0.###", Ru);
+    internal static string Dimension(double mm) =>
+        Math.Round(mm, 1, MidpointRounding.AwayFromZero).ToString("0.0", Ru);
+
+    // For a straight, axis-aligned part without a profile property, identify
+    // the two transverse dimensions. A short sleeve may be wider than it is long.
+    internal string AxialLength(double x, double y, double z, bool turned = false) =>
+        AxialMillimeters(x,y,z,turned) is double value ? Dimension(value) : "";
+
+    internal double? AxialMillimeters(double x, double y, double z, bool turned = false)
+    {
+        if (!Pipe || !Stock.Contains("х")) return null;
+        var size = Stock.Substring("Труба ".Length).Split('х');
+        if (!double.TryParse(size[0], NumberStyles.AllowDecimalPoint, Ru, out double a) ||
+            !double.TryParse(size.Length == 2 ? size[0] : size[1], NumberStyles.AllowDecimalPoint, Ru, out double b))
+            return null;
+        bool Fits(double u, double v) => Math.Abs(u - a) < .001 && Math.Abs(v - b) < .001;
+        var extents = new[] { x, y, z };
+        for (int i = 0; i < 3; i++)
+        {
+            double u = extents[(i + 1) % 3], v = extents[(i + 2) % 3];
+            if (extents[i] > 0 && (Fits(u, v) || Fits(v, u))) return extents[i];
+            // A thread can turn the entire length below the stock diameter.
+            if (turned && RoundPipe && u > 0 && u < a && Math.Abs(u - v) < .001 &&
+                extents[i] > 0 && Math.Abs(extents[i] - u) >= .001) return extents[i];
+        }
+        return null;
+    }
+
+    internal ProductMaterial(string material)
+    {
+        // KOMPAS stores a fraction as $d<stock and standard>;<grade and standard>$.
+        // In plain material designations the grade can precede the dimensions.
+        string raw = Regex.Replace(material.Replace("$d", " ").Replace("$", ""), @"\s+", " ").Trim();
+        var prefix = Prefix.Match(raw);
+        if (!prefix.Success) return;
+        Sheet = prefix.Value.Equals("Лист", StringComparison.OrdinalIgnoreCase);
+        Pipe = !Sheet;
+        string body = raw.Substring(prefix.Length).Trim();
+        string[] parts = body.Split(';');
+        string first = Standard.Replace(parts[0], "").Trim();
+        var matches = Size.Matches(first).Cast<Match>().ToList();
+        var size = matches.FirstOrDefault(m => Regex.IsMatch(m.Value, "[хХxX×*]"))
+            ?? (Sheet ? matches.FirstOrDefault() : null);
+        Stock = Sheet ? "Лист" : "Труба";
+        if (size != null)
+        {
+            var dimensions = Regex.Split(size.Value, @"\s*[хХxX×*]\s*")
+                .Select(x => x.Replace('.', ',')).ToArray();
+            if (Sheet)
+            {
+                if (double.TryParse(dimensions[0], NumberStyles.AllowDecimalPoint, Ru, out double t) && t > 0)
+                    Thickness = t;
+                if (dimensions.Length == 3 &&
+                    double.TryParse(dimensions[1], NumberStyles.AllowDecimalPoint, Ru, out double w) &&
+                    double.TryParse(dimensions[2], NumberStyles.AllowDecimalPoint, Ru, out double l) &&
+                    w > 0 && l > 0 && !double.IsInfinity(w+l))
+                    SheetSize = (Math.Min(w,l),Math.Max(w,l));
+                Stock += " " + dimensions[0];
+            }
+            else
+            {
+                // A tube can be specified as diameter × wall × stock length.
+                // A profile's third value is its wall.
+                bool Read(int i, out double value) =>
+                    double.TryParse(dimensions[i], NumberStyles.AllowDecimalPoint, Ru, out value);
+                RoundPipe = Read(0, out double diameter) && Read(1, out double wall) &&
+                    wall > 0 && diameter > 2 * wall &&
+                    (dimensions.Length == 2 || dimensions.Length == 3 && Read(2, out double length) && length > diameter);
+                if (RoundPipe && dimensions.Length == 3)
+                {
+                    dimensions = dimensions.Take(2).ToArray();
+                    first = first.Substring(0, size.Index + size.Length) + Regex.Replace(
+                        first.Substring(size.Index + size.Length), @"^\s*кр\.?\s*(?:[-–—]\s*|$)", "", RegexOptions.IgnoreCase);
+                }
+                Stock += " " + string.Join("х", dimensions);
+            }
+            first = first.Remove(size.Index, size.Length).Trim();
+            // Keep both standards, finish and grade in the key. Sheet format
+            // is handled separately, so an unambiguous missing size can be
+            // recovered without merging dissimilar stock.
+            string profile = string.Join("х", dimensions.Take(Sheet ? 1 : dimensions.Length)
+                .Select(d => decimal.TryParse(d, NumberStyles.AllowDecimalPoint, Ru, out decimal n)
+                    ? n.ToString("0.################",Ru) : d));
+            body = body.Remove(size.Index,size.Length).Insert(size.Index,profile);
+        }
+        string grade = parts.Length > 1 ? Standard.Replace(parts[1], "") : first;
+        if (grade.Length == 0 && parts.Length == 1)
+        {
+            var plain = Regex.Match(raw,@"\bГОСТ\s+(?:Р\s+)?[\d.]+[-–]\d+\s+(.+)$",RegexOptions.IgnoreCase);
+            if (plain.Success) grade = Standard.Replace(plain.Groups[1].Value,"");
+        }
+        grade = Regex.Replace(grade, @"^рифл[её]ный(?:-квинтет)?\s+", "", RegexOptions.IgnoreCase);
+        Grade = Regex.Replace(grade, @"\s*\(", " (").Trim(' ', '_', '-', 'Ø', '⌀');
+        StockKey = prefix.Value.ToUpperInvariant()+"|"+Regex.Replace(body.ToUpperInvariant(),@"[\s;]+","");
+    }
+}

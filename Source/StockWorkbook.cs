@@ -1,0 +1,386 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Xml.Linq;
+using System.Threading;
+
+namespace KompasDrawingTools;
+
+// Minimal SpreadsheetML package. Runs offline on .NET Framework without Excel.
+internal static class StockWorkbook
+{
+    private static readonly XNamespace Main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    private static XElement El(string tag, params object[] content) => new(Main + tag, content);
+    private static XAttribute A(string key, object value) => new(key, value);
+    private static readonly XNamespace Rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    private static readonly XNamespace Package = "http://schemas.openxmlformats.org/package/2006/relationships";
+    private static XElement Link(int id,string type,string file) => new(Package+"Relationship",
+        A("Id","rId"+id),A("Type",Rel.NamespaceName+"/"+type),A("Target",file));
+    private static void Save(ZipArchive zip,string file,XElement data)
+    {
+        using var stream=zip.CreateEntry(file).Open();
+        data.Save(stream,SaveOptions.DisableFormatting);
+    }
+
+    internal static void Write(string path, ProductionBatch batch, CancellationToken token)
+    {
+        var plan=batch.Plan!;
+        string product=ExportFiles.Stem(batch.Product);
+        var pages=new List<Page> { Overview(batch,plan,product), Blanks(plan,product) };
+        if (!plan.Subset) pages.Add(Supplies(plan,product));
+        pages.Add(Boards(plan,product,token));
+        pages.Add(Bars(plan,product,token));
+        using var output=File.Create(path);
+        using var zip=new ZipArchive(output,ZipArchiveMode.Create);
+        XNamespace types="http://schemas.openxmlformats.org/package/2006/content-types";
+        XElement Part(string file,string type) => new(types+"Override",A("PartName","/xl/"+file+".xml"),
+            A("ContentType","application/vnd.openxmlformats-officedocument."+type+"+xml"));
+        Save(zip,"[Content_Types].xml",new XElement(types+"Types",
+            new XElement(types+"Default",A("Extension","rels"),A("ContentType","application/vnd.openxmlformats-package.relationships+xml")),
+            new XElement(types+"Default",A("Extension","xml"),A("ContentType","application/xml")),
+            new XElement(types+"Default",A("Extension","png"),A("ContentType","image/png")),
+            Part("workbook","spreadsheetml.sheet.main"),Part("styles","spreadsheetml.styles"),
+            pages.Select((p,i)=>Part("worksheets/sheet"+(i+1),"spreadsheetml.worksheet")),
+            pages.Select((p,i)=>p.Images.Count==0 ? null : Part("drawings/drawing"+(i+1),"drawing"))));
+        Save(zip,"_rels/.rels",new XElement(Package+"Relationships",Link(1,"officeDocument","xl/workbook.xml")));
+        Save(zip,"xl/_rels/workbook.xml.rels",new XElement(Package+"Relationships",
+            pages.Select((p,i)=>Link(i+1,"worksheet","worksheets/sheet"+(i+1)+".xml")),Link(pages.Count+1,"styles","styles.xml")));
+        Save(zip,"xl/workbook.xml",El("workbook",new XAttribute(XNamespace.Xmlns+"r",Rel),
+            El("sheets",pages.Select((p,i)=>El("sheet",A("name",p.Name),A("sheetId",i+1),new XAttribute(Rel+"id","rId"+(i+1))))),
+            El("definedNames",pages.Select((p,i)=>El("definedName",A("name","_xlnm.Print_Titles"),A("localSheetId",i),"'"+p.Name+"'!$1:$3"))),
+            El("calcPr",A("calcId",191029),A("calcMode","auto"),A("fullCalcOnLoad",1))));
+        Save(zip,"xl/styles.xml",Styles());
+        for (int i=0;i<pages.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            pages[i].SaveTo(zip,i+1);
+        }
+    }
+
+    private sealed class Page
+    {
+        internal readonly string Name;
+        internal int N;
+        internal readonly List<(int Start,int End,byte[] Png)> Images=new();
+        private readonly int[] widths;
+        private readonly XElement data=El("sheetData");
+        private readonly List<string> merges=new();
+        private XElement row=null!;
+        private char Last => (char)('A'+widths.Length-1);
+
+        internal Page(string name,string title,string subtitle,int[] widths,params string[] labels)
+        {
+            Name=name;
+            this.widths=widths;
+            Heading(title,1,34);
+            Heading(subtitle,2,32);
+            Row(32);
+            for(int j=0;j<labels.Length;j++) Text((char)('A'+j),labels[j],3);
+        }
+
+        internal void Row(int height=24)
+        {
+            row=El("row",A("r",++N),A("ht",height),A("customHeight",1));
+            data.Add(row);
+        }
+        internal void Text(char col,string value,int style=0)
+        {
+            row.Add(El("c",A("r",col.ToString()+N),A("s",style),A("t","inlineStr"),
+                El("is",El("t",new string(value.Where(System.Xml.XmlConvert.IsXmlChar).ToArray())))));
+        }
+        internal void Num(char col,double? value,int style=6,string? formula=null)
+        {
+            if (!value.HasValue) { Text(col,"н/д",style);return; }
+            row.Add(El("c",A("r",col.ToString()+N),A("s",style),formula==null?null!:El("f",formula),
+                El("v",value.Value.ToString("G15",CultureInfo.InvariantCulture))));
+        }
+        internal void Merged(string value,int style,char last)
+        {
+            Text('A',value,style);
+            merges.Add($"A{N}:{last}{N}");
+        }
+        internal void Heading(string value,int style=4,int height=26)
+        {
+            Row(Math.Max(height,(value.Length/125+1)*18));
+            Merged(value,style,Last);
+        }
+        internal void Picture(byte[] png,int rows)
+        {
+            Images.Add((N,N+rows,png));
+            for (int i=0;i<rows;i++) Row(18);
+        }
+        internal void SaveTo(ZipArchive zip,int id)
+        {
+            Save(zip,"xl/worksheets/sheet"+id+".xml",El("worksheet",new XAttribute(XNamespace.Xmlns+"r",Rel),
+                El("sheetPr",El("pageSetUpPr",A("fitToPage",1))),
+                El("dimension",A("ref","A1:"+Last+N)),
+                El("sheetViews",El("sheetView",A("showGridLines",0),A("workbookViewId",0),
+                    El("pane",A("ySplit",3),A("topLeftCell","A4"),A("activePane","bottomLeft"),A("state","frozen")))),
+                El("sheetFormatPr",A("defaultRowHeight",18)),
+                El("cols",widths.Select((w,i)=>El("col",A("min",i+1),A("max",i+1),A("width",w),A("customWidth",1)))),
+                data,El("mergeCells",A("count",merges.Count),merges.Select(m=>El("mergeCell",A("ref",m)))),
+                El("pageMargins",A("left",.3),A("right",.3),A("top",.45),A("bottom",.45),A("header",.2),A("footer",.2)),
+                El("pageSetup",A("paperSize",9),A("orientation","landscape"),A("fitToWidth",1),A("fitToHeight",0)),
+                Images.Count==0 ? null! : El("drawing",new XAttribute(Rel+"id","rId1"))));
+            if (Images.Count==0) return;
+            XNamespace d="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+            XNamespace a="http://schemas.openxmlformats.org/drawingml/2006/main";
+            var drawing=new XElement(d+"wsDr",new XAttribute(XNamespace.Xmlns+"xdr",d),new XAttribute(XNamespace.Xmlns+"a",a),
+                new XAttribute(XNamespace.Xmlns+"r",Rel));
+            var images=new XElement(Package+"Relationships");
+            XElement Anchor(string name,int col,int r) => new(d+name,new XElement(d+"col",col),new XElement(d+"colOff",0),
+                new XElement(d+"row",r),new XElement(d+"rowOff",0));
+            for (int j=0;j<Images.Count;j++)
+            {
+                var (from,to,png)=Images[j];
+                string file="plan"+id+"-"+(j+1)+".png";
+                using (var stream=zip.CreateEntry("xl/media/"+file,CompressionLevel.NoCompression).Open())
+                    stream.Write(png,0,png.Length);
+                images.Add(Link(j+1,"image","../media/"+file));
+                drawing.Add(new XElement(d+"twoCellAnchor",Anchor("from",0,from),Anchor("to",widths.Length,to),
+                    new XElement(d+"pic",
+                        new XElement(d+"nvPicPr",new XElement(d+"cNvPr",A("id",j+1),A("name",Name+" "+(j+1))),
+                            new XElement(d+"cNvPicPr")),
+                        new XElement(d+"blipFill",new XElement(a+"blip",new XAttribute(Rel+"embed","rId"+(j+1))),
+                            new XElement(a+"stretch",new XElement(a+"fillRect"))),
+                        new XElement(d+"spPr",new XElement(a+"prstGeom",A("prst","rect"),new XElement(a+"avLst")))),
+                    new XElement(d+"clientData")));
+            }
+            Save(zip,"xl/worksheets/_rels/sheet"+id+".xml.rels",new XElement(Package+"Relationships",
+                Link(1,"drawing","../drawings/drawing"+id+".xml")));
+            Save(zip,"xl/drawings/drawing"+id+".xml",drawing);
+            Save(zip,"xl/drawings/_rels/drawing"+id+".xml.rels",images);
+        }
+    }
+
+    private static Page Overview(ProductionBatch batch,StockPlan plan,string product)
+    {
+        var page=new Page("Потребность",(plan.Subset?"Выбранные заготовки":"Отчёт ПДО")+"   /   "+product,
+            plan.Summary+"     •     "+plan.Parameters,new[]{53,17,18,12,12,12,27},
+            "Материал и стандарт","Формат, мм","Рабочий размер, мм","Деталей, шт.","Нужно","Ед.","Расчёт");
+        foreach (bool sheet in new[]{true,false})
+        {
+            var groups=plan.Groups.Where(g=>g.Sheet==sheet).ToList();
+            page.Heading(sheet?"Листовой прокат":"Трубы");
+            int first=page.N+1;
+            foreach (var g in groups)
+            {
+                void Line(string format,string usable,int qty,int count,string note)
+                {
+                    page.Row(Math.Max(40,(g.Name.Length/45+1)*18));
+                    page.Text('A',g.Name);
+                    page.Text('B',format);page.Text('C',usable);
+                    page.Num('D',qty,5);page.Num('E',count,9);page.Text('F',sheet?"лист":"хлыст");
+                    page.Text('G',note,2);
+                }
+                if (sheet) Line(g.Format,g.Usable,g.Pieces,g.Count,plan.Edits?.Changed==true ? "Ручная правка" :
+                    g.Minimum?"Минимум подтверждён":"Лучшая найденная раскладка");
+                else foreach (var b in g.Bars.GroupBy(t=>t.Length).OrderBy(t=>t.Key))
+                    Line(b.Key.ToString(),b.Key.ToString(),b.Sum(t=>t.Cuts.Count),b.Count(),
+                        "Остаток "+ProductMaterial.Mm((double)b.Sum(t=>t.Remaining))+" мм");
+            }
+            int last=page.N;
+            page.Row(26);page.Merged(sheet?"Итого листов":"Итого хлыстов",8,'C');
+            page.Num('D',groups.Sum(g=>g.Pieces),9,last<first?null:$"SUM(D{first}:D{last})");
+            page.Num('E',groups.Sum(g=>g.Count),9,last<first?null:$"SUM(E{first}:E{last})");
+        }
+        if (plan.Missed>0) page.Heading($"Неполный расчёт. Не размещено {plan.Missed} шт. Эти детали в итог не входят.",13);
+        if (plan.Notes.Count>0 || batch.Items.Any(i=>i.Issues.Count!=0))
+        {
+            page.Heading("Проверить перед заказом",3);
+            foreach (var note in plan.Notes)
+                page.Heading(note.Item.Row.Description+"  ·  "+note.Note,note.Omitted?13:2);
+            foreach (var item in batch.Items)
+            foreach (var issue in item.Issues.Distinct().Where(s=>!plan.Notes.Any(t=>t.Item==item && t.Note==s)))
+                page.Heading(item.Row.Description+"  ·  "+issue,13);
+        }
+        page.Heading("Координаты и схемы приведены на вкладках «Листы» и «Трубы». При изменении состава или количества выполните раскрой заново.",2,32);
+        return page;
+    }
+
+    private static Page Blanks(StockPlan plan,string product)
+    {
+        var page=new Page("Заготовки","Заготовки   /   "+product,
+            "Масса по исходной модели. Листы и хлысты посчитаны на всю группу. Их количество приведено в итоговых строках.",
+            new[]{24,27,23,10,14,15,12,12,14,15},"Обозначение","Наименование","Габариты, мм","Кол., шт.",
+            "Масса 1 шт., кг","Масса всего, кг","Листов, шт.","Хлыстов, шт.","Длина 1 шт., м","Длина всего, м");
+        var all=plan.Groups.SelectMany(g=>g.Positions).ToArray();
+        double? Sum(IEnumerable<(ProductionItem Item,int Quantity)> items,Func<ProductionItem,double?> get)
+        {
+            double? total=0;
+            foreach (var (item,qty) in items) total+=get(item)*qty;
+            return total;
+        }
+        foreach (var group in plan.Groups)
+        {
+            page.Heading(group.Name);
+            int start=page.N+1;
+            var positions=group.Positions.ToArray();
+            foreach (var (item,qty) in positions)
+            {
+                var r=item.Row;
+                page.Row(Math.Max(22,18*Math.Max((r.Name.Length+21)/22,(r.ExportMarking.Length+18)/19)));
+                page.Text('A',r.ExportMarking);page.Text('B',r.Name);page.Text('C',item.Size);
+                page.Num('D',qty,5);
+                page.Num('E',r.Amount.Kg);page.Num('F',r.Amount.Kg*qty,7,$"D{page.N}*E{page.N}");
+                if (!group.Sheet)
+                {
+                    page.Num('I',item.Length);
+                    page.Num('J',item.Length*qty,7,$"D{page.N}*I{page.N}");
+                }
+            }
+            int end=page.N;
+            page.Row(25);page.Merged("Итого по группе",8,'C');
+            page.Num('D',group.Pieces,9,$"SUBTOTAL(9,D{start}:D{end})");
+            page.Num('F',Sum(positions,i=>i.Row.Amount.Kg),10,$"SUBTOTAL(9,F{start}:F{end})");
+            page.Num(group.Sheet?'G':'H',group.Count,9);
+            if (!group.Sheet) page.Num('J',Sum(positions,i=>i.Length),10,$"SUBTOTAL(9,J{start}:J{end})");
+        }
+        if (all.Length>0)
+        {
+            int last=page.N;
+            page.Row(28);page.Merged("Всего размещено",3,'C');
+            page.Num('D',all.Sum(i=>i.Quantity),11,$"SUBTOTAL(9,D4:D{last})");
+            page.Num('F',Sum(all,i=>i.Row.Amount.Kg),12,$"SUBTOTAL(9,F4:F{last})");
+            page.Num('G',plan.Sheets,11,$"SUM(G4:G{last})");page.Num('H',plan.Bars,11,$"SUM(H4:H{last})");
+            page.Num('J',Sum(all.Where(i=>i.Item.Row.CanIges),i=>i.Length),12,$"SUBTOTAL(9,J4:J{last})");
+        }
+        foreach (var n in plan.Notes.Where(n=>n.Omitted))
+            page.Heading(n.Item.Row.Description+"   ·   "+n.Item.Row.Quantity+" шт.   ·   "+n.Note,13);
+        return page;
+    }
+
+    private static Page Supplies(StockPlan plan,string product)
+    {
+        var p=new Page("Комплектация","Комплектация   /   "+product,
+            "Количество на всё изделие. Одинаковые материалы суммируются по свойству модели до округления.",
+            new[]{25,57,13,18,37},"Обозначение","Наименование","Ед.","Потребность","Сведения");
+        string Key(string value) => System.Text.RegularExpressions.Regex.Replace(value.Trim(),@"\s+"," ").ToUpperInvariant();
+        foreach (var section in new[]{SpecificationSection.Standard,SpecificationSection.Other,SpecificationSection.Materials})
+        {
+            var rows=plan.Supplies.Where(r=>r.Section==section).OrderBy(r=>r.Name).ToList();
+            bool materials=section==SpecificationSection.Materials;
+            p.Heading(rows.Count==0 ? (materials?"Материалы":section==SpecificationSection.Standard?"Стандартные изделия":"Прочие изделия")+"   ·   нет позиций" : rows[0].SectionTitle);
+            foreach (var set in rows.GroupBy(r=>materials && r.Material!="" ? Key(r.Material) : Key(r.ExportMarking+"|"+r.Name)))
+            {
+                var row=set.First();
+                string name=materials && row.Material!=""?StockPlan.Material(row):row.Name;
+                int qty=set.Sum(r=>r.Quantity);
+                p.Row(Math.Max(26,18*(name.Length/44+1)));
+                p.Text('A',materials && set.Select(r=>r.ExportMarking).Distinct().Count()>1 ? "" : row.ExportMarking);
+                p.Text('B',name);p.Text('C',materials ? plan.Volume?"м³":"кг":"шт.");
+                if (!materials) p.Num('D',qty,9);
+                else
+                {
+                    double? total=0;
+                    foreach (var item in set) total+=(plan.Volume?item.Amount.M3:item.Amount.Kg)*item.Quantity;
+                    p.Num('D',total,14);
+                    p.Text('E',total.HasValue ? "По свойствам модели" : "Отсутствуют данные МЦХ",total.HasValue?2:13);
+                }
+            }
+        }
+        if (plan.Additional.Count>0)
+        {
+            p.Heading("Детали вне листового и трубного раскроя");
+            foreach (var item in plan.Additional)
+            {
+                var r=item.Row;
+                p.Row(Math.Max(36,18*(r.Material.Length/29+1)));
+                p.Text('A',r.ExportMarking);p.Text('B',r.Name);p.Text('C',"шт.");
+                p.Num('D',r.Quantity,9);p.Text('E',StockPlan.Material(r));
+            }
+        }
+        return p;
+    }
+
+    private static Page Boards(StockPlan plan,string product,CancellationToken token)
+    {
+        string[] labels={"№","Обозначение","Наименование","X, мм","Y, мм","По X, мм","По Y, мм","Поворот, °"};
+        var p=new Page("Листы","Раскладка листов   /   "+product,
+            "X вдоль длины, Y вдоль ширины. Координаты нижнего левого угла габарита от края листа, мм. Поворот от DXF против часовой стрелки.",
+            plan.HasCutouts ? new[]{8,24,27,16,16,16,16,14,13} : new[]{10,25,30,17,17,17,17,17},
+            plan.HasCutouts ? labels.Concat(new[]{"В вырезе детали №"}).ToArray() : labels);
+        foreach (var (n,g,board) in plan.SheetLayouts())
+        {
+            token.ThrowIfCancellationRequested();
+            p.Heading($"Лист {n}   /   {g.Name}   ·   рабочая зона {g.Usable} мм",4,32);
+            p.Picture(StockDiagrams.Board(g,board),20);
+            int k=0;
+            foreach (var cut in board.Parts)
+            {
+                var r=cut.Shape.Item.Row;
+                p.Row(Math.Max(20,17*(r.Name.Length/25+1)));
+                p.Num('A',++k,9);p.Text('B',r.ExportMarking);p.Text('C',r.Name);
+                p.Num('D',cut.X+StockPlan.Edge,15);p.Num('E',cut.Y+StockPlan.Edge,15);
+                p.Num('F',cut.Shape.W,15);p.Num('G',cut.Shape.H,15);p.Num('H',cut.Shape.Angle,15);
+                if (cut.Host!=null) p.Num('I',board.Parts.IndexOf(cut.Host)+1,9);
+            }
+            if (board.Parts.Any(part=>part.Host!=null))
+            {
+                p.Heading($"Лист {n}   /   Размещение в вырезах   ·   номера из таблицы выше",4,28);
+                foreach (var view in StockDiagrams.CutoutViews(board))
+                {
+                    token.ThrowIfCancellationRequested();
+                    p.Picture(view,15);
+                }
+            }
+        }
+        if (plan.Sheets==0) p.Heading("Размещённых листовых заготовок нет");
+        return p;
+    }
+
+    private static Page Bars(StockPlan plan,string product,CancellationToken token)
+    {
+        var p=new Page("Трубы","Раскрой труб   /   "+product,
+            $"Пропил {ProductMaterial.Mm(plan.Kerf)} мм между соседними отрезками. Начало и конец указаны от начала хлыста. Остаток приведён после последнего отрезка.",
+            new[]{10,26,27,18,18,17,17,17},"№","Обозначение","Наименование","Длина, мм","Пропил до, мм","Начало, мм","Конец, мм","Остаток, мм");
+        int n=0;
+        foreach (var g in plan.Groups)
+        foreach (var bar in g.Bars)
+        {
+            token.ThrowIfCancellationRequested();
+            p.Heading($"Хлыст {++n}   /   {bar.Length} мм   ·   {g.Name}",4,30);
+            p.Picture(StockDiagrams.Bar(bar,plan.Kerf),4);
+            double x=0;
+            for (int j=0;j<bar.Cuts.Count;j++)
+            {
+                var cut=bar.Cuts[j];
+                double kerf=j==0 ? 0 : plan.Kerf;
+                p.Row(Math.Max(20,17*(cut.Row.Name.Length/23+1)));
+                p.Num('A',j+1,9);p.Text('B',cut.Row.ExportMarking);p.Text('C',cut.Row.Name);
+                p.Num('D',cut.Millimeters,15);p.Num('E',kerf,15);
+                x+=kerf;
+                p.Num('F',x,15);x+=cut.Millimeters!.Value;p.Num('G',x,15);
+                if (j==bar.Cuts.Count-1) p.Num('H',(double)bar.Remaining,10);
+            }
+        }
+        if (n==0) p.Heading("Размещённых трубных заготовок нет");
+        return p;
+    }
+
+    private static XElement Styles()
+    {
+        XElement Font(string color,int size,bool bold) => El("font",bold ? El("b") : null!,
+            El("sz",A("val",size)),El("color",A("rgb","FF"+color)),El("name",A("val","Calibri")));
+        XElement Fill(string color) => El("fill",El("patternFill",A("patternType","solid"),
+            El("fgColor",A("rgb","FF"+color)),El("bgColor",A("indexed",64))));
+        XElement Cell(int font,int fill,int num = 0,string align = "left") => El("xf",A("fontId",font),
+            A("fillId",fill),A("borderId",0),A("numFmtId",num),A("xfId",0),A("applyNumberFormat",1),
+            A("applyAlignment",1),A("applyFill",1),A("applyFont",1),
+            El("alignment",A("horizontal",align),A("vertical","center"),A("wrapText",1)));
+        return El("styleSheet",El("numFmts",A("count",3),El("numFmt",A("numFmtId",164),A("formatCode","#,##0.0000")),
+            El("numFmt",A("numFmtId",165),A("formatCode","0.0########")),El("numFmt",A("numFmtId",166),A("formatCode","0.0##"))),
+            El("fonts",A("count",5),Font("152F42",10,false),Font("FFFFFF",15,true),Font("FFFFFF",10,true),Font("0F5269",10,true),Font("8C4319",10,true)),
+            El("fills",A("count",7),El("fill",El("patternFill",A("patternType","none"))),
+                El("fill",El("patternFill",A("patternType","gray125"))),Fill("173F59"),Fill("236C7B"),Fill("DCEEF2"),Fill("EFF5F8"),Fill("FFF0DE")),
+            El("borders",A("count",1),El("border",El("left"),El("right"),El("top"),El("bottom"),El("diagonal"))),
+            El("cellStyleXfs",A("count",1),El("xf",A("fontId",0),A("fillId",0),A("borderId",0),A("numFmtId",0))),
+            El("cellXfs",A("count",16),Cell(0,0),Cell(1,2),Cell(0,5),Cell(2,3,0,"center"),Cell(3,4),
+                Cell(0,0,1,"right"),Cell(0,0,164,"right"),Cell(0,5,164,"right"),Cell(3,5),Cell(3,4,1,"right"),Cell(3,4,164,"right"),
+                Cell(2,3,1,"right"),Cell(2,3,164,"right"),Cell(4,6),Cell(3,4,165,"right"),Cell(0,0,166,"right")),
+            El("cellStyles",A("count",1),El("cellStyle",A("name","Normal"),A("xfId",0),A("builtinId",0))));
+    }
+}

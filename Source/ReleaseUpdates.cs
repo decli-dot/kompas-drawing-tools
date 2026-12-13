@@ -10,7 +10,8 @@ namespace KompasDrawingTools;
 
 internal static class ReleaseUpdates
 {
-    internal const string ReleasesUrl = "https://github.com/decli-dot/kompas-drawing-tools/releases";
+    internal const string ProjectUrl = "https://github.com/decli-dot/kompas-drawing-tools";
+    internal const string ReleasesUrl = ProjectUrl + "/releases";
     internal const string FileName = "KompasDrawingTools.exe";
     internal static readonly Version Installed = typeof(ReleaseUpdates).Assembly.GetName().Version!;
     private const int MaxPackageBytes = 16 * 1024 * 1024;

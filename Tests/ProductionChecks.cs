@@ -1,0 +1,305 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Diagnostics;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using KompasDrawingTools;
+
+internal static partial class Program
+{
+    private static void CheckProductionModel(string folder)
+    {
+        CheckStockPlan(folder);
+        var flat = new CuttingDxf();
+        void Rect(double x,double y,double w,double h)
+        {
+            flat.Line(x,y,x+w,y);
+            flat.Line(x+w,y+h,x+w,y);
+            flat.Line(x,y+h,x+w,y+h);
+            flat.Line(x,y,x,y+h);
+        }
+        Rect(0,0,100,50);
+        Rect(10,10,20,10);
+        flat.Spline(new[]{45d,5,55,7},new[]{1d,1},new[]{0d,0,1,1},marking:true);
+        Check(!FlatArea.MarkIntersects(flat),"Clear mark");
+        flat.Bend(50,0,50,50);
+        Check(FlatArea.MarkIntersects(flat) && Math.Abs((FlatArea.Measure(flat)??0)-.0048)<1e-10,
+            "Net area, reversed segments, marking on bend");
+        flat.Line(30,8,38,8);
+        Check(!FlatArea.Measure(flat).HasValue,"Open contour reported an area");
+        // Aligned holes straddling y=0 must all subtract from the area.
+        flat = new CuttingDxf();
+        Rect(-590,-25,1180,50);
+        for (int k=-3;k<=3;k++) flat.Circle(180*k,k*1e-16,2.5);
+        Check(Math.Abs((FlatArea.Measure(flat)??0)*1e6-(59000-7*Math.PI*6.25))<1e-6,"Aligned holes");
+        flat = new CuttingDxf();
+        flat.Arc(2,3,10,270,90,false);
+        flat.Line(2,-7,2,13);
+        Check(Math.Abs((FlatArea.Measure(flat)??0)*1e6-50*Math.PI)<1e-6,"Reversed arc crossing zero");
+
+        var mesh = new PreviewMesh();
+        mesh.Points.AddRange(new[]{Vector3.Zero,Vector3.UnitX,Vector3.UnitY});
+        mesh.Indices.AddRange(new[]{0,1,2});
+        var copy = new PreviewMesh();
+        copy.Points.AddRange(mesh.Points.Select(p=>p+Vector3.One));
+        copy.Indices.AddRange(new[]{2,1,0});
+        Check(mesh.Signature()==copy.Signature(),"Face ordering or translation changed geometry");
+        copy.Points[0]+=Vector3.UnitZ;
+        mesh.HighlightDifference(copy);
+        Check(mesh.Signature()!=copy.Signature() && mesh.ChangedTriangles!.Contains(0),"Missed changed triangle");
+
+        var tree = new AssemblyComposition();
+        var top = tree.Add(new ComponentRow {Kind=ComponentKind.Product, Marking="ТСТ.100", Name="Узел"});
+        var local = tree.Add(new ComponentRow {Kind=ComponentKind.Part, Name="Гайка", Standard=true,
+            FileName=@"локальный\<Гайка>|1",Problem="Локальный компонент"},top).Item;
+        Check(!new ProductionItem(local).Issues.Any(),"Library item requires a drawing");
+        ComponentRow Part(string code) => tree.Add(new ComponentRow {Kind=ComponentKind.Part, Name="Лист",
+            Marking=code, Sheet=true, Unfold=true, FileName=code+".m3d", Material="Лист 3 ГОСТ 19903-2015;Ст3 ГОСТ 380-2005"},top).Item;
+        var one = Part("ТСТ.101");
+        var two = Part("ТСТ.102");
+        var three = Part("ТСТ.103");
+        var batch = new ProductionBatch(tree.Product);
+        batch.Items.Add(new ProductionItem(one){Geometry="a"});
+        batch.Items.Add(new ProductionItem(two){Geometry="a"});
+        batch.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part, Marking=one.Marking }){Geometry="b"});
+        batch.CheckDuplicates();
+        Check(batch.Items[0].Issues.Any(s=>s.Contains("разная геометрия")) &&
+            batch.Items[0].Issues.Any(s=>s.Contains("Совпадает геометрия")), "Conflicting codes or geometry");
+        var nested = new ProductionOptions {Levels=new[]{1,3,1}};
+        Check(one.CanDxf && nested.Folder(folder,one)==Path.Combine(folder,"DXF",one.Spec.Stock),"Repeated folder level");
+        var flags = new Dictionary<ComponentRow,ExportOptions> { [one]=ExportOptions.Mark };
+        var version = AssemblyVersion.Capture(tree,r=>r.ExportMarking,flags);
+        var output = new ExportResult();
+        AssemblyVersion previous;
+        try
+        {
+            version.Save(folder,output);
+            previous = AssemblyVersion.Open(AssemblyVersion.Latest(folder)!);
+        }
+        finally
+        {
+            foreach (string file in output.Files) File.Delete(file);
+            string dir = AssemblyVersion.DirectoryName(folder);
+            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+        }
+        Check(!version.Compare(previous).Any() && !output.Errors.Any(),"Version round trip");
+        previous.Items.Single(i=>i.Code==one.Marking).Quantity++;
+        previous.Items.Single(i=>i.Code==two.Marking).Geometry = "old";
+        previous.Items.RemoveAll(i=>i.Code==three.Marking);
+        previous.Items.Add(new AssemblyVersion.Entry{Id="old",Code="ТСТ.099",Quantity=1});
+        var changes = version.Compare(previous);
+        Check(changes.Count==4 && changes.Any(c=>c.Type==AssemblyVersion.Kind.Added && c.Entry.Current==three) &&
+            changes.Any(c=>c.Type==AssemblyVersion.Kind.Removed && c.Entry.Current==null) &&
+            changes.Any(c=>c.Type==AssemblyVersion.Kind.Quantity && c.Entry.Current==one) &&
+            changes.Any(c=>c.Type==AssemblyVersion.Kind.Geometry && c.Entry.Current==two),"Comparing revisions");
+        previous.Items.Single(i=>i.Code==two.Marking).Geometry="";
+        Check(version.Compare(previous).Any(c=>c.Type==AssemblyVersion.Kind.Unknown),"Unavailable geometry");
+        previous.Product="Другое изделие";
+        Reject(()=>version.Compare(previous));
+    }
+
+    private static void CheckProductionCad(string dir, KompasAssembly engine, AssemblyComposition data)
+    {
+        var choices = data.Rows.Skip(1).ToDictionary(i=>i, i=>i.AvailableOptions);
+        var all = engine.InspectProduct(data,choices,true,true,default,Console.WriteLine);
+        foreach (var i in all.Items)
+        {
+            Console.WriteLine($"Check {i.Row.Description} · {i.Size} · kg={i.Row.Amount.Kg} area={i.Area} {string.Join(", ",i.Issues)}");
+        }
+        var options = new ProductionOptions { Workbook=true, Cards=true,Report=true };
+        all.WriteDocuments(dir,options,default);
+        Check(!all.Output.Errors.Any(),string.Join("\n",all.Output.Errors));
+        var plan = all.Plan!;
+        Check(plan.Sheets>0 && plan.Bars>0 && plan.Missed==0 &&
+            plan.Groups.Sum(g=>g.Pieces)==data.Rows.Where(r=>r.CanDxf || r.CanIges).Sum(r=>r.Quantity),
+            "Stock plan did not cover the product");
+        Console.WriteLine(plan.Details);
+        var withCutouts=StockPlan.Make(all.Items,data.Rows,new ProductionOptions { UseCutouts=true },default);
+        Check(plan.Nested==0 && withCutouts.Nested>0 && withCutouts.Missed==0 &&
+            withCutouts.Sheets<=plan.Sheets && withCutouts.Bars==plan.Bars &&
+            withCutouts.Groups.Sum(g=>g.Pieces)==plan.Groups.Sum(g=>g.Pieces),"Cutout nesting changed product coverage");
+        Console.WriteLine("PASS: "+withCutouts.Summary);
+        int axes = all.Items.Sum(i => i.Layout?.Bends.Count ?? 0);
+        int bent = all.Items.Count(i => i.Layout?.Bends.Count > 0);
+        Check(bent > 0 && all.Output.Files.Count == bent+2, "Not all output files exist");
+        // The issue filter below needs a clean sheet as a negative control.
+        var sample = all.Items.Where(i => i.Layout?.Bends.Count > 0 && i.Row.CanDxf &&
+                i.Issues.Count == 0 && i.Row.Warning.Length == 0 && i.Row.PreviewProblem.Length == 0)
+            .OrderBy(i => i.Row.Quantity).ThenBy(i => i.Area ?? double.MaxValue).First();
+        ShopPdf.Card(Path.Combine(dir,"A3.pdf"),sample,data.Product,true);
+        var a = AssemblyVersion.Capture(data,row => all.Items.First(i=>i.Row==row).Geometry,choices);
+        a.Save(dir,all.Output);
+        var prior = AssemblyVersion.Open(AssemblyVersion.Latest(dir)!);
+        var b = engine.Snapshot(data,choices,default,_=>{});
+        var different = b.Compare(prior);
+        foreach(var c in different) Console.WriteLine("Diff " + c.Label+" "+c.Entry.Code);
+        Check(different.Count == 0,"Identical assembly changed");
+        // Simulate an earlier order, never edit the source CAD files.
+        var plate = b.Items.Single(e => e.Current == sample.Row);
+        var round = b.Items.First(e=>e.Current!.CanIges && e.Current.RoundPart);
+        prior.Items.Single(e=>e.Id==plate.Id && e.Code==plate.Code).Quantity++;
+        prior.Items.Single(e=>e.Id==round.Id && e.Code==round.Code).Geometry = "previous";
+        prior.Items.Add(new AssemblyVersion.Entry { Id="deleted", Code="removed", Quantity=1, Cutting=true });
+        var changed = b.Compare(prior);
+        var subset = changed.Where(c=>c.Entry.Cutting && c.Entry.Current!=null).Select(c=>c.Entry.Current!).Distinct().ToArray();
+        Check(changed.Count == 3 && subset.Length == 2 && subset.Contains(plate.Current!) && subset.Contains(round.Current!), "Incorrect delta");
+        options.Levels = new[]{1,2,3};
+        void ExportSet(string root, ComponentRow[] rows)
+        {
+            var selection = rows.Select(row=>new ExportChoice(row,row.CanIges,row.CanDxf,choices[row])).ToArray();
+            var files = new List<string>();
+            engine.Export(data,selection,root,default,(choice,result)=>
+            {
+                Check(!result.Errors.Any() && result.Files.Count>0,choice.Row.Description+" "+string.Join(", ",result.Errors));
+                Check(result.Files.All(f=>File.Exists(f) && Path.GetDirectoryName(f)==options.Folder(root,choice.Row)), "Output directory");
+                files.AddRange(result.Files);
+            },options);
+            Check(files.Count == rows.Sum(r=>r.CanDxf?2:1),"Incorrect output count");
+            Console.WriteLine($"PASS: {files.Count} files for {rows.Length} rows in {root}");
+        }
+        ExportSet(Path.Combine(dir,"delta"),subset);
+        var pipe = data.Rows.FirstOrDefault(i=>i.AvailableOptions == ExportOptions.Tube);
+        if(pipe != null)
+        {
+            foreach(var option in new[]{ExportOptions.None,ExportOptions.RemoveChamfers,ExportOptions.RemoveThreads,ExportOptions.Tube})
+            {
+                var tube = engine.PreviewTube(data,pipe,option);
+                Check(tube.Solid!=null && (option==0 || tube.Changes?.ChangedTriangles?.Count>0),"Missing tube geometry or differences");
+                foreach(var mesh in new[]{tube.Solid,tube.Changes}.Where(m=>m!=null))
+                {
+                    var view = MeshRenderer.InitialView(mesh!);
+                    var (pivot,span) = MeshRenderer.Fit(mesh!,view);
+                    using var image = MeshRenderer.Draw(mesh!,new Size(300,300),view,pivot,span,default,1,Color.White,false);
+                    image.Save(Path.Combine(dir,"pipe-"+(int)option+"-"+(mesh==tube.Solid?"after":"diff")+".png"));
+                }
+            }
+        }
+        ExportSet(dir,choices.Keys.Where(r=>r.CanDxf||r.CanIges).ToArray());
+        CheckProductionForm(Path.Combine(dir,"ui"),data,plate.Current!,round.Current!);
+        Console.WriteLine($"PASS: {bent} bend maps, {axes} bends, workbook, PDF, snapshot and IGES preview.");
+    }
+
+    private static void CheckProductionForm(string folder,AssemblyComposition data,ComponentRow sheet,ComponentRow tube,
+        bool stockOnly=false,bool fullOnly=false)
+    {
+        using var form = new Form { Opacity=0, ShowInTaskbar=false, ClientSize=new Size(1500,755) };
+        var tabs = new TabControl { Dock=DockStyle.Fill };
+        var page = new AssemblyPage();
+        form.Controls.Add(tabs);
+        tabs.TabPages.Add(page);
+        form.Show();
+        page.Display(data);
+        var controls = Descendants(page).ToArray();
+        var grid = controls.OfType<AssemblyGrid>().Single();
+        var path = controls.OfType<TextBox>().Single(t=>t.AccessibleName=="Папка выгрузки");
+        path.Text = folder;
+        controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Вид таблицы").SelectedIndex=1;
+        var preview = controls.OfType<AssemblyPreview>().Single();
+        DataGridViewRow Find(ComponentRow item) => grid.Rows.Cast<DataGridViewRow>().Single(r=>((ComponentNode)r.Tag).Item==item);
+        void RunCommand(string caption, bool inMenu=false)
+        {
+            if (inMenu)
+            {
+                var menu = (ContextMenuStrip)typeof(AssemblyPage).GetField("commandMenu",
+                    BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(page)!;
+                menu.Opacity=0;
+                controls.OfType<CommandButton>().Single(c=>c.Text.StartsWith("Производство",StringComparison.Ordinal)).PerformClick();
+                menu.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text==caption).PerformClick();
+            }
+            else controls.OfType<CommandButton>().Single(c=>c.Text==caption).PerformClick();
+            Check(page.Busy,"Did not start "+caption);
+            var watch = Stopwatch.StartNew();
+            while ((page.Busy || page.Measuring) && watch.Elapsed.TotalSeconds < 240)
+            {
+                Application.DoEvents();
+                Thread.Sleep(15);
+            }
+            Check(!page.Busy && !page.Measuring,"Timed out "+caption);
+            Application.DoEvents();
+            var status=(Label)typeof(AssemblyPage).GetField("status",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(page)!;
+            Console.WriteLine(caption+" · "+status.Text);
+        }
+        var timer = Stopwatch.StartNew();
+        if (!stockOnly)
+        {
+            Find(tube).Cells["threads"].Value=true;
+            RunCommand("Проверить изделие");
+            var only = controls.OfType<CheckBox>().Single(c=>c.Text=="Только с замечаниями");
+            only.Checked=true;
+            Application.DoEvents();
+            var issues = grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible).ToArray();
+            Check(issues.Contains(Find(tube)) && !issues.Contains(Find(sheet)) &&
+                Find(tube).Cells["result"].ToolTipText.Contains("Габариты изменились"),"Check and issue filter");
+            timer.Restart();
+            while (!preview.Ready && timer.Elapsed.TotalSeconds < 15) { Application.DoEvents(); Thread.Sleep(15); }
+            using (var screenshot = new Bitmap(page.Width,page.Height))
+            {
+                page.DrawToBitmap(screenshot,page.ClientRectangle);
+                screenshot.Save(Path.Combine(Path.GetDirectoryName(folder)!,"review.png"));
+            }
+            only.Checked=false;
+            Find(tube).Cells["threads"].Value=false;
+            Console.WriteLine($"PASS: {issues.Length} rows in the issue filter.");
+        }
+        Find(sheet).Cells[0].Value=true;
+        Find(tube).Cells[0].Value=true;
+        var settings = (ProductionOptions)typeof(AssemblyPage).GetField("production",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(page)!;
+        Check(!settings.SheetDxf,"Combined layout DXF must be opt-in");
+        if (!fullOnly)
+        {
+            Find(sheet).Cells["angles"].Value=true;
+            Find(sheet).Cells["marking"].Value=true;
+            path.Text=Path.Combine(folder,"layout-only");
+            RunCommand("Раскрой листов · DXF · выбрано 2",true);
+            Check(Directory.GetFiles(path.Text,"*",SearchOption.AllDirectories).Length==1 &&
+                Directory.GetFiles(Path.Combine(path.Text,"Раскрой DXF (выбор)"),"*.dxf").Length==1,
+                "Separate layout command must include only selected sheets");
+            path.Text=Path.Combine(folder,"selected");
+            settings.SheetDxf=true;
+            settings.Levels = new[]{2,1,3};
+            settings.Workbook=settings.Report=settings.Cards=true;
+            RunCommand("Выгрузить выбранное (2)");
+            Check(Directory.GetFiles(path.Text,"*.xlsx").Length==1 && Directory.GetFiles(path.Text,"*.pdf",SearchOption.AllDirectories).Length==2 &&
+                Directory.GetFiles(settings.Folder(path.Text,sheet),"*.dxf").Length==1 &&
+                Directory.GetFiles(Path.Combine(path.Text,"Раскрой DXF (выбор)"),"*.dxf").Length==1 &&
+                Directory.GetFiles(settings.Folder(path.Text,tube),"*.igs").Length==1 &&
+                AssemblyVersion.Latest(path.Text)==null,"Selected export and production documents");
+            Console.WriteLine("PASS: selected output, automatic documents, no partial snapshot.");
+            Find(sheet).Cells["angles"].Value=false;
+            Find(sheet).Cells["marking"].Value=false;
+            path.Text = Path.Combine(folder,"standalone");
+            settings.UseCutouts=true;
+            RunCommand("Отчёт ПДО · Excel · всё изделие",true);
+            Check(File.Exists(Path.Combine(path.Text,"Отчёт ПДО.xlsx")) &&
+                Directory.GetFiles(path.Text,"*",SearchOption.AllDirectories).Length==1 &&
+                controls.Any(c=>c.Text.StartsWith("На изделие · листов",StringComparison.Ordinal) && c.Text.Contains("в вырезах")),
+                "Full standalone report with a partial selection");
+        }
+        settings.SheetDxf=settings.UseCutouts=true;
+        path.Text = Path.Combine(folder,"full");
+        settings.Workbook=settings.Report=settings.Cards=settings.Versions=false;
+        settings.Levels = new[]{0,0,0};
+        controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Единицы раздела Материалы").SelectedIndex=1;
+        RunCommand($"Выгрузить всё ({data.Rows.Count(r=>r.CanDxf || r.CanIges)})");
+        timer.Restart();
+        while (!preview.Ready && timer.Elapsed.TotalSeconds < 12) { Application.DoEvents(); Thread.Sleep(15); }
+        using (var screenshot = new Bitmap(page.Width,page.Height))
+        {
+            page.DrawToBitmap(screenshot,page.ClientRectangle);
+            screenshot.Save(Path.Combine(Path.GetDirectoryName(folder)!,"pdo.png"));
+        }
+        int sheetCount=Directory.GetFiles(Path.Combine(path.Text,"Раскрой DXF"),"*.dxf").Length;
+        Check(File.Exists(Path.Combine(path.Text,"Отчёт ПДО.xlsx")) &&
+            Directory.GetFiles(path.Text,"*.dxf").Length==data.Rows.Count(r=>r.CanDxf) &&
+            sheetCount>0 &&
+            controls.Any(c=>c.Text.StartsWith($"На изделие · листов {sheetCount} ·",StringComparison.Ordinal) &&
+                c.Text.Contains("в вырезах") && c.Text.Contains("DXF раскроя "+sheetCount)),
+            "Missing default stock workbook or full export summary");
+        Console.WriteLine("PASS: automatic product report, volume units and summary after full export.");
+    }
+}

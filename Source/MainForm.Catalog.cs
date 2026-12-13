@@ -17,7 +17,8 @@ internal sealed partial class MainForm
     private readonly CommandButton rememberFilters = new CommandButton("Запомнить", style: CommandStyle.Quiet);
     private readonly CommandButton signatures = new CommandButton("Подписи…");
     private readonly OptionCheck autoRough = new OptionCheck("Общая шероховатость на основе типа изделия", toggle: true);
-    private readonly CommandButton updates = new CommandButton("Проверить обновления", style: CommandStyle.Quiet);
+    private readonly CommandButton updates = new CommandButton("Проверить обновления", style: CommandStyle.Quiet)
+        { CompactGlyph = Glyph.Refresh };
     private string?[] signers = new string?[4];
     private string manualParameter = "Ra", manualValue = "6,3";
     private int manualSign;
@@ -25,6 +26,7 @@ internal sealed partial class MainForm
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.F1) { ShowAbout(); return true; }
         if (keyData == (Keys.Control | Keys.Shift | Keys.D)) { ShowDiagnostics(); return true; }
         if (keyData != (Keys.Control | Keys.Shift | Keys.A)) return base.ProcessCmdKey(ref msg, keyData);
         AdminWindows.Open(this, catalogStore, () => CatalogData.FromLegacy(preferences), false);

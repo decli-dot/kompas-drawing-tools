@@ -1,0 +1,940 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using KompasDrawingTools;
+
+internal static partial class Program
+{
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr PreviewInput(IntPtr window, int message, IntPtr keys, IntPtr coordinates);
+
+    private static void ClickHeader(DataGridView grid, string name)
+    {
+        var column = grid.Columns[name];
+        var bounds = grid.GetCellDisplayRectangle(column.Index, -1, true);
+        if (!column.Frozen && bounds.Width < column.Width - grid.Dp(4))
+        {
+            grid.FirstDisplayedScrollingColumnIndex = column.Index;
+            bounds = grid.GetCellDisplayRectangle(column.Index, -1, true);
+        }
+        Check(bounds.Width > 12, "Header is not visible " + name);
+        var pt = new IntPtr(((bounds.Bottom - grid.Dp(14)) << 16) | (bounds.Left + bounds.Width / 2));
+        PreviewInput(grid.Handle, 0x200, IntPtr.Zero, pt);
+        PreviewInput(grid.Handle, 0x201, new IntPtr(1), pt);
+        // A transparent test window cannot win WindowFromPoint, so Windows
+        // omits the Click between the physical down and up notifications.
+        typeof(DataGridView).GetMethod("OnMouseClick", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.Invoke(grid, new object[] {
+                new MouseEventArgs(MouseButtons.Left, 1, bounds.Left + bounds.Width / 2, bounds.Bottom - grid.Dp(14), 0) });
+        PreviewInput(grid.Handle, 0x202, IntPtr.Zero, pt);
+        Application.DoEvents();
+    }
+
+    private static void CheckAssemblyMenus(Form form, AssemblyPage page)
+    {
+        // A click on a hidden item skips ToolStripDropDown's close sequence.
+        // Open the actual popup before activating each command.
+        var menu = (ContextMenuStrip)typeof(AssemblyPage).GetField("commandMenu",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
+        menu.Opacity = 0;
+        var buttons = Descendants(page).OfType<CommandButton>().ToList();
+        var production = buttons.Single(b => b.Text.StartsWith("Производство", StringComparison.Ordinal));
+        var filter = Descendants(page).OfType<CheckBox>().Single(b => b.Text == "Только с замечаниями");
+        ToolStripMenuItem Open(CommandButton button, string label)
+        {
+            button.PerformClick();
+            Check(menu.Visible && menu.SourceControl == button, "Missing popup on " + button.Text);
+            return menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == label);
+        }
+        var first = Open(production, filter.Text);
+        menu.Close();
+        Check(!menu.IsDisposed && !menu.Visible && !filter.Checked, "Dismissing the popup ran a command");
+        Open(production, filter.Text).PerformClick();
+        Check(first.IsDisposed && !menu.Visible && filter.Checked, "Production menu did not run its command");
+        var repeated = Open(production, filter.Text);
+        Check(repeated.Checked, "Stale production menu state");
+        repeated.PerformClick();
+        Check(!filter.Checked && !menu.Visible, "Repeated production menu command");
+        var size = form.ClientSize;
+        form.ClientSize = new Size(form.Dp(720), size.Height);
+        var more = buttons.Single(b => b.AccessibleName == "Действия с деревом");
+        Open(more, "Выбрать все").PerformClick();
+        Check(!menu.Visible && !menu.IsDisposed, "Closing the compact actions menu");
+        Open(more, "Снять все").PerformClick();
+        form.ClientSize = size;
+        Open(production, filter.Text);
+        Check(menu.Items.OfType<ToolStripMenuItem>().All(i => i.Text != "Снять все"), "Stale tree action");
+        menu.Close();
+    }
+
+    // Prefer a small batch that fits on one sheet, regardless of the assembly's naming convention.
+    private static ComponentRow SampleSheet(AssemblyComposition assembly) => assembly.Rows
+        .Where(row => row.CanDxf)
+        .OrderBy(row => row.Quantity)
+        .ThenBy(row => row.Amount.Kg ?? double.MaxValue)
+        .First();
+
+    private static void CheckAssemblyModel(string folder)
+    {
+        CheckProductionModel(folder);
+        ComponentRow Part(int index = 0) => new ComponentRow
+        {
+            Kind = ComponentKind.Part, Marking = "АБВГ.123", Name = "Скоба/левая",
+            FileName = Path.Combine(folder, "parts", "скоба.m3d"), Embodiment = index, Unfold = true, Sheet = true,
+            Material = "Лист$d3х1000х2000 ГОСТ 19903-2015;08Х18Н10(AISI 304) ГОСТ 5582-75$"
+        };
+        var data = new AssemblyComposition();
+        var root = data.Add(new ComponentRow { Kind = ComponentKind.Product, Name = "Корпус", Marking = "ТСТ.100" });
+        var branch = data.Add(new ComponentRow { Kind = ComponentKind.Assembly, Name = "Узел 1", Quantity = 2 }, root);
+        var leaf = data.Add(Part(), branch);
+        data.Add(Part(), branch);
+        var second = Part();
+        second.FileName = second.FileName.ToUpperInvariant();
+        var direct = data.Add(second, root);
+        data.Add(Part(1), root);
+        var other = Part();
+        other.FileName = Path.Combine(folder, "copy", "скоба.m3d");
+        data.Add(other, root);
+        Check(data.Rows.Count == 5 && leaf.Item == direct.Item && leaf.Item.Quantity == 3 &&
+            leaf.InParent == 1 && direct.InParent == 1 && branch.InParent == 2 && leaf.Depth == 2,
+            "Hierarchy, quantities or embodiments");
+        Check(ExportFiles.ProductFolder(folder, data.Product) == Path.Combine(folder, "ТСТ.100 Корпус") &&
+            ExportFiles.ProductFolder(Path.Combine(folder, "ТСТ.100 Корпус"), data.Product) == Path.Combine(folder, "ТСТ.100 Корпус"),
+            "Default export folder");
+        Reject(() => data.CheckCurrent(new AssemblyComposition()));
+        var stale = new AssemblyComposition();
+        foreach (var item in data.Rows) stale.Add(item);
+        stale.Reference++;
+        Reject(() => data.CheckCurrent(stale));
+        var missing = Part();
+        missing.Problem = "Нет файла";
+        Check(!new ExportChoice(missing, true, true).Selected && !new ExportChoice(data.Product, false, true).Selected,
+            "Incorrect format availability");
+        var pipe = new ComponentRow { Kind = ComponentKind.Body, Name = "Труба", Marking = "ТСТ.101",
+            Material = "Труба$d57x3,5 ГОСТ 8732-78;08Х18Н10(AISI 304) ГОСТ 8731-74$", Quantity = 2 };
+        Check(pipe.CanIges && !pipe.CanDxf && ExportFiles.Stem(pipe) ==
+            "Труба 57х3,5 _ 08Х18Н10 (AISI 304) _ ТСТ.101 _ Труба _ 2 шт", "Round tube name");
+        var cylinder = new ComponentRow { Kind = ComponentKind.Part, Name = "Втулка", Marking = "Т.002",
+            Material = pipe.Material, TubeFeatures = (2, 1) };
+        Check(!pipe.RoundPart && cylinder.RoundPart && cylinder.AvailableOptions == ExportOptions.Tube &&
+            new ExportChoice(cylinder, true, false, ExportOptions.Sheet | ExportOptions.RemoveThreads).Options ==
+                ExportOptions.RemoveThreads && !new ProductMaterial("Труба 40х20х2").RoundPipe &&
+            new ProductMaterial("Труба 76×6").AxialLength(68, 200, 68, true) == "200,0" &&
+            new ProductMaterial("Труба 60.3 x 3").RoundPipe, "Pipe options and machined diameter");
+        var lengthStock = new ProductMaterial("Труба 76х6х2000 кр-04Х18Н10(ЭИ842, ЭП550) ГОСТ 9940-81");
+        Check(lengthStock.RoundPipe && lengthStock.Stock == "Труба 76х6" &&
+            lengthStock.Grade == "04Х18Н10 (ЭИ842, ЭП550)" && lengthStock.AxialLength(68, 68, 200, true) == "200,0" &&
+            !new ProductMaterial("Труба 100х30х3").RoundPipe && !new ProductMaterial("Труба 50х50х3").RoundPipe,
+            "Stock length mistaken for a rectangular profile or model length");
+        pipe.Material = "Труба 50х50х3 08Х18Н10 (AISI 304)";
+        Check(ExportFiles.Stem(pipe) == "Труба 50х50х3 _ 08Х18Н10 (AISI 304) _ ТСТ.101 _ Труба _ 2 шт",
+            "Profile tube name");
+        data.Add(pipe, root);
+        Check(!data.Product.CanIges && !branch.Item.CanIges && !leaf.Item.CanIges && leaf.Item.CanDxf &&
+            ExportFiles.Stem(leaf.Item) == "Лист 3 _ 08Х18Н10 (AISI 304) _ АБВГ.123 _ Скоба_левая _ 3 шт",
+            "Sheet export format");
+        Check(ExportFiles.Stem(new ComponentRow { Kind = ComponentKind.Product, Name = "CON." }) == "_CON", "Unsafe folder");
+        var numbered = Part();
+        numbered.Marking = "МД.001-01 ЭМД";
+        Check(ExportFiles.Stem(numbered).Contains(" _ МД.001-01 _ ") && numbered.Marking.EndsWith("ЭМД") &&
+            ExportFiles.WithoutCode("ТСТ.101МД") == "ТСТ.101" &&
+            ExportFiles.WithoutCode("ТСТ.101-02 МД") == "ТСТ.101-02" &&
+            ExportFiles.WithoutCode("МД.001-02 А") == "МД.001-02 А" &&
+            ExportFiles.Stem(new ComponentRow { Kind = ComponentKind.Product, Name = "Блок",
+                Marking = "ТСТ.100 ЭСБ" }) == "ТСТ.100 Блок", "Document suffix removal");
+        numbered.ModelNumber = "МД.001-01";
+        numbered.Marking = "МД.001-01 КОД";
+        Check(numbered.ExportMarking == numbered.ModelNumber, "KOMPAS document code");
+        Check(ProductMaterial.Dimension(2.15) == "2,2" && ProductMaterial.Mm(2.157) == "2,157",
+            "Only displayed dimensions should be rounded");
+        var plate = Part();
+        plate.Material = "Лист рифленый-квинтет АМГ2Н2Р 3х1000х2000 ГОСТ 21631-2023";
+        plate.ModelThickness = 1;
+        Check(plate.Spec.ShortName == "Лист 3 АМГ2Н2Р" && plate.Warning.Length > 0, "Plain material or warning");
+        plate.Material = "Прокладка лист 3";
+        Check(!plate.CanIges && !plate.CanDxf, "Non-stock geometry offered for cutting");
+
+        string stem = ExportFiles.AvailableBase(folder, Part());
+        var result = new ExportResult();
+        var dxf = new CuttingDxf();
+        dxf.Line(0, 0, 10, 0);
+        Reject(() => dxf.Save(stem + ".dxf"));
+        dxf.Arc(5, 0, 5, 180, 0, true);
+        dxf.Circle(5, 2, 1.25);
+        dxf.Bend(3, 0, 3, 4);
+        ExportFiles.Write(result, stem + ".dxf", dxf.Save);
+        string contents = File.ReadAllText(stem + ".dxf").Replace("\r", "");
+        Check(contents.Contains("\n50\n0\n51\n180\n") && contents.Contains("\n40\n1.25\n") &&
+            contents.Contains("$INSUNITS\n70\n4\n") && contents.Contains("\n8\nBEND\n6\nK5LT_CHAIN_LINE_WITH_2_POINTS\n62\n7\n370\n35\n") &&
+            contents.Contains("\n8\n0\n6\nK5LT_BASIC\n62\n150\n420\n33023\n370\n70\n") && contents.EndsWith("0\nEOF\n"), "DXF units, arc or decimal format");
+        Check(ExportFiles.AvailableBase(folder, Part()) == stem + " (2)", "Existing file not protected");
+        ExportFiles.Write(result, stem + ".dxf", file => File.WriteAllText(file, "collision"));
+        ExportFiles.Write(result, stem + ".igs", file => File.WriteAllText(file, "PK invalid IGES"));
+        Check(result.Files.Count == 1 && result.Errors.Count == 2 && !File.Exists(stem + ".igs") &&
+            File.ReadAllText(stem + ".dxf").Replace("\r", "") == contents, "Overwritten or partial output");
+        File.Delete(stem + ".dxf");
+        using var page = new AssemblyPage();
+        page.Display(data);
+        var grid = Descendants(page).OfType<DataGridView>().Single();
+        var repeated = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is ComponentNode node && node.Item == leaf.Item).ToList();
+        var groups = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is int).Select(r => r.Cells["name"].Value);
+        Check(groups.SequenceEqual(new[] { "Сборочные единицы", "Детали", "Детали" }), "Specification headings");
+        Check(leaf.Item.FullMaterial == "Лист 3х1000х2000 ГОСТ 19903-2015\n08Х18Н10(AISI 304) ГОСТ 5582-75",
+            "Material lost the specification or dimensions");
+        Check(grid.Rows.Count == 10 && grid.Rows[0].Cells[0].ReadOnly && repeated.Count == 2 &&
+            grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[0].Value is not true), "Initial export selection");
+        repeated[1].Cells[0].Value = true;
+        Check(repeated[0].Cells[0].Value is true, "Repeated selection did not propagate");
+        repeated[0].Cells["marking"].Value = true;
+        Check(repeated[1].Cells["marking"].Value is true && repeated[0].Cells["angles"].Value is false &&
+            grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is not ComponentNode n || !n.Item.CanDxf)
+                .All(r => r.Cells["angles"].ReadOnly && r.Cells["marking"].ReadOnly && r.Cells["frw"].ReadOnly),
+            "DXF settings must follow repeated positions and stay unavailable on non-sheets");
+        Check(new ExportChoice(pipe, true, true, ExportOptions.Mark).Options == ExportOptions.None, "Marking on pipe");
+        using var form = new Form { Opacity = 0, ShowInTaskbar = false, ClientSize = new Size(1490, 750) };
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        form.Controls.Add(tabs);
+        tabs.TabPages.Add(page);
+        var preview = Descendants(page).OfType<AssemblyPreview>().Single();
+        preview.Paused = true;
+        form.Show();
+        Application.DoEvents();
+        var dimensions = preview.Controls.OfType<CheckBox>().Single(c => c.Text == "Показывать размеры");
+        var flatButton = preview.Controls.OfType<Button>().Single(c => c.Text == "Развёртка");
+        grid.CurrentCell = repeated[0].Cells["name"];
+        Check(!dimensions.Visible && flatButton.Visible, "Dimension control outside flat view");
+        flatButton.PerformClick();
+        Check(dimensions.Visible && dimensions.Checked, "Dimensions must be visible by default");
+        dimensions.Checked = false;
+        grid.CurrentCell = grid.Rows[0].Cells["name"];
+        Check(!dimensions.Visible, "Dimension control on assembly");
+        grid.CurrentCell = repeated[1].Cells["name"];
+        Check(dimensions.Visible && !dimensions.Checked && repeated[1].Cells["marking"].Value is true,
+            "Changing component reset preview preference or changed export options");
+        preview.Controls.OfType<Button>().Single(c => c.Text == "Модель").PerformClick();
+        Check(!dimensions.Visible, "Dimension control in 3D mode");
+        ClickHeader(grid, "select");
+        Check(grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[0].ReadOnly || r.Cells[0].Value is true), "Check all in header");
+        ClickHeader(grid, "select");
+        Check(grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[0].Value is false), "Clear all in header");
+        CheckAssemblyMenus(form, page);
+        foreach (string name in new[] { "select", "angles", "marking", "frw" })
+        {
+            var header = grid.Columns[name].HeaderCell;
+            var menu = header.ContextMenuStrip;
+            Check(menu.Items[1].Text == "Выбрать все" && menu.Items[2].Text == "Снять все", "Missing commands");
+            menu.Items[1].PerformClick();
+            Check(grid.Rows.Cast<DataGridViewRow>().All(r => (r.Cells[name].Value is true) != r.Cells[name].ReadOnly),
+                "Header menu mass selection " + name);
+            menu.Items[2].PerformClick();
+            Check(grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[name].Value is not true) &&
+                header.ToolTipText.Length < 200, "Header menu mass clearing " + name);
+        }
+        repeated[0].Cells[0].Value = true;
+        var previousOrder = grid.Rows.Cast<DataGridViewRow>().ToArray();
+        foreach (string column in new[] { "name", "drawing", "material", "result", "mark" })
+        {
+            ClickHeader(grid, column);
+            Check(grid.Columns[column].HeaderCell.SortGlyphDirection == SortOrder.Ascending, "Ascending " + column);
+            ClickHeader(grid, column);
+            Check(grid.Columns[column].HeaderCell.SortGlyphDirection == SortOrder.Descending, "Descending " + column);
+            ClickHeader(grid, column);
+            Check(grid.Rows.Cast<DataGridViewRow>().SequenceEqual(previousOrder), "Reset " + column);
+        }
+        form.Hide();
+        var purchased = new ComponentRow
+        {
+            Kind = ComponentKind.Assembly, SectionName = "Прочие изделия", Name = "Покупной узел"
+        };
+        Check(purchased.Purchased && purchased.Section == SpecificationSection.Other &&
+            !purchased.CanDxf && !purchased.CanIges, "Purchased assembly");
+        Check(!grid.Columns.Contains("format") && !grid.Columns.Contains("zone") && grid.Columns.Contains("drawing"),
+            "Specification columns");
+        purchased.Standard = true;
+        purchased.Material = "Сталь";
+        Check(purchased.FullMaterial == "" && purchased.TypeName == "Прочее изделие",
+            "Explicit specification section must override the library flag");
+        var query = Descendants(page).OfType<TextBox>().Single(t => t.AccessibleName == "Поиск по дереву");
+        query.Text = "скобА  19903";
+        Check(repeated.All(r => r.Visible) && grid.Rows[0].Visible && grid.Rows[2].Visible,
+            "Search did not include the parent branch");
+        query.Text = "zz-no-such-material";
+        Check(grid.Rows.Cast<DataGridViewRow>().All(r => !r.Visible), "Unrelated rows in search");
+        query.Clear();
+        Check(repeated.All(r => r.Visible && r.Cells[0].Value is true), "Search lost selection");
+        var material = new ComponentRow { Kind = ComponentKind.Part, SectionName = "Материалы", Name = "Утеплитель",
+            Material = "Наполнитель", Amount = MaterialAmount.FromModel(812.3456, 0, 12345.4, 0), Quantity = 2 };
+        Check(material.CountText(2, false) == "1,6247 кг" && material.CountText(2, true) == "0,024691 м³" &&
+            MaterialAmount.FromModel(1, 2, 1, 2).Format(1, true) == "0,001 м³" &&
+            MaterialAmount.FromModel(1, 2, 1, 2).Format(1, false) == "1000 кг" &&
+            MaterialAmount.FromModel(1, 1, 2, 1).Format(1, true) == "0,000000002 м³" &&
+            MaterialAmount.FromModel(null, 0, 1, 3).Format(3, true) == "3 м³" &&
+            default(MaterialAmount).Format(1, false) == "н/д", "Mass and volume conversion");
+        data.Add(material, branch);
+        page.Display(data);
+        var mat = grid.Rows.Cast<DataGridViewRow>().Single(r => r.Tag is ComponentNode n && n.Item == material);
+        Check(mat.Cells["local"].Value.Equals("0,8123 кг") && mat.Cells["qty"].Value.Equals("1,6247 кг"), "Mass in UI");
+        Descendants(page).OfType<ComboBox>().Single(c => c.AccessibleName == "Единицы раздела Материалы").SelectedIndex = 1;
+        Check(mat.Cells["local"].Value.Equals("0,012345 м³") && mat.Cells["qty"].Value.Equals("0,024691 м³"),
+            "Volume in UI");
+        data.Add(new ComponentRow { Kind = ComponentKind.Part, SectionName = "Материалы", Name = "Вставка",
+            Material = "Наполнитель", Amount = new MaterialAmount(.25, .005) }, root);
+        Check(data.MaterialTotal(material).Format(1, true) == "0,029691 м³", "Total across different local solids");
+        data.Add(cylinder, root);
+        var chamferOnly = new ComponentRow { Kind = ComponentKind.Part, Name = "Кольцо",
+            Material = "Труба 60,3х3", TubeFeatures = (1, 0) };
+        data.Add(chamferOnly, root);
+        page.Display(data);
+        var modes = Descendants(page).OfType<ComboBox>().Single(c => c.AccessibleName == "Вид таблицы");
+        var assemblyGrid = (AssemblyGrid)grid;
+        DataGridViewRow[] Occurrences(ComponentRow item) => grid.Rows.Cast<DataGridViewRow>()
+            .Where(r => r.Tag is ComponentNode n && n.Item == item).ToArray();
+        Check(grid.Columns["threads"].Visible && grid.Columns["chamfers"].Visible &&
+            Occurrences(chamferOnly).Single().Cells["threads"].ReadOnly &&
+            Occurrences(pipe).Single().Cells["chamfers"].ReadOnly, "Feature availability");
+        var firstTube = Occurrences(cylinder).Single();
+        firstTube.Cells["threads"].Value = true;
+        firstTube.Cells["select"].Value = true;
+        grid.CurrentCell = firstTube.Cells["mark"];
+        Check(assemblyGrid.CopyValue(false) == "Т.002" && assemblyGrid.CopyValue(true).Contains("\tТ.002\t") &&
+            assemblyGrid.GetClipboardContent().GetText() == "Т.002" && grid.CurrentRow.ContextMenuStrip != null,
+            "Single cell and row copy");
+        grid.CurrentCell = Occurrences(branch.Item)[0].Cells["name"];
+        Check(assemblyGrid.CopyValue(false) == "Узел 1", "Copied a decorative tree arrow");
+        query.Text = "Скоба";
+        grid.Columns["select"].HeaderCell.ContextMenuStrip.Items[4].PerformClick();
+        modes.SelectedIndex = 1;
+        Check(grid.Rows.Count == data.Rows.Count - 1 && !grid.Columns["local"].Visible &&
+            grid.Rows.Cast<DataGridViewRow>().All(r => r.Tag is ComponentNode n && r.Cells["name"].Value.Equals(n.Item.Name)) &&
+            Occurrences(leaf.Item).Single().Cells["qty"].Value.Equals("3") &&
+            Occurrences(leaf.Item).Single().Cells[0].Value is true && Occurrences(cylinder).Single().Cells[0].Value is true &&
+            !Occurrences(cylinder).Single().Visible && Occurrences(pipe).Single().Cells[0].Value is false,
+            "Flat composition or filtered selection");
+        query.Clear();
+        modes.SelectedIndex = 0;
+        Check(Occurrences(leaf.Item).Length == 2 && Occurrences(leaf.Item).All(r => r.Cells[0].Value is true) &&
+            Occurrences(cylinder).Single().Cells["threads"].Value is true && grid.Columns["local"].Visible,
+            "Options and occurrences after switching views");
+        foreach (var (dx, dy) in new[] { (2, 0), (0, 7), (3, 4), (-5, 7) })
+        {
+            var (x, y) = KompasAssembly.BendBaseline(dx, dy);
+            Check((x,y) == KompasAssembly.BendBaseline(-dx, -dy) && Math.Abs(x * dx + y * dy) < 1e-8 &&
+                Math.Abs(x*x + y*y - 1) < 1e-8 && (dx != 0 || x == 1), "Arrow orientation");
+        }
+        Check(new ProductMaterial("Труба 89х3,5").AxialLength(89, 50, 89) == "50,0" &&
+            new ProductMaterial("Труба 50х30х2").AxialLength(30, 50, 112.5) == "112,5" &&
+            new ProductMaterial("Труба 50х30х2").AxialLength(45, 60, 76) == "", "Tube profile axes");
+        static CuttingDxf Blank(double width, double height)
+        {
+            var part = new CuttingDxf();
+            part.Line(0, 0, width, 0);
+            part.Line(width, 0, width, height);
+            part.Line(width, height, 0, height);
+            part.Line(0, height, 0, 0);
+            return part;
+        }
+        static string Measures(CuttingDxf flat) =>
+            string.Join(" / ", new SheetDimensions(flat).Tracks.Select(t =>
+                string.Join(" ", t.Spans.Select(span => span.Text))));
+        var bracket = Blank(61.597344572, 25);
+        bracket.Bend(33.298672286, 25, 33.298672286, 0);
+        bracket.Bend(75, 0, 75, 8, arrow: true);
+        bracket.Circle(38, 12, 3);
+        bracket.Save(stem + ".dxf");
+        var before = File.ReadAllBytes(stem + ".dxf");
+        File.Delete(stem + ".dxf");
+        Check(Measures(bracket) == "28,3 / 61,6 / 25,0", "Shortest offset to outside edge, ignoring hole and arrow");
+        Check(new SheetDimensions(bracket.Geometry,new[]{0d,0,0,25}).Tracks.First().Spans.Single().Text == "33,3",
+            "Manual datum on the opposite edge");
+        bracket.Save(stem + ".dxf");
+        Check(before.SequenceEqual(File.ReadAllBytes(stem + ".dxf")), "Dimensions changed production DXF");
+        File.Delete(stem + ".dxf");
+        var channel = Blank(100, 80);
+        channel.Bend(85, 0, 85, 80);
+        channel.Bend(15, 0, 15, 30);
+        channel.Bend(15, 80, 15, 40);
+        channel.Bend(40, 80, 40, 0);
+        channel.Bend(0, 69.875, 100, 69.875);
+        Check(Measures(channel) == "15,0 25,0 45,0 15,0 / 40,0 / 100,0 / 10,1 / 80,0",
+            "Pitch, reversed and split axes, direct interior offsets and perpendicular families");
+        var narrow = Blank(36.25, 500);
+        narrow.Bend(11.25, 0, 11.25, 500);
+        Check(Measures(narrow) == "11,3 / 36,3 / 500,0", "Preview rounding");
+        var diagonal = Blank(100, 100);
+        diagonal.Bend(0, 20, 80, 100);
+        diagonal.Bend(100, 80, 20, 0);
+        Check(Measures(diagonal) == "100,0 / 100,0 / 56,6 28,3 56,6", "Oblique pitch must be perpendicular");
+        var stepped = new CuttingDxf();
+        stepped.Line(0, 0, 100, 0);
+        stepped.Line(100, 0, 100, 20);
+        stepped.Line(100, 20, 60, 20);
+        stepped.Line(60, 20, 60, 80);
+        stepped.Line(60, 80, 0, 80);
+        stepped.Line(0, 80, 0, 0);
+        stepped.Bend(52, 20, 52, 80);
+        Check(Measures(stepped) == "8,0 / 100,0 / 80,0", "Edge of the flange at the bend");
+        var glyph = new[] { new CuttingDxf.Curve("SPLINE", CuttingDxf.Thin,
+            new[] { 0d, 0, 20, 0, 20, 3.5, 0, 3.5, 0, 0 }, Enumerable.Repeat(1d, 5).ToArray(),
+            new[] { 0d, 0, 1, 2, 3, 4, 4 }) };
+        var unobstructed = Blank(70, 40);
+        Check(new SheetLayout(unobstructed).Place(unobstructed, glyph)!.Contains("· 0°") &&
+            unobstructed.Geometry.Last().Points[0] == 48.5 && unobstructed.Geometry.Last().Points[1] == 1.5,
+            "Expected lower right corner");
+        var folded = Blank(70, 40);
+        folded.Bend(55, 0, 55, 40);
+        Check(new SheetLayout(folded).Place(folded, glyph)!.Contains("90°") &&
+            folded.Geometry.Last().Marking && new SheetLayout(folded).Dimensions == "70,0 × 40,0", "Turn near bend");
+        var pierced = Blank(70, 40);
+        pierced.Circle(63, 3, 1);
+        new SheetLayout(pierced).Place(pierced, glyph);
+        var origin = pierced.Geometry.Last().Points;
+        Check(origin[1] >= 5.49 || origin[0] + 20 < 62, "Mark crosses a hole");
+        var small = Blank(18, 6);
+        Check(new SheetLayout(small).Place(small, glyph)!.Contains("2,5 мм"), "Minimum lettering size");
+        var tiny = Blank(10, 6);
+        Check(new SheetLayout(tiny).Place(tiny, glyph) == null && tiny.Geometry.Count == 4, "No space for marking");
+        var output = new CuttingDxf();
+        output.Bend(-5, 0, 5, 0, arrow: true);
+        output.Spline(new[] { 1d, 2, 4, 5, 1, 2 }, new[] { 1d, 1, 1 }, new[] { 0d, 0, 0, 1, 1, 1 }, true);
+        Reject(() => output.Save(stem + ".dxf"));
+        output.Circle(0, 0, 10);
+        output.Save(stem + ".dxf");
+        Check(File.ReadAllLines(stem + ".dxf").Count(s => s == "BEND_ANGLES") == 3 && output.Closed,
+            "Annotation must be separate from cutting edges");
+        File.Delete(stem + ".dxf");
+        File.WriteAllText(stem + ".frw", "existing");
+        Check(ExportFiles.AvailableBase(folder, Part()) == stem + " (2)", "Existing fragment must protect the pair");
+        File.Delete(stem + ".frw");
+        Console.WriteLine("PASS: assembly grouping, embodiments, DXF, safe output and format selection.");
+    }
+
+    // Explicitly require the named active A3D, including its actual external references.
+    private static void CheckAssemblyCad(string output, string expectedPath)
+    {
+        Control.CheckForIllegalCrossThreadCalls = true;
+        var scratch = Directory.CreateDirectory(Path.Combine(output, "test-" + Guid.NewGuid().ToString("N")));
+        using var app = KompasDrawing.ConnectApplication();
+        using var assembly = app.RequireObject("ActiveDocument");
+        Check(string.Equals(assembly.Get<string>("PathName"), expectedPath, StringComparison.OrdinalIgnoreCase),
+            "Activate the requested assembly before starting the test.");
+        using var docs = app.RequireObject("Documents");
+        int count = docs.GetInt("Count"), messages = app.GetInt("HideMessage");
+        bool changed = assembly.GetBool("Changed");
+        using var engine = new KompasAssembly();
+        var data = engine.Read(default);
+        var inputs = data.Rows.Where(r => File.Exists(r.FileName)).Select(r => r.FileName).Distinct()
+            .ToDictionary(path => path, File.GetLastWriteTimeUtc);
+        var expected = data.Rows.Where(r => r.CanDxf || r.CanIges).ToArray();
+        foreach (var r in data.Rows.Where(r => r.Spec.Sheet && !r.CanDxf))
+            Console.WriteLine($"Skipped {r.Description} {r.Status} {r.FileName}");
+        Check(expected.Any(r => r.CanDxf) && expected.Any(r => r.CanIges), "Need sheets and pipes to test both formats");
+        Console.WriteLine($"{data.Product.Description} — {expected.Count(r => r.CanDxf)} DXF, {expected.Count(r => r.CanIges)} IGES");
+        using var form = new MainForm(new PreferencesStore(Path.Combine(scratch.FullName, "settings.json")),
+            new CatalogStore(Path.Combine(scratch.FullName, "catalog.json"))) { Opacity = 0, ShowInTaskbar = false };
+        form.Show();
+        Application.DoEvents();
+        var tabs = Descendants(form).OfType<WorkspaceTabs>().Single();
+        var page = tabs.TabPages.OfType<AssemblyPage>().Single();
+        var grid = Descendants(page).OfType<DataGridView>().Single();
+        grid.DataError += (_, e) => throw new InvalidOperationException($"Grid error {e.RowIndex}, {e.ColumnIndex}", e.Exception);
+        void Wait()
+        {
+            var elapsed = Stopwatch.StartNew();
+            while (page.Busy && elapsed.Elapsed.TotalSeconds < 300) { Application.DoEvents(); Thread.Sleep(10); }
+            Application.DoEvents();
+            Check(!page.Busy, "Timed out waiting for KOMPAS");
+        }
+        void Capture(string name, int width, int height)
+        {
+            form.ClientSize = new Size(form.Dp(width), form.Dp(height));
+            Application.DoEvents();
+            var root = form.Controls[0];
+            var updates = Descendants(form).OfType<Button>().Single(b => b.Name == "updates");
+            Check(tabs.GetTabRect(1).Right + tabs.Left < updates.Left, "Updates cover assembly tab");
+            using var image = new Bitmap(root.Width, root.Height);
+            using (var g = Graphics.FromImage(image)) g.Clear(root.BackColor);
+            foreach (Control control in root.Controls.Cast<Control>().Reverse().Where(c => c.Visible))
+                control.DrawToBitmap(image, control.Bounds);
+            image.Save(Path.Combine(output, name + ".png"));
+        }
+        tabs.SelectedTab = page;
+        Wait();
+        var preview = Descendants(page).OfType<AssemblyPreview>().Single();
+        void Preview(bool live)
+        {
+            Check(preview.AccessibleDescription == ((ComponentNode)grid.CurrentRow.Tag).Item.Description,
+                "Preview points to a different component: " + preview.AccessibleDescription);
+            var elapsed = Stopwatch.StartNew();
+            while (!(live ? preview.Interactive : preview.Ready) && elapsed.Elapsed.TotalSeconds < 50)
+            { Application.DoEvents(); Thread.Sleep(15); }
+            if (!(live ? preview.Interactive : preview.Ready)) Capture("preview-failed", 1350, 800);
+            Check(live ? preview.Interactive : preview.Ready, "Preview unavailable: " + preview.AccessibleDescription);
+            Application.DoEvents();
+        }
+        void ExercisePage()
+        {
+            Preview(true);
+            Capture("assembly-before", 1260, 760);
+            void Drag(Control surface, int dx, int dy, bool pan = false)
+            {
+                int x = surface.Width / 2, y = surface.Height / 2;
+                int down = surface != preview ? 0x201 : pan ? 0x207 : 0x204;
+                var key = new IntPtr(surface != preview ? 1 : pan ? 16 : 2);
+                int initial = surface.Left;
+                IntPtr PointAt(int k) => new IntPtr(((y + dy * k / 5) << 16) | (x + initial - surface.Left + dx * k / 5 & 0xffff));
+                PreviewInput(surface.Handle, down, key, PointAt(0));
+                for (int i = 1; i <= 5; i++)
+                {
+                    PreviewInput(surface.Handle, 0x200, key, PointAt(i));
+                    surface.Update();
+                }
+                PreviewInput(surface.Handle, down + 1, IntPtr.Zero, PointAt(5));
+                Thread.Sleep(145);
+                Application.DoEvents();
+            }
+            Capture("assembly-product", 1450, 825);
+            Command("Расширить").PerformClick();
+            Check(preview.Width > grid.Parent.Width * .92 && preview.Height > page.Height * .9 && !grid.Visible,
+                "Preview did not expand");
+            var spin = Stopwatch.StartNew();
+            Drag(preview, 95, 25);
+            Console.WriteLine("Five frames of rotation including 145ms settling: " + spin.ElapsedMilliseconds);
+            Capture("product-rotated", 1450, 825);
+            Command("К дереву").PerformClick();
+            Check(grid.Visible, "Tree did not return");
+            if (page.Measuring)
+            {
+                tabs.SelectedIndex = 0;
+                var pause = Stopwatch.StartNew();
+                while (page.Measuring && pause.Elapsed.TotalSeconds < 60) { Application.DoEvents(); Thread.Sleep(10); }
+                Check(tabs.SelectedIndex == 0 && assembly.GetBool("Active") && app.GetInt("HideMessage") == messages,
+                    "Drawing tab received a temporary projection");
+                tabs.SelectedTab = page;
+                Application.DoEvents();
+                Preview(true);
+            }
+            Check(grid.Rows.Count >= data.Rows.Count && grid.Enabled, "No assembly in UI. " +
+                string.Join(" ", Descendants(page).OfType<Label>().Select(l => l.Text)));
+            var folder = Descendants(page).OfType<TextBox>().Single(t => t.AccessibleName == "Папка выгрузки");
+            Check(folder.Text == ExportFiles.ProductFolder(Path.GetDirectoryName(expectedPath)!, data.Product), "Default folder");
+            Button Command(string name) => Descendants(page).OfType<Button>().Single(b => b.Text == name);
+            var selected = Command("Выгрузить выбранное");
+            var all = Command($"Выгрузить всё ({expected.Length})");
+            Check(!selected.Enabled && all.Enabled, "Initial actions");
+            var rows = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is ComponentNode).ToList();
+            Check(rows.Select(r => (ComponentNode)r.Tag).All(n => !n.Item.Purchased || n.Children.Count == 0),
+                "Purchased components must not expose subcomponents");
+            Check(rows.All(r => !((ComponentNode)r.Tag).Item.Purchased ||
+                string.IsNullOrEmpty(Convert.ToString(r.Cells["material"].Value))), "Library material");
+            var query = Descendants(page).OfType<TextBox>().Single(t => t.AccessibleName == "Поиск по дереву");
+            var unit = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.Kind == ComponentKind.Assembly);
+            if (unit != null)
+            {
+                grid.CurrentCell = unit.Cells["mark"];
+                Preview(true);
+                Capture("assembly-branch", 1420, 810);
+            }
+            var wall = rows.FirstOrDefault(r => r.Tag is ComponentNode n && n.Item.CanDxf && n.Item.Embodiment != 0)
+                ?? rows.First(r => ((ComponentNode)r.Tag).Item.CanDxf);
+            grid.CurrentCell = wall.Cells["name"];
+            Preview(true);
+            var grip = Descendants(page).Single(c => c.AccessibleName == "Ширина предпросмотра");
+            int widthBefore = preview.Width;
+            Drag(grip, 58, 0);
+            Check(preview.Width == widthBefore + 58, $"Preview divider moved {preview.Width - widthBefore} instead of 58");
+            Capture("wall-before", 1600, 885);
+            Drag(preview, 80, 33);
+            var mouse = preview.PointToScreen(new Point(preview.Width / 2, preview.Height / 2));
+            PreviewInput(preview.Handle, 0x20a, new IntPtr(240 << 16), new IntPtr((mouse.Y << 16) | (mouse.X & 0xffff)));
+            Drag(preview, 30, 16, true);
+            Capture("wall-after", 1600, 885);
+            Command("Вписать").PerformClick();
+            Capture("wall-fit", 1600, 885);
+            PreviewInput(grip.Handle, 0x203, new IntPtr(1), new IntPtr(0));
+            PreviewInput(grip.Handle, 0x202, IntPtr.Zero, IntPtr.Zero);
+            var measuringTime = Stopwatch.StartNew();
+            while (page.Measuring && measuringTime.Elapsed.TotalSeconds < 240) { Application.DoEvents(); Thread.Sleep(10); }
+            Check(!page.Measuring, "Dimensions worker timed out");
+            foreach (var row in rows.Where(r => ((ComponentNode)r.Tag).Item.CanDxf || ((ComponentNode)r.Tag).Item.CanIges))
+            {
+                string value = Convert.ToString(row.Cells["size"].Value)!;
+                Console.WriteLine("Size " + row.Cells["mark"].Value + " " + value + " " + row.Cells["size"].ToolTipText);
+                Check(System.Text.RegularExpressions.Regex.IsMatch(value, @"^\d+,\d( × \d+,\d)?$"),
+                    "Missing or incorrectly rounded size " + row.Cells["mark"].Value);
+            }
+            Capture("assembly-dimensions", 1720, 915);
+            Check(grid.Columns["result"].Displayed, "Result column not on screen at 1720 px");
+            var units = Descendants(page).OfType<ComboBox>().Single(c => c.AccessibleName == "Единицы раздела Материалы");
+            var mat = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.Section == SpecificationSection.Materials);
+            if (mat != null)
+            {
+                query.Text = "Материалы";
+                Preview(true);
+                Capture("assembly-mass", 1420, 810);
+                units.SelectedIndex = 1;
+                Capture("assembly-volume", 1420, 810);
+                units.SelectedIndex = 0;
+                query.Clear();
+            }
+            string[] flags = { "angles", "marking", "frw" };
+            Check(rows.All(r => flags.All(f => r.Cells[f].Value is false)), "Optional annotation or service mode enabled by default");
+            Command("Выбрать все").PerformClick();
+            Check(rows.All(r => (r.Cells[0].Value is true) == !r.Cells[0].ReadOnly), "Select all");
+            ClickHeader(grid, "select");
+            Check(rows.All(r => r.Cells[0].Value is false), "Clear all from selection header");
+            foreach (string f in flags)
+            {
+                ClickHeader(grid, f);
+                Check(rows.All(r => (r.Cells[f].Value is true) == ((ComponentNode)r.Tag).Item.CanDxf),
+                    "Select all in " + f);
+                ClickHeader(grid, f);
+                Check(rows.All(r => r.Cells[f].Value is false), "Clear all in " + f);
+            }
+            var originalRows = grid.Rows.Cast<DataGridViewRow>().ToArray();
+            var focused = grid.CurrentRow;
+            wall.Cells["marking"].Value = true;
+            foreach (var key in new[] { "name", "mark", "material", "drawing", "result" })
+            {
+                foreach (var direction in new[] { SortOrder.Ascending, SortOrder.Descending, SortOrder.None })
+                {
+                    ClickHeader(grid, key);
+                    Check(grid.Columns[key].HeaderCell.SortGlyphDirection == direction &&
+                        grid.CurrentRow == focused && wall.Cells["marking"].Value is true, "Sort lost position or options " + key);
+                    if (direction == SortOrder.None)
+                    {
+                        Check(grid.Rows.Cast<DataGridViewRow>().SequenceEqual(originalRows), "Original order not restored");
+                        continue;
+                    }
+                    var sorted = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is ComponentNode).ToList();
+                    var active = new System.Collections.Generic.List<ComponentNode>();
+                    foreach (var r in sorted)
+                    {
+                        var n = (ComponentNode)r.Tag;
+                        if (active.Count > n.Depth) active.RemoveRange(n.Depth, active.Count - n.Depth);
+                        Check(active.Count == n.Depth && active.LastOrDefault() == n.Parent, "Detached component " + key);
+                        active.Add(n);
+                    }
+                    foreach (var group in sorted.GroupBy(r =>
+                        (((ComponentNode)r.Tag).Parent, ((ComponentNode)r.Tag).Item.Section)))
+                    {
+                        var values = group.Select(r => key == "name" ? ((ComponentNode)r.Tag).Item.Name :
+                            Convert.ToString(r.Cells[key].Value) ?? "").ToList();
+                        var ordered = values.OrderBy(s => s,
+                            StringComparer.Create(System.Globalization.CultureInfo.GetCultureInfo("ru-RU"), true));
+                        Check(values.SequenceEqual(direction == SortOrder.Ascending ? ordered : ordered.Reverse()),
+                            "Wrong order for " + key);
+                    }
+                    if (key == "name" && direction == SortOrder.Ascending)
+                    {
+                        Check(focused.Displayed, "Current component scrolled out of sight after sort");
+                        Capture("assembly-sort", 1720, 915);
+                    }
+                }
+            }
+            wall.Cells["marking"].Value = false;
+            grid.HorizontalScrollingOffset = 0;
+            Command("Свернуть").PerformClick();
+            Check(rows.All(r => r.Visible == (((ComponentNode)r.Tag).Depth <= 1)), "Collapse nested branches");
+            var pipe = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.NoDrawing && ((ComponentNode)r.Tag).Item.CanIges);
+            if (pipe != null && pipe.Cells["mark"].Value is string mark && mark.Length > 0)
+            {
+                query.Text = mark;
+                Check(pipe.Visible && pipe.Cells["drawing"].Value.Equals("БЧ"), "Profile not found in collapsed tree");
+                Preview(true);
+                ClickHeader(grid, "name");
+                Check(grid.CurrentRow == pipe && pipe.Visible, "Sorting changed the matching occurrence");
+                ClickHeader(grid, "name");
+                ClickHeader(grid, "name");
+                Capture("assembly-search", 1320, 735);
+                var pickMatches = Descendants(page).OfType<Button>().Single(b => b.Text.StartsWith("Выбрать найденные"));
+                pickMatches.PerformClick();
+                Check(pipe.Cells["select"].Value is true &&
+                    rows.Where(r => r.Cells["select"].Value is true).All(r => r.Cells["mark"].Value.Equals(mark)),
+                    "Selection of search matches changed hidden items");
+                Command("Снять все").PerformClick();
+                query.Clear();
+                Check(rows.All(r => r.Visible == (((ComponentNode)r.Tag).Depth <= 1)), "Search lost collapse state");
+            }
+            Command("Развернуть").PerformClick();
+            Check(rows.All(r => r.Visible), "Restore nested branches");
+            Command("Все листы").PerformClick();
+            Check(rows.All(r => (r.Cells[0].Value is true) == ((ComponentNode)r.Tag).Item.CanDxf), "Sheet selection");
+            Command("Снять все").PerformClick();
+            var one = rows.First(r => ((ComponentNode)r.Tag).Item.CanIges);
+            one.Cells[0].Value = true;
+            var sheet = rows.First(r => ((ComponentNode)r.Tag).Item.CanDxf);
+            grid.CurrentCell = sheet.Cells["name"];
+            Preview(true);
+            Capture("assembly-sheet", 1050, 780);
+            sheet.Cells[0].Value = true;
+            Check(selected.Enabled, "Selected export disabled");
+            folder.Text = Path.Combine(scratch.FullName, "selected");
+            selected.PerformClick();
+            Wait();
+            Console.WriteLine("Selection: " + string.Join(" ", Descendants(page).OfType<Label>().Select(l => l.Text)));
+            var single = Directory.GetFiles(folder.Text);
+            Check(single.Length == 2 && Path.GetFileName(single.Single(f => f.EndsWith(".igs"))) == ExportFiles.Stem(((ComponentNode)one.Tag).Item) + ".igs",
+                "Selective export duplicated or omitted a pipe");
+            string unmarked = single.Single(f => f.EndsWith(".dxf"));
+            Check(!File.ReadAllText(unmarked).Contains("BEND_ANGLES") && !File.ReadAllText(unmarked).Contains("MARKING"),
+                "Annotations present by default");
+            var second = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.CanDxf &&
+                ((ComponentNode)r.Tag).Item != ((ComponentNode)sheet.Tag).Item);
+            if (second != null)
+            {
+                Command("Снять все").PerformClick();
+                sheet.Cells["select"].Value = true;
+                sheet.Cells["angles"].Value = true;
+                sheet.Cells["frw"].Value = true;
+                second.Cells["select"].Value = true;
+                second.Cells["marking"].Value = true;
+                Capture("assembly-mixed", 1720, 915);
+                Capture("assembly-medium", 1440, 810);
+                folder.Text = Path.Combine(scratch.FullName, "mixed");
+                selected.PerformClick();
+                Wait();
+                string FirstFile(DataGridViewRow r) =>
+                    Path.Combine(folder.Text, ExportFiles.Stem(((ComponentNode)r.Tag).Item));
+                Check(!File.ReadAllText(FirstFile(sheet) + ".dxf").Contains("MARKING") &&
+                    File.Exists(FirstFile(sheet) + ".frw") && !File.Exists(FirstFile(second) + ".frw") &&
+                    !File.ReadAllText(FirstFile(second) + ".dxf").Contains("BEND_ANGLES") &&
+                    File.ReadAllText(FirstFile(second) + ".dxf").Contains("MARKING"),
+                    "Mixed export options leaked between components");
+                Command("Снять все").PerformClick();
+            }
+            foreach (string f in flags)
+                if (rows.Any(r => !r.Cells[f].ReadOnly && r.Cells[f].Value is false)) ClickHeader(grid, f);
+            Check(rows.All(r => flags.All(f => (r.Cells[f].Value is true) == ((ComponentNode)r.Tag).Item.CanDxf)),
+                "Mixed state column toggle");
+            folder.Text = scratch.FullName;
+            all.PerformClick();
+            Wait();
+            grid.CurrentCell = grid.Rows[0].Cells["name"];
+            Preview(true);
+            Capture("assembly", 1810, 910);
+            var purchased = rows.LastOrDefault(r => ((ComponentNode)r.Tag).Item.Section == SpecificationSection.Other);
+            if (purchased != null)
+            {
+                grid.CurrentCell = purchased.Cells["name"];
+                Preview(false);
+                grid.FirstDisplayedScrollingRowIndex = Math.Max(0, purchased.Index - 5);
+                Capture("assembly-library", 1250, 740);
+                grid.FirstDisplayedScrollingRowIndex = 0;
+            }
+            Capture("assembly-narrow", 460, 480);
+            Capture("assembly-wide", 1720, 915);
+            var problem = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.Warning.Length > 0 &&
+                !r.Cells[0].ReadOnly);
+            if (problem != null && data.Rows.Count(r => r.Warning.Length > 0) == 1)
+            {
+                var link = Descendants(page).OfType<LinkLabel>().Single(l => l.Text.Contains("Предупреждений"));
+                Check(link.Visible, "No warning navigation");
+                typeof(LinkLabel).GetMethod("OnLinkClicked", System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance)!.Invoke(link, new object[] { new LinkLabelLinkClickedEventArgs(link.Links[0]) });
+                Check(grid.CurrentRow == problem && problem.Displayed, "Warning did not reveal the component");
+                Preview(true);
+                Capture("warning", 1720, 915);
+            }
+            var sampleSheet = SampleSheet(data);
+            var smallSheet = rows.First(r => ((ComponentNode)r.Tag).Item == sampleSheet);
+            grid.CurrentCell = smallSheet.Cells["name"];
+            Command("Развёртка").PerformClick();
+            Preview(true);
+            Check(preview.Flat && ((ComponentNode)smallSheet.Tag).Item.PreviewProblem == "", "No flat view");
+            Capture("unfold", 1720, 915);
+            Command("Расширить").PerformClick();
+            Capture("unfold-large", 1320, 780);
+            Command("К надписи").PerformClick();
+            Capture("unfold-text", 1320, 780);
+            Command("К дереву").PerformClick();
+            smallSheet.Cells["marking"].Value = false;
+            Preview(true);
+            Check(!Command("К надписи").Visible, "Disabled label still in preview");
+            smallSheet.Cells["marking"].Value = true;
+            Command("Модель").PerformClick();
+            Preview(true);
+            foreach (var row in rows.Where(r => !r.Cells[0].ReadOnly))
+                Console.WriteLine(row.Cells["mark"].Value + " " + row.Cells["result"].ToolTipText.Trim());
+            var modes = Descendants(page).OfType<ComboBox>().Single(c => c.AccessibleName == "Вид таблицы");
+            smallSheet.Cells[0].Value = true;
+            modes.SelectedIndex = 1;
+            var flatRows = grid.Rows.Cast<DataGridViewRow>().ToArray();
+            Check(flatRows.Length == data.Rows.Count - 1 && flatRows.All(r => r.Visible && r.Tag is ComponentNode)
+                && grid.CurrentRow.Cells["select"].Value is true && grid.CurrentRow.Cells["result"].Value.ToString()!.Contains("✓"),
+                "Summary lost position, row or result");
+            ClickHeader(grid, "name");
+            var flatNames = grid.Rows.Cast<DataGridViewRow>().Select(r => (string)r.Cells["name"].Value).ToArray();
+            Check(flatNames.SequenceEqual(flatNames.OrderBy(s => s, StringComparer.Create(
+                System.Globalization.CultureInfo.GetCultureInfo("ru-RU"), true))), "Summary sorting is not global");
+            grid.FirstDisplayedScrollingRowIndex = 0;
+            Capture("summary-sort", 1720, 915);
+            ClickHeader(grid, "name");
+            ClickHeader(grid, "name");
+            Check(grid.Rows.Cast<DataGridViewRow>().SequenceEqual(flatRows), "Default summary order lost");
+            grid.CurrentCell = flatRows[0].Cells["name"];
+            Preview(true);
+            grid.FirstDisplayedScrollingRowIndex = 0;
+            Capture("summary", 1720, 915);
+            query.Text = "Труба";
+            Preview(true);
+            Capture("summary-search", 1440, 830);
+            query.Clear();
+            modes.SelectedIndex = 0;
+            Check(grid.Rows.Cast<DataGridViewRow>().Any(r => r.Tag is int) &&
+                grid.Rows.Cast<DataGridViewRow>().Any(r => r.Cells["select"].Value is true), "Return to specification");
+            Preview(true);
+            var destination = new DirectoryInfo(ExportFiles.ProductFolder(scratch.FullName, data.Product));
+            var checkSheet = ((ComponentNode)smallSheet.Tag).Item;
+            var projected = engine.PreviewSheet(data, checkSheet, ExportOptions.BendAngles | ExportOptions.Mark);
+            string beforeExport = Path.Combine(scratch.FullName, "preview.dxf");
+            projected.Preview!.Save(beforeExport);
+            string exported = Path.Combine(destination.FullName, ExportFiles.Stem(checkSheet) + ".dxf");
+            Check(File.ReadAllBytes(beforeExport).SequenceEqual(File.ReadAllBytes(exported)),
+                "Sheet preview and exported geometry differ");
+            Check(destination.GetFiles("*.igs").Length == expected.Count(r => r.CanIges) &&
+                destination.GetFiles("*.dxf").Length == expected.Count(r => r.CanDxf) &&
+                destination.GetFiles("*.frw").Length == expected.Count(r => r.CanDxf), "Unexpected export counts");
+            foreach (var file in destination.GetFiles("*.igs")) ExportFiles.CheckIges(file.FullName);
+            Check(Command("Отчёт").Enabled && all.Text == $"Выгрузить всё ({expected.Length})", "Progress or report did not finish");
+            CheckImportedDxf(app, docs, assembly, destination, scratch);
+            Check(assembly.GetBool("Active") && assembly.GetBool("Changed") == changed && app.GetInt("HideMessage") == messages,
+                "Source or message mode changed");
+            Check(docs.GetInt("Count") == count, "Hidden documents left open");
+            Check(inputs.All(pair => File.GetLastWriteTimeUtc(pair.Key) == pair.Value), "Source changed on disk");
+            Console.WriteLine("PASS: assembly UI, selective export, all files, DXF roundtrip and sources. " + destination.FullName);
+        }
+        try { ExercisePage(); }
+        finally
+        {
+            // An assertion while the hidden projection is active must still
+            // let the worker close its temporary documents and restore KOMPAS.
+            if (page.Measuring || page.Busy)
+            {
+                page.CancelAndClose();
+                while (page.Measuring || page.Busy) { Application.DoEvents(); Thread.Sleep(10); }
+            }
+        }
+    }
+
+    private static void CheckImportedDxf(ComDispatch app, ComDispatch docs, ComDispatch assembly,
+        DirectoryInfo destination, DirectoryInfo scratch,bool requireBendLabels=true)
+    {
+        string converterPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            @"ASCON\KOMPAS-3D v23\Libs\ImpExp\dwgdxfImp.rtw");
+        using var converter = app.RequireObject("Converter", converterPath);
+        int messages = app.GetInt("HideMessage");
+        var lib = app.GetTypeLibrary();
+        try
+        {
+            app.Set("HideMessage", 2);
+            // The importer assigns document-local style IDs. Calibrate them on
+            // a two-line reference exported by this installation of KOMPAS.
+            string original = Path.Combine(scratch.FullName, "styles.cdw");
+            string reference = Path.ChangeExtension(original, ".dxf");
+            using var export = app.RequireObject("Converter", converterPath.Replace("Imp.rtw", "Exp.rtw"));
+            using (var drawing = (ComDispatch)docs.Call("Add", 1, false)!)
+            {
+                try
+                {
+                    using var d2 = drawing.QueryInterface(ComDispatch.FindInterface(lib, "IKompasDocument2D"));
+                    using var manager = d2.RequireObject("ViewsAndLayersManager");
+                    using var views = manager.RequireObject("Views");
+                    using var view = views.RequireObject("ActiveView");
+                    using var container = view.QueryInterface(ComDispatch.FindInterface(lib, "IDrawingContainer"));
+                    using var lines = container.RequireObject("LineSegments");
+                    foreach (int style in new[] { 1, 8, 2 })
+                    {
+                        using var line = (ComDispatch)lines.Call("Add")!;
+                        line.Set("X1", 0d); line.Set("X2", 100d);
+                        line.Set("Y1", (double)style); line.Set("Y2", (double)style);
+                        line.Set("Style", style);
+                        Check(Convert.ToBoolean(line.Call("Update")), "Cannot create reference lines");
+                    }
+                    drawing.Call("SaveAs", original);
+                }
+                finally
+                {
+                    if (drawing.GetBool("Active")) assembly.Set("Active", true);
+                    drawing.Call("Close", 0);
+                }
+            }
+            Check(Convert.ToInt32(export.Call("Convert", original, reference, 1, false)) == 1, "Cannot export line styles");
+            int basic = 0, bend = 0, thin = 0;
+            foreach (var file in new[] { new FileInfo(reference) }.Concat(destination.GetFiles("*.dxf")).Concat(destination.GetFiles("*.frw")))
+            {
+                string source = file.FullName, target = Path.Combine(scratch.FullName, Guid.NewGuid().ToString("N") + ".cdw");
+                string[] records = File.ReadAllLines(Path.ChangeExtension(source, ".dxf"));
+                int bends = records.Count(s => s == "BEND") - 1; // one layer definition
+                int labels = Math.Max(0, records.Count(s => s == "BEND_ANGLES") - 1);
+                int marks = Math.Max(0, records.Count(s => s == "MARKING") - 1);
+                bool native = source != reference && file.Extension == ".frw";
+                if (source != reference)
+                {
+                    Check(!records.Contains("TEXT") && !records.Contains("MTEXT") &&
+                        (bends == 0 ? labels == 0 : !requireBendLabels || labels > 8 * bends), "Missing bend arrows or text splines");
+                }
+                if (native) target = source;
+                else Check(Convert.ToInt32(converter.Call("Convert", source, target, 0, false)) == 1 && File.Exists(target),
+                    "KOMPAS cannot import " + file.Name);
+                using var doc = (ComDispatch)docs.Call("Open", target, false, true)!;
+                try
+                {
+                    using var model = doc.QueryInterface(ComDispatch.FindInterface(lib, "IKompasDocument2D"));
+                    using var manager = model.RequireObject("ViewsAndLayersManager");
+                    using var views = manager.RequireObject("Views");
+                    using var view = views.RequireObject("View", 0);
+                    using var geometry = view.QueryInterface(ComDispatch.FindInterface(lib, "IDrawingContainer"));
+                    Check(view.Get<double>("Scale") == 1, "DXF scale");
+                    if (source == reference)
+                    {
+                        using var lines = geometry.RequireObject("LineSegments");
+                        for (int i = 0; i < lines.GetInt("Count"); i++)
+                        {
+                            using var line = lines.RequireObject("Item", i);
+                            if (line.Get<double>("Y1") == 1) basic = line.GetInt("Style");
+                            if (line.Get<double>("Y1") == 2) thin = line.GetInt("Style");
+                            if (line.Get<double>("Y1") == 8) bend = line.GetInt("Style");
+                        }
+                        Check(basic != 0 && bend != 0 && thin != 0 && basic != bend && thin != basic && thin != bend, "Indistinguishable reference styles");
+                        Console.WriteLine($"KOMPAS reference styles: {basic}, {bend}");
+                        continue;
+                    }
+                    int found = 0, thinCount = 0;
+                    using var texts = geometry.RequireObject("DrawingTexts");
+                    Check(texts.GetInt("Count") == 0, "Text still present in " + file.Name);
+                    foreach (var entry in new[] { ("LineSegments", "LINE"), ("Circles", "CIRCLE"), ("Arcs", "ARC"), ("Nurbses", "SPLINE") })
+                    {
+                        using var curves = geometry.RequireObject(entry.Item1);
+                        int size = curves.GetInt("Count");
+                        Check(size == records.Count(s => s == entry.Item2), "Changed " + entry.Item2 + " count in " + file.Name);
+                        for (int i = 0; i < size; i++)
+                        {
+                            using var curve = curves.RequireObject("Item", i);
+                            int style = curve.GetInt("Style");
+                            Check(style == (native ? 1 : basic) || style == (native ? 2 : thin) ||
+                                style == (native ? 8 : bend) && entry.Item2 == "LINE", "Unexpected style " + style + " in " + file.Name);
+                            if (style == (native ? 8 : bend)) found++;
+                            if (style == (native ? 2 : thin)) thinCount++;
+                        }
+                    }
+                    Check(found == bends && thinCount == labels + marks, "Lost bend lines or labels in " + file.Name);
+                }
+                finally
+                {
+                    if (doc.GetBool("Active")) assembly.Set("Active", true);
+                    doc.Call("Close", 0);
+                }
+            }
+        }
+        finally
+        {
+            app.Set("HideMessage", messages);
+            Marshal.ReleaseComObject(lib);
+        }
+    }
+}

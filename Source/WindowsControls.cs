@@ -22,10 +22,24 @@ internal sealed class WorkspaceTabs : TabControl
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        FitTabs();
+    }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (IsHandleCreated) FitTabs();
+    }
+
+    private void FitTabs()
+    {
+        Font target = Width < this.Dp(490) ? InterfaceStyle.Strong : InterfaceStyle.Section;
+        if (!Font.Equals(target)) Font = target;
         int width = 0;
         foreach (TabPage page in TabPages)
             width = Math.Max(width, TextRenderer.MeasureText(page.Text, Font).Width);
-        ItemSize = new Size(width + this.Dp(20), this.Dp(42));
+        var size = new Size(width + this.Dp(20), this.Dp(42));
+        if (ItemSize != size) ItemSize = size;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -84,7 +98,13 @@ internal enum CommandStyle { Standard, Accent, Quiet }
 
 internal sealed class CommandButton : Button
 {
-    private readonly CommandStyle style;
+    internal string? CompactGlyph { get; set; }
+    private CommandStyle style;
+    internal CommandStyle Style
+    {
+        get => style;
+        set { if (style != value) { style = value; Invalidate(); } }
+    }
     private readonly string glyph;
     private bool hovered, pressed;
 
@@ -138,12 +158,15 @@ internal sealed class CommandButton : Button
         }
 
         var flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
-        int text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+        bool compact = CompactGlyph != null && Width < GetPreferredSize(Size.Empty).Width;
+        string label = compact ? CompactGlyph! : Text;
+        Font font = compact ? InterfaceStyle.Icons : Font;
+        int text = TextRenderer.MeasureText(label, font, Size.Empty, TextFormatFlags.NoPadding).Width;
         int glyphSpan = glyph.Length == 0 ? 0 : this.Dp(24);
         int x = Math.Max(this.Dp(5), (Width - glyphSpan - text) / 2);
         if (glyph.Length != 0)
             TextRenderer.DrawText(g, glyph, InterfaceStyle.Icons, new Rectangle(x, 0, this.Dp(18), Height), ink, flags | TextFormatFlags.HorizontalCenter);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle(x + glyphSpan, 0, Math.Max(0, Width - x - glyphSpan - this.Dp(4)), Height),
+        TextRenderer.DrawText(g, label, font, new Rectangle(x + glyphSpan, 0, Math.Max(0, Width - x - glyphSpan - this.Dp(4)), Height),
             ink, flags | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues)
         {
