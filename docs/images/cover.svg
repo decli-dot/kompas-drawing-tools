@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="286" viewBox="0 0 1280 286" role="img" aria-labelledby="title desc">
+  <title id="title">Инструменты для КОМПАС-3D v23</title>
+  <desc id="desc">Чертежи, состав изделия и раскрой. Справа показана крышка с двумя отгибами и семью вентиляционными прорезями.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".15">
+      <stop stop-color="#0b2135"/>
+      <stop offset="1" stop-color="#164761"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="1" x2=".8" y2="0">
+      <stop stop-color="#72e0e0"/>
+      <stop offset="1" stop-color="#d6f8ff"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#9ecae1" stroke-opacity=".17"/>
+      <path d="M0 4V0H4M36 0H40V4M0 36V40H4M36 40H40V36" fill="none" stroke="#93cddd" stroke-opacity=".28"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop offset=".33" stop-color="white" stop-opacity="0"/>
+      <stop offset=".75" stop-color="white"/>
+    </linearGradient>
+    <mask id="screen"><rect width="1280" height="286" fill="url(#fade)"/></mask>
+    <rect id="slot" width="31" height="267" y="106" rx="15.5"/>
+    <g id="openings">
+      <use xlink:href="#slot" x="235"/>
+      <use xlink:href="#slot" x="300"/>
+      <use xlink:href="#slot" x="365"/>
+      <use xlink:href="#slot" x="430"/>
+      <use xlink:href="#slot" x="495"/>
+      <use xlink:href="#slot" x="560"/>
+      <use xlink:href="#slot" x="625"/>
+      <circle cx="73" cy="58" r="11"/>
+      <circle cx="73" cy="421" r="11"/>
+      <circle cx="893" cy="58" r="11"/>
+      <circle cx="893" cy="421" r="11"/>
+    </g>
+  </defs>
+  <rect width="1280" height="286" rx="16" fill="url(#bg)"/>
+  <rect width="1280" height="286" rx="16" fill="url(#grid)" mask="url(#screen)"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="58" y="88" fill="#f4fbff" font-weight="600" font-size="47">Инструменты для</text>
+    <text x="55" y="160" fill="#fff" font-size="67" font-weight="700">КОМПАС-3D <tspan fill="#75e4df">v23</tspan></text>
+    <path d="M60 195H111" stroke="#75e4df" stroke-width="4"/>
+    <text x="58" y="239" fill="#d1e6f2" font-size="26">Чертежи · Состав изделия · Раскрой</text>
+  </g>
+  <g fill="none" stroke="#89d5e2" stroke-width="1.4" stroke-linejoin="round">
+    <path d="M682 158 813 81 1224 165 1093 242Z" stroke-dasharray="6 6" opacity=".55"/>
+    <path d="M682 144V112L813 35V66Q813 72 805 77L691 144Q682 149 682 144Z" fill="#3484a2"/>
+    <path d="M1093 196 1224 119V151Q1224 157 1217 161L1102 229Q1093 234 1093 226Z" fill="#2d839c"/>
+    <path d="M682 149 1093 233M813 73 1224 157" stroke-dasharray="4 7" opacity=".45"/>
+  </g>
+  <g transform="matrix(.425 .087 -.2735 .16 813 35)">
+    <rect width="966" height="479" fill="url(#metal)" stroke="#efffff" stroke-width="5"/>
+    <use xlink:href="#openings" fill="#0e4359" stroke="#fff" stroke-width="3"/>
+    <g stroke="#0f7183" stroke-width="4" stroke-dasharray="24 11">
+      <path d="M15 0V479M951 0V479"/>
+    </g>
+  </g>
+  <g fill="none" stroke="#ffc677" stroke-width="2">
+    <circle cx="1177" cy="160" r="4" fill="#ffc677"/>
+    <path d="M1177 160 1214 205H1242"/>
+  </g>
+  <text x="1242" y="233" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-weight="600" font-size="21" fill="#ffd397">2 × 90°</text>
+</svg>
