@@ -1090,6 +1090,13 @@ internal sealed partial class AssemblyPage : TabPage
             int index = 0, files = 0;
             bool ok = true;
             void Status(string value) => Post(() => Message(value));
+            bool KeepThreads(ExportChoice choice) => (bool)Invoke(new Func<bool>(() =>
+                !closeAfter && !token.IsCancellationRequested && ContentDialog.Ask(this,
+                    "Сохранить резьбу в IGES?", choice.Row.Description +
+                    "\r\n\r\nПосле упрощения перекрыт сквозной проход. Файл не создан. " +
+                    "Повторить выгрузку этой детали с сохранением резьбы? " +
+                    (choice.Options.HasFlag(ExportOptions.RemoveChamfers) ? "Удаление фасок останется включённым. " : "") +
+                    "При отмене деталь будет пропущена.", "Повторить с резьбой")));
             var flats = new Dictionary<ComponentRow,ExportResult>();
             session.Export(data, choices, target, token, (choice, result) =>
             {
@@ -1102,9 +1109,19 @@ internal sealed partial class AssemblyPage : TabPage
                 files += result.Files.Count;
                 ok &= result.Errors.Count == 0;
                 int current = index++;
-                Post(() => Progress(current, result));
-            }, order);
-            var requested = all ? settings : choices.ToDictionary(c => c.Row, c => c.Options);
+                bool retried = choices[current].Options != choice.Options;
+                if (retried) settings[choice.Row] = choice.Options;
+                Post(() =>
+                {
+                    if (retried)
+                    {
+                        optionsByItem[choice.Row] = choice.Options;
+                        SyncChecks("threads", choice.Row);
+                    }
+                    Progress(current, result);
+                });
+            }, order, KeepThreads);
+            var requested = all ? settings : choices.ToDictionary(c => c.Row, c => settings[c.Row]);
             var docs = session.InspectProduct(data, requested, order.Report, true, token, Status, flats, order.Cards);
             Status("Расчёт раскроя листов и труб…");
             docs.WriteDocuments(target, order, token, true);

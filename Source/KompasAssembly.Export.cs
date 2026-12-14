@@ -17,7 +17,8 @@ internal enum ExportOptions
 internal sealed partial class KompasAssembly
 {
     internal void Export(AssemblyComposition snapshot, IReadOnlyList<ExportChoice> choices, string folder,
-        CancellationToken token, Action<ExportChoice, ExportResult> completed, ProductionOptions? folders = null)
+        CancellationToken token, Action<ExportChoice, ExportResult> completed, ProductionOptions? folders = null,
+        Func<ExportChoice,bool>? confirmKeepThreads = null)
     {
         using var original = ActiveAssembly();
         snapshot.CheckCurrent(Read(token));
@@ -28,16 +29,36 @@ internal sealed partial class KompasAssembly
             token.ThrowIfCancellationRequested();
             if (!original.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Выгрузка остановлена.");
             var result = new ExportResult();
+            var effective = choice;
             try
             {
                 var row = choice.Row;
                 string dir = folders?.Folder(folder, row) ?? folder;
                 Directory.CreateDirectory(dir);
                 string destination = ExportFiles.AvailableBase(dir, row);
-                ExportComponent(docs, original, choice, destination, result);
+                try { ExportComponent(docs, original, choice, destination, result); }
+                catch (BlockedPassageException) when (choice.Iges && !choice.Dxf &&
+                    choice.Options.HasFlag(ExportOptions.RemoveThreads) && result.Files.Count == 0 && confirmKeepThreads != null)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!confirmKeepThreads(choice)) throw;
+                    token.ThrowIfCancellationRequested();
+                    if (!original.GetBool("Active"))
+                        throw new UserInputException("Активная сборка сменилась. Повтор отменён.");
+                    // Discard measurements of the blocked body. A fresh copy must
+                    // pass the same checks, including the remaining chamfer option.
+                    var retry = new ExportChoice(row, true, false, choice.Options & ~ExportOptions.RemoveThreads);
+                    result = new ExportResult();
+                    ExportComponent(docs, original, retry, ExportFiles.AvailableBase(dir, row), result);
+                    if (result.Files.Count != 0 && result.Errors.Count == 0)
+                    {
+                        effective = retry;
+                        result.Warnings.Add("Резьба сохранена при повторной выгрузке IGES. Её удаление перекрывало проход.");
+                    }
+                }
             }
-            catch (Exception ex) { result.Errors.Add(ex.Message); }
-            completed(choice, result);
+            catch (Exception ex) when (ex is not OperationCanceledException) { result.Errors.Add(ex.Message); }
+            completed(effective, result);
         }
     }
 

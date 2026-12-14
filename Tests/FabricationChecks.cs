@@ -66,11 +66,58 @@ internal static partial class Program
         Check(!row.CanDxf && row.FlatIssue != "", "Conflicting cuts on repeated bodies");
     }
 
+    private static void CheckSpecificationReview(string folder)
+    {
+        var model = new SpecificationRows();
+        var drawing = new SpecificationRows();
+        model.Add(35, "50", "", "ВМ-50", "", "22,4 кг");
+        drawing.Add(35, "50", "", "ВМ-50", "22.4", "кг");
+        Check(!model.Differences(drawing).Any(), "Material amount in the note was missed");
+        drawing.Add(35, "51", "", "ВМ-50", "", "1 кг");
+        Check(model.Differences(drawing).Single().Contains("23,4 кг"), "Note quantity was not accumulated");
+
+        model = new SpecificationRows();
+        drawing = new SpecificationRows();
+        model.Add(30, "3", "T.003$|$|", "Труба", "6", "");
+        drawing.Add(20, "4", "T.003", "Труба", "6", "");
+        string moved = model.Differences(drawing).Single();
+        Check(moved.Contains("30 → CDW 20") && moved.Contains("A3D 6 · CDW 6") && !moved.Contains("нет строки"),
+            "Section mismatch presented as missing parts");
+        model.Add(25,"8","", @"Шайба C 12..\..\Users\Private\part.m3d", "1", "");
+        Check(!string.Join("",model.Differences(drawing)).Contains("Private"), "A path leaked into the report");
+        model.Add(35,"6","","Материал","","лист 20х25");
+        Check(model.Differences(drawing).Any(d => d.Contains("количество не указано") && d.Contains("лист 20х25")),
+            "Free-form note mistaken for a material amount");
+
+        string root = Directory.CreateDirectory(Path.Combine(folder, "spec-fixture")).FullName;
+        void Add(string path)
+        {
+            string file = Path.Combine(root,path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "");
+        }
+        try
+        {
+            Add(@"КД\Бак\Т.001 СБ _ Бак.cdw");
+            Add(@"КД\Т.001-01 _ Исполнение.cdw");
+            Add(@"КД\Т.0010 - Другое.cdw");
+            Add(@"архив\Т.001 - Старая копия.cdw");
+            Add(@"КД\Т.002 _ Крышка.cdw");
+            Add(@"Т.002 - Другая копия.cdw");
+            var index = new SpecificationDrawings();
+            index.Scan(root,default);
+            Check(index.Find("Т.001").Single().EndsWith("СБ _ Бак.cdw") &&
+                index.Find("Т.002").Length == 2 && index.Find("Т.003").Length == 0, "Unsafe CDW search");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void CheckFabrication(string folder)
     {
         CheckSolidProfiles();
         CheckBendSide();
         CheckFlanges(folder);
+        CheckSpecificationReview(folder);
         CheckBlankAndAnalysis(folder);
         foreach (string sign in new[] { "x", "Х", "×", "х", "X" })
         {
@@ -150,6 +197,23 @@ internal static partial class Program
         Check(FlatComparison.Mirrored(left,right) && !FlatComparison.Mirrored(left,left), "Handed versions");
         right.Circle(15,10,4);
         Check(!FlatComparison.Mirrored(left,right), "Additional hole ignored");
+
+        var duplicateBatch = new ProductionBatch(new ComponentRow());
+        ProductionItem Laser(string code, string geometry, CuttingDxf profile, string material = "Лист 3 ГОСТ 19903-2015;08Х18Н10 ГОСТ 7350-77")
+        {
+            var item = new ProductionItem(new ComponentRow { Kind = ComponentKind.Part, Marking = code, Material = material })
+                { Geometry = geometry, Layout = new ExportResult { Preview = profile } };
+            duplicateBatch.Items.Add(item);
+            return item;
+        }
+        var firstCut = Laser("Т.01", "first", left);
+        var sameCut = Laser("Т.02", "second", Folded(1));
+        var otherCut = Laser("Т.03", "third", right);
+        var thicker = Laser("Т.04", "fourth", Folded(1), "Лист 4 ГОСТ 19903-2015;08Х18Н10 ГОСТ 7350-77");
+        duplicateBatch.CheckDuplicates();
+        bool Matched(ProductionItem i) => i.Issues.Any(x => x.StartsWith("Совпадает контур реза"));
+        Check(Matched(firstCut) && Matched(sameCut) && !Matched(otherCut) && !Matched(thicker),
+            "Cut comparison must respect holes and material even when 3D signatures differ");
 
         var a = new SpecificationRows();
         var b = new SpecificationRows();
