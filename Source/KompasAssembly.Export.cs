@@ -172,8 +172,17 @@ internal sealed partial class KompasAssembly
                     {
                         if (scratch == null || !owned || !row.RoundPart || doc.GetBool("ReadOnly"))
                             throw new UserInputException("Для исключения операций нужна временная копия детали.");
-                        if (destination == null) result.Changes = TubeMesh(doc);
+                        var before = TubeMesh(doc);
                         SimplifyTube(model, selected, choice, result);
+                        var after = TubeMesh(doc);
+                        before.CheckPassage(after, options);
+                        if (destination == null)
+                        {
+                            result.Changes = before;
+                            result.Solid = after;
+                            before.HighlightDifference(after);
+                            return;
+                        }
                     }
                     else if (row.RoundPart)
                     {
@@ -184,16 +193,28 @@ internal sealed partial class KompasAssembly
                     {
                         using var rebuilt = model.RequireObject("TopPart");
                         result.Solid = row.RoundPart && scratch != null ? TubeMesh(doc) : SolidMesh(rebuilt, row);
-                        result.Changes?.HighlightDifference(result.Solid);
                         return;
                     }
                     ExportFiles.Write(result, destination + ".igs", path => WriteIges(doc, path));
                 }
                 if (choice.Dxf)
                 {
-                    var flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
+                    CuttingDxf flat;
+                    if (row.Rectangle && row.Plate != null && body != null)
+                    {
+                        // Recheck the actual solid in the source document, including
+                        // exports of cached previews and non-current subassemblies.
+                        var check = row.ForBranch(1);
+                        check.Rectangle = false;
+                        InspectFlatBody(body, check, ReadAmount(body).M3);
+                        if (!check.Rectangle) throw new UserInputException("Контур пластины изменился. Обновите состав.");
+                        flat = row.Plate.Outline();
+                        if (details) result.Solid = SolidMesh(selected, row);
+                        result.Notes.Add("Пластина БЧ · " + row.Plate.Description);
+                    }
+                    else flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
                     var layout = new SheetLayout(flat);
-                    result.Dimensions = layout.Dimensions;
+                    result.Dimensions = row.Plate?.Size ?? layout.Dimensions;
                     if (options.HasFlag(ExportOptions.Mark))
                     {
                         if (string.IsNullOrWhiteSpace(row.ExportMarking))

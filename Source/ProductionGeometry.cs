@@ -10,6 +10,43 @@ internal sealed partial class PreviewMesh
 {
     internal HashSet<int>? ChangedTriangles;
 
+    // Rebuild can cap a bore without changing either the bounding box or the
+    // number of solids. Project the triangles perpendicular to the bore and
+    // test the same line in both meshes. A resize of the bore is allowed.
+    internal void CheckPassage(PreviewMesh rebuilt, ExportOptions options)
+    {
+        var min = Points.Aggregate(Vector3.Min);
+        var max = Points.Aggregate(Vector3.Max);
+        var center = (min + max) / 2;
+        var span = max - min;
+        foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ })
+        {
+            var u = axis == Vector3.UnitX ? Vector3.UnitY : axis == Vector3.UnitY ? Vector3.UnitZ : Vector3.UnitX;
+            var v = Vector3.Cross(axis, u);
+            if (Math.Abs(Vector3.Dot(span, u - v)) > .05) continue;
+            if (Blocked(this) || !Blocked(rebuilt)) continue;
+            string option = options.HasFlag(ExportOptions.RemoveThreads) ? "Без резьб" : "Без фасок";
+            throw new UserInputException($"IGES заблокирован. После упрощения перекрыт сквозной проход. Снимите «{option}» или выгрузите исходную деталь.");
+
+            bool Blocked(PreviewMesh mesh)
+            {
+                double Side(Vector3 a, Vector3 b) => Vector3.Dot(Vector3.Cross(a, b), axis);
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = mesh.Points[mesh.Indices[i]] - center;
+                    var b = mesh.Points[mesh.Indices[i + 1]] - center;
+                    var c = mesh.Points[mesh.Indices[i + 2]] - center;
+                    double ab = Side(a,b), bc = Side(b,c), ca = Side(c,a);
+                    const double eps = 1e-6;
+                    if (Math.Abs(ab + bc + ca) <= eps) continue;
+                    if (Math.Min(ab, Math.Min(bc, ca)) >= -eps ||
+                        Math.Max(ab, Math.Max(bc, ca)) <= eps) return true;
+                }
+                return false;
+            }
+        }
+    }
+
     // Compare only in local component coordinates, independent of the order in
     // which KOMPAS enumerates faces and vertices. Units are micrometres.
     private (long, long, long)[] Triangle(int i, Vector3 origin)
@@ -62,5 +99,53 @@ internal sealed partial class PreviewMesh
         ChangedTriangles = new HashSet<int>();
         for (int i = 0; i < Indices.Count; i += 3)
             if (!final.Contains(Convert.ToBase64String(TriangleKey(i, Vector3.Zero)))) ChangedTriangles.Add(i);
+    }
+}
+
+// A reflected flat pattern is significant even when both source meshes are
+// identical. Compare cuts and fold axes only. Do not infer handedness from
+// labels, unsupported splines or an already symmetric outline.
+internal static class FlatComparison
+{
+    internal static bool Mirrored(CuttingDxf? a, CuttingDxf? b)
+    {
+        if (a == null || b == null) return false;
+        var left = Edges(a);
+        var right = Edges(b);
+        if (left.Length == 0 || left.Length != right.Length ||
+            left.Concat(right).Any(e => e.Kind is not ("LINE" or "CIRCLE" or "ARC"))) return false;
+        var original = Signature(left, 1, 1);
+        bool Same(int x, int y) => original.SequenceEqual(Signature(right, x, y));
+        return !Same(1, 1) && !Same(-1, -1) && (Same(-1, 1) || Same(1, -1));
+    }
+
+    private static CuttingDxf.Curve[] Edges(CuttingDxf flat) => flat.Geometry
+        .Where(c => !c.Marking && c.Style is CuttingDxf.Cut or CuttingDxf.Fold).ToArray();
+
+    private static string[] Signature(CuttingDxf.Curve[] edges, int sx, int sy)
+    {
+        double Min(int i, int sign) => edges.Min(c => sign * (c.Kind != "LINE" ? c.Points[i] :
+            sign > 0 ? Math.Min(c.Points[i], c.Points[i+2]) : Math.Max(c.Points[i], c.Points[i+2])));
+        double x0 = Min(0, sx), y0 = Min(1, sy);
+        long Q(double x) => (long)Math.Round(x * 1000);
+        (long,long) Point(double x, double y) => (Q(sx*x-x0), Q(sy*y-y0));
+        long Angle(double degrees) => (Q((sx < 0 ? 180 : 0) + sx * sy * degrees) % 360000 + 360000) % 360000;
+        string Key(CuttingDxf.Curve curve)
+        {
+            var p = curve.Points;
+            var a = Point(p[0], p[1]);
+            if (curve.Kind == "LINE")
+            {
+                var b = Point(p[2], p[3]);
+                if (a.CompareTo(b) > 0) (a,b) = (b,a);
+                return $"{curve.Style}/{a}/{b}";
+            }
+            string circle = $"{a}/{Q(p[2])}";
+            if (curve.Kind == "CIRCLE") return circle;
+            var start = Angle(p[3]);
+            var end = Angle(p[4]);
+            return sx * sy > 0 ? $"{circle}/{start}/{end}" : $"{circle}/{end}/{start}";
+        }
+        return edges.Select(Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
     }
 }

@@ -57,6 +57,7 @@ internal sealed partial class AssemblyPage
             menu.Items.Add(new ToolStripSeparator());
             string scope = selected.Count == 0 ? "вся сборка" : "выбрано " + selected.Count;
             ActionItem("Восстановить связи…", FindLinks);
+            ActionItem("Сверить спецификации A3D и CDW…", CompareSpecifications);
             ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
             if (composition is { Omitted.Length: >0 } variant)
                 ActionItem("Вернуть полный состав",()=>ApplyVariant(variant.Complete));
@@ -74,6 +75,9 @@ internal sealed partial class AssemblyPage
                     " · листов " + previous.Sheets + (previous.Edits?.Changed==true ? " · ручная правка" : ""),
                     () => ShowLayout(previous));
             ActionItem("Отчёт ПДО · Excel · всё изделие", () => Review(new ProductionOptions { Workbook = true }));
+            if (table.CurrentRow?.Tag is ComponentNode current && current.Item.Section == SpecificationSection.Materials)
+                ActionItem("Ведомость текущего материала · Excel", () =>
+                    Review(new ProductionOptions { Workbook = true, Subset = true }, material: current.Item));
             if (selected.Count>0)
                 ActionItem("Ведомость заготовок · Excel · " + scope,
                     () => Review(new ProductionOptions { Workbook = true, Subset = true }));
@@ -90,7 +94,24 @@ internal sealed partial class AssemblyPage
         };
     }
 
-    private bool HasIssue(ComponentRow item) => review.ContainsKey(item) || item.ReportProblem || item.IsItem && item.Warning != "" ||
+    private void CompareSpecifications()
+    {
+        var data = composition;
+        if (data == null || Busy) return;
+        Run("Чтение спецификаций…", token =>
+        {
+            using var session = new KompasAssembly();
+            return session.CompareSpecifications(data, token, s => Post(() => Message(s)));
+        }, text =>
+        {
+            if (closeAfter || data != composition) return;
+            Message(text.Split('\r')[0]);
+            ContentDialog.Inform(this, "Сверка спецификаций", text);
+        });
+    }
+
+    private bool HasIssue(ComponentRow item) => review.ContainsKey(item) || item.ReportProblem ||
+        item.PurchaseIssue != "" || item.IsItem && item.Warning != "" ||
         item.PreviewProblem != "" || item.IsItem && (item.Material.Length == 0 ||
         item.ExportMarking.Length == 0 || item.Spec.Sheet && !item.CanDxf) ||
         results.TryGetValue(item,out var r) && (r.Errors.Count > 0 || r.Warnings.Count > 0);
@@ -229,7 +250,7 @@ internal sealed partial class AssemblyPage
         },result=>{ log.Clear(); ClearIssues(); CompleteFiles(result); });
     }
 
-    private void Review(ProductionOptions? output = null, bool previewLayout=false)
+    private void Review(ProductionOptions? output = null, bool previewLayout=false, ComponentRow? material=null)
     {
         var data = composition;
         if (data == null || Busy) return;
@@ -245,7 +266,9 @@ internal sealed partial class AssemblyPage
         parameters.UseCutouts=production.UseCutouts;
         parameters.Kerf=production.Kerf;
         parameters.Volume=Volume;
-        if (!check && (!parameters.Workbook || parameters.Subset))
+        if (material != null)
+            options = options.Where(p => p.Key.SameSupply(material)).ToDictionary(p => p.Key, p => p.Value);
+        else if (!check && (!parameters.Workbook || parameters.Subset))
         {
             // Include unavailable leaf sheets in a full preview so that
             // the user can see which blanks could not be placed.

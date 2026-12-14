@@ -57,6 +57,7 @@ internal sealed class ProductionItem
 {
     internal readonly ComponentRow Row;
     internal string Geometry = "";
+    internal string? VerifiedTube;
     internal ExportOptions LayoutOptions;
     internal readonly List<string> Issues = new();
     internal ExportResult? Layout;
@@ -70,12 +71,13 @@ internal sealed class ProductionItem
     {
         Row = row;
         if (row.ReportProblem) Issues.Add(row.Problem);
+        if (row.PurchaseIssue != "") Issues.Add(row.PurchaseIssue);
         if (row.Purchased || row.Section == SpecificationSection.Materials || row.Problem.Length>0) return;
-        if (row.Warning.Length > 0) Issues.Add(row.Warning);
+        if (row.Warning.Length > 0 && row.PurchaseIssue == "") Issues.Add(row.Warning);
         if (!row.IsItem) return;
         if (row.Material.Length == 0) Issues.Add("Не задан материал");
         if (row.ExportMarking.Length == 0) Issues.Add("Нет обозначения");
-        if (row.Spec.Sheet && !row.Sheet) Issues.Add("Нет листовой геометрии для развёртки");
+        if (row.Spec.Sheet && !row.CanDxf && row.FlatIssue == "") Issues.Add("Нет листовой геометрии для развёртки");
         if (row.CanIges && !Length.HasValue) Issues.Add("Не определена длина трубы");
         if ((row.CanIges || row.CanDxf) && !row.Amount.Kg.HasValue) Issues.Add("Нет массы в модели");
     }
@@ -115,18 +117,29 @@ internal sealed class ProductionBatch
     internal void CheckDuplicates()
     {
         var known = Items.Where(i => i.Row.IsItem && i.Geometry.Length > 0 && i.Row.ExportMarking.Length > 0).ToArray();
-        void Flag(Func<ProductionItem,string> key, Func<ProductionItem,string> other, string message)
+        foreach (var group in known.GroupBy(i => i.Row.ExportMarking, StringComparer.OrdinalIgnoreCase))
         {
-            foreach (var group in known.GroupBy(key, StringComparer.OrdinalIgnoreCase))
-            {
-                if (group.Select(other).Distinct(StringComparer.OrdinalIgnoreCase).Count() <= 1) continue;
-                foreach (var item in group)
-                    item.Issues.Add(message + " · " + string.Join(", ", group.Where(i => other(i) != other(item))
+            bool measured = group.All(i => i.VerifiedTube != null);
+            string Shape(ProductionItem i) => measured ? i.VerifiedTube! : i.Geometry;
+            if (group.Select(Shape).Distinct().Count() <= 1) continue;
+            foreach (var item in group)
+                item.Issues.Add("Одинаковое обозначение, разная геометрия · " +
+                    string.Join(", ", group.Where(i => Shape(i) != Shape(item))
                         .Select(i => i.Row.Description).Distinct().Take(5)));
+        }
+        foreach (var group in known.GroupBy(i => i.Geometry))
+        foreach (var item in group)
+        {
+            var others = group.Where(i => !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase));
+            foreach (var matches in others.GroupBy(i => i.Row.Embodiment != item.Row.Embodiment &&
+                string.Equals(i.Row.FileName, item.Row.FileName, StringComparison.OrdinalIgnoreCase) &&
+                FlatComparison.Mirrored(item.Layout?.Preview, i.Layout?.Preview)))
+            {
+                string reason = matches.Key ? "Зеркальные исполнения · сохраняйте раздельно" :
+                    "Совпадает геометрия при разных обозначениях";
+                item.Issues.Add(reason + " · " + string.Join(", ", matches.Select(i => i.Row.Description).Distinct().Take(5)));
             }
         }
-        Flag(i => i.Row.ExportMarking, i => i.Geometry, "Одинаковое обозначение, разная геометрия");
-        Flag(i => i.Geometry, i => i.Row.ExportMarking, "Совпадает геометрия при разных обозначениях");
     }
 
     internal void WriteDocuments(string target, ProductionOptions options, CancellationToken token, bool summary = false)
@@ -136,7 +149,8 @@ internal sealed class ProductionBatch
         {
             if (Items.Count == 0) Output.Errors.Add("Нет позиций для ведомости");
             else ExportFiles.Write(Output, ProductionOptions.Next(target,
-                options.Subset ? "Ведомость выбранных заготовок" : "Отчёт ПДО", ".xlsx"),
+                !options.Subset ? "Отчёт ПДО" : Items.All(i => i.Row.Section == SpecificationSection.Materials)
+                    ? "Ведомость материала" : "Ведомость выбранных заготовок", ".xlsx"),
                 file => StockWorkbook.Write(file, this, token));
         }
         if (options.SheetDxf && Plan!.Sheets>0) WriteSheetFiles(target,Plan,token);
@@ -244,7 +258,16 @@ internal sealed partial class KompasAssembly
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add(ex.Message); }
         }
-        if (check) batch.CheckDuplicates();
+        if (check)
+        {
+            foreach (var group in batch.Items.Where(i => i.Row.ExportMarking.Length > 0 && i.Geometry != "")
+                .GroupBy(i => i.Row.ExportMarking, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Select(i => i.Geometry).Distinct().Count() > 1))
+            {
+                foreach (var item in group) item.VerifiedTube = SimpleTube(data, item.Row, token);
+            }
+            batch.CheckDuplicates();
+        }
         int reused=data.Flats.Hits-initialHits;
         status(reused>0 ? $"Повторная сверка состава · использовано готовых развёрток {reused} из {total}" :
             "Повторная сверка состава…");

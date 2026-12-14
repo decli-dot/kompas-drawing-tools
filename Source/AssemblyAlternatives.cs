@@ -107,21 +107,8 @@ internal sealed partial class KompasAssembly
             {
                 token.ThrowIfCancellationRequested();
                 using var obj=objects.RequireObject("Item",i);
-                using var columns=obj.RequireObject("Columns");
-                string code="",note="",number="";
-                int n=columns.GetInt("Count");
-                for (int j=0;j<n;j++)
-                {
-                    using var col=columns.RequireObject("Item",j);
-                    int type=col.GetInt("ColumnType");
-                    if (type!=3 && type!=4 && type!=7) continue;
-                    using var txt=col.GetObject("Text");
-                    string value=txt?.Get<string>("Str").Trim() ?? "";
-                    if (type==3) number=value;
-                    else if (type==4) code=value;
-                    else note=value;
-                }
-                if (int.TryParse(number,out int position)) entries.Add((position,code,note));
+                var values=SpecificationColumns(obj);
+                if (int.TryParse(values[3],out int position)) entries.Add((position,values[4],values[7]));
             }
             return SpecificationAlternative.Match(data,entries);
         }
