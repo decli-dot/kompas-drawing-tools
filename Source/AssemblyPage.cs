@@ -511,7 +511,8 @@ internal sealed partial class AssemblyPage : TabPage
         }
         Column("mark", "Обозначение");
         Column("name", "Наименование");
-        AddCheckColumn("angles", "Углы", "Добавить углы гиба");
+        AddCheckColumn("angles", "Углы", "Стрелки направления и углы гиба, отличные от 90°. Для прямых углов остаются стрелки");
+        AddCheckColumn("rightAngles", "+90°", "Показывать также число 90 на прямых гибах. Включает столбец «Углы»");
         AddCheckColumn("marking", "Маркировка", "Маркировать обозначение");
         AddCheckColumn("frw", "FRW", "Сервисный режим · DXF + FRW");
         AddCheckColumn("chamfers", "Без фасок", "Исключить фаски для IGES или взять контур круглой детали без фасок для DXF");
@@ -752,7 +753,7 @@ internal sealed partial class AssemblyPage : TabPage
         string size = item.CanDxf && item.Dimensions.Length == 0 ? "…" :
             item.CanIges && item.Dimensions.Length == 0 ? "н/д" : item.Dimensions;
         int index = table.Rows.Add(selected.Contains(item), item.Marking, item.DisplayName,
-            Checked(item, "angles"), Checked(item, "marking"), Checked(item, "frw"),
+            Checked(item, "angles"), Checked(item, "rightAngles"), Checked(item, "marking"), Checked(item, "frw"),
             Checked(item, "chamfers"), Checked(item, "maximum"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
             item.CountText(node.InParent, Volume), item.CountText(item.Quantity, Volume), size, item.FullMaterial, InitialStatus(item));
         var row = table.Rows[index];
@@ -952,6 +953,8 @@ internal sealed partial class AssemblyPage : TabPage
         var text = new List<string>();
         if (item.PreviewProblem.Length > 0) text.Add(item.PreviewProblem);
         if (review.TryGetValue(item, out var issues)) text.AddRange(issues);
+        if (Checked(item,"angles")) text.Add(Checked(item,"rightAngles") ?
+            "Стрелки и значения всех углов" : "У прямых гибов только стрелки. Для числа 90 включите «+90°».");
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
         if (item.Blank!=null && item.PrepareBlank) text.Add(item.Blank.Description);
         if (item.RoundPart && item.TubeFeatures.Chamfers>0)

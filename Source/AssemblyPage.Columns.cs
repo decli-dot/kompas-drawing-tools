@@ -14,7 +14,8 @@ internal sealed partial class AssemblyPage
 {
     private static readonly Dictionary<string, ExportOptions> OptionFlags = new()
     {
-        ["angles"] = ExportOptions.BendAngles, ["marking"] = ExportOptions.Mark, ["frw"] = ExportOptions.DebugFragment,
+        ["angles"] = ExportOptions.BendAngles, ["rightAngles"] = ExportOptions.RightAngles,
+        ["marking"] = ExportOptions.Mark, ["frw"] = ExportOptions.DebugFragment,
         ["maximum"] = ExportOptions.MaxThickness,
         ["chamfers"] = ExportOptions.RemoveChamfers, ["threads"] = ExportOptions.RemoveThreads
     };
@@ -143,6 +144,14 @@ internal sealed partial class AssemblyPage
     private bool Checked(ComponentRow item, string column) =>
         column == "select" ? selected.Contains(item) : (OptionsFor(item) & OptionFlags[column]) != 0;
 
+    internal static ExportOptions SetAnnotation(ExportOptions current,ExportOptions flag,bool value)
+    {
+        var next=value ? current|flag : current&~flag;
+        if (flag==ExportOptions.RightAngles && value) next|=ExportOptions.BendAngles;
+        if (flag==ExportOptions.BendAngles && !value) next&=~ExportOptions.RightAngles;
+        return next;
+    }
+
     private void SetCheck(ComponentRow item, string column, bool value)
     {
         if (column == "select")
@@ -153,7 +162,7 @@ internal sealed partial class AssemblyPage
         }
         var flag = OptionFlags[column];
         var current = OptionsFor(item);
-        optionsByItem[item] = value ? current | flag : current & ~flag;
+        optionsByItem[item] = SetAnnotation(current,flag,value);
         if (optionsByItem[item]==current || flag==ExportOptions.DebugFragment) return;
         if (item.Blank is RoundBlank blank && flag==blank.Flag)
         {
@@ -207,6 +216,11 @@ internal sealed partial class AssemblyPage
             foreach (var row in changed == null ? RowsInTable : Occurrences(changed))
             {
                 var item = Node(row).Item;
+                if (column=="angles" || column=="rightAngles")
+                {
+                    string other=column=="angles" ? "rightAngles" : "angles";
+                    if (!row.Cells[other].ReadOnly) row.Cells[other].Value=Checked(item,other);
+                }
                 if (item.Blank!=null && (column=="chamfers" || column=="maximum"))
                     row.Cells[0].Value=selected.Contains(item);
                 if (row.Cells[column].ReadOnly) continue;

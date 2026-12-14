@@ -21,7 +21,7 @@ internal sealed class SheetLayoutFile
     internal const string Extension=".kdtcut";
     internal const string Filter="Раскрой листов (*.kdtcut)|*.kdtcut";
     private const int MaxBytes=16*1024*1024;
-    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.Mark|ExportOptions.MaxThickness|ExportOptions.RemoveChamfers;
+    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark|ExportOptions.MaxThickness|ExportOptions.RemoveChamfers;
 
     [DataContract]
     internal sealed class Item

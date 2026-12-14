@@ -17,7 +17,7 @@ internal sealed partial class KompasAssembly
         using var sheet = As(part, "ISheetMetalContainer");
         using var parameters = sheet.RequireObject("SheetMetalBendUnfoldParameters");
         bool angles = options.HasFlag(ExportOptions.BendAngles);
-        if ((angles || details) && parameters.GetBool("Unfold"))
+        if (parameters.GetBool("Unfold"))
         {
             using var model = As(doc, "IKompasDocument3D");
             parameters.Set("Unfold", false);
@@ -104,7 +104,7 @@ internal sealed partial class KompasAssembly
             dxf = ReadCurves(geometry);
             if (!dxf.Closed && dxf.HasSplines)
                 dxf = ReadCurves(geometry, splines);
-            if (angles || details)
+            // Pick the same side for the viewer, DXF, FRW and stock layouts, even without annotations.
             {
                 using var model = As(doc, "IKompasDocument3D");
                 foreach (var line in dxf.Geometry.Where(c => c.Style == CuttingDxf.Fold))
@@ -124,7 +124,10 @@ internal sealed partial class KompasAssembly
                 for (int i = 4; i < 7; i++) matrix[i] = -matrix[i];
             ReadFlatEdges(doc, parameters, matrix, dxf, splines, bodyId);
         }
-        if (angles) foreach (var bend in bends) AddBendLabel(docs, doc, bend, dxf, result);
+        dxf = PreferInward(dxf,result);
+        if (angles)
+            foreach (var bend in bends)
+                AddBendLabel(docs, doc, bend, dxf, result,options.HasFlag(ExportOptions.RightAngles));
         return dxf;
     }
 

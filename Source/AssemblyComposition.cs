@@ -105,6 +105,11 @@ internal sealed class ComponentRow
         set { material = value.Trim(); Spec = new ProductMaterial(material); }
     }
     internal ProductMaterial Spec { get; private set; } = new("");
+    internal void ConfirmFlatMaterial(double depth)
+    {
+        if (Spec.FlatCandidate) Spec=Spec.Measured(Material,depth);
+        ModelThickness=depth;
+    }
     internal bool Standard, Sheet, Unfold, HasBodies;
     internal double? ModelThickness;
     internal int BodyId;
@@ -175,6 +180,7 @@ internal sealed class ComponentRow
         Warning.Length != 0 ? Warning :
         Blank!=null && PrepareBlank ? Blank.Description :
         Rectangle ? "Пластина БЧ · прямоугольник проверен" :
+        Spec.MeasuredSheet && ProfileKey!=null ? $"Плоская деталь · толщина по модели {ProductMaterial.Mm(ModelThickness!.Value)} мм" :
         ProfileKey != null ? "Контур тела · проверены обе стороны" :
         Spec.Sheet && !Sheet ? "Нет развёртки" :
         CanDxf && !Unfold ? "Авторазвёртка" : "";

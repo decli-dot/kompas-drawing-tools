@@ -43,7 +43,7 @@ internal sealed partial class AssemblyPreview
             }
             void Annotation(ExportOptions option)
             {
-                previewOverride = PreviewOptions ^ option;
+                previewOverride = AssemblyPage.SetAnnotation(PreviewOptions,option,!PreviewOptions.HasFlag(option));
                 sheet = null;
                 SetTool(Instrument.None);
                 turns = 0;
@@ -64,7 +64,11 @@ internal sealed partial class AssemblyPreview
             Add("Размеры гибов", bends, () => Layer(() => bends = !bends));
             Add("Диаметры отверстий", holes, () => Layer(() => holes = !holes));
             tools.Items.Add(new ToolStripSeparator());
-            Add("Углы гиба в предпросмотре", PreviewOptions.HasFlag(ExportOptions.BendAngles), () => Annotation(ExportOptions.BendAngles));
+            if (item!=null && item.AvailableOptions.HasFlag(ExportOptions.BendAngles))
+            {
+                Add("Стрелки и углы гиба", PreviewOptions.HasFlag(ExportOptions.BendAngles), () => Annotation(ExportOptions.BendAngles));
+                Add("Подписывать также 90°", PreviewOptions.HasFlag(ExportOptions.RightAngles), () => Annotation(ExportOptions.RightAngles));
+            }
             Add("Маркировка в предпросмотре", PreviewOptions.HasFlag(ExportOptions.Mark), () => Annotation(ExportOptions.Mark));
             if (previewOverride.HasValue)
                 Add("Как при выгрузке", false, () => { sheet = null; ResetSheetTools(); SwitchPreview(); });

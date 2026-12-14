@@ -91,7 +91,8 @@ internal sealed class AssemblyAnalysis
             if (flags.HasFlag(ExportOptions.MaxThickness)) modes.Add("макс. S");
             if (flags.HasFlag(ExportOptions.RemoveThreads)) modes.Add("без резьб");
             if (flags.HasFlag(ExportOptions.Mark)) modes.Add("маркировка");
-            if (flags.HasFlag(ExportOptions.BendAngles)) modes.Add("углы гиба");
+            if (flags.HasFlag(ExportOptions.BendAngles))
+                modes.Add(flags.HasFlag(ExportOptions.RightAngles) ? "все углы гиба" : "углы гиба без 90°");
             if (flags.HasFlag(ExportOptions.DebugFragment)) modes.Add("FRW");
             if (row.IsItem)
             {

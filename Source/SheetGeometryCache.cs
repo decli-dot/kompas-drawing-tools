@@ -38,7 +38,7 @@ internal sealed class SheetGeometryCache
     }
 
     internal static ExportOptions Flags(ExportOptions options) =>
-        options & (ExportOptions.BendAngles | ExportOptions.Mark);
+        options & (ExportOptions.BendAngles | ExportOptions.RightAngles | ExportOptions.Mark);
 
     internal ExportResult? Find(ComponentRow row, ExportOptions options, bool detailed)
     {
