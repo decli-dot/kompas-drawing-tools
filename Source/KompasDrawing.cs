@@ -410,9 +410,9 @@ internal sealed partial class KompasDrawing : IDisposable
         var available = ReadDemandArea(out _);
         // Changing sheet size can translate a manual frame with the title block.
         var onCurrentSheet = available.WithHeight(previous.Rectangle.Height);
-        if (!previous.Rectangle.MatchesFirstPage(bounds) && !onCurrentSheet.MatchesFirstPage(bounds)) return;
         using var text = demand.RequireObject("Text");
         int rows = text.GetInt("Count");
+        if (!previous.CanRefit(onCurrentSheet, bounds, rows)) return;
         if (previous.Rows == rows && onCurrentSheet.Matches(bounds) && onCurrentSheet.Top <= available.Top)
         {
             previous.Rectangle = onCurrentSheet;

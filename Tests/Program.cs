@@ -102,11 +102,17 @@ internal static partial class Program
             string a3 = CreateSheetCopy(3, false);
             CheckDrawingConsistencyCopy(a4);
             CheckSheetMatrix();
+            CheckEditedDemand();
             foreach (string scenario in new[] { "cut-ra", "cut-rz", "fasteners", "fasteners-g", "threads", "inspection" })
                 CheckBlankDrawing(scenario);
             CheckBuilderDrawing(a4, "part-m");
             CheckBuilderDrawing(a3, "weld-zp-II");
             Console.WriteLine("PASS: release drawing checks.");
+            return;
+        }
+        if (args.Length == 1 && args[0] == "--edited-demand")
+        {
+            CheckEditedDemand();
             return;
         }
         if (args.Length == 1 && args[0] == "--sheet-matrix")
