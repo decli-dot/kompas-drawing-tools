@@ -52,6 +52,7 @@ internal sealed partial class AssemblyPage
                 menu.Items.Add(command);
             }
             ActionItem("Проверить изделие", () => Review());
+            ActionItem("Проверить и сообщить об ошибке…",()=>Review(offerReport:true));
             ActionItem("Только с замечаниями", () => onlyIssues.Checked = !onlyIssues.Checked, onlyIssues.Checked);
             ActionItem("Отчёт о проверке · PDF", () => Review(new ProductionOptions { Report = true }));
             menu.Items.Add(new ToolStripSeparator());
@@ -61,6 +62,7 @@ internal sealed partial class AssemblyPage
             ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
             if (composition is { Omitted.Length: >0 } variant)
                 ActionItem("Вернуть полный состав",()=>ApplyVariant(variant.Complete));
+            ActionItem("Подготовка заготовок…",ConfigureBlanks);
             ActionItem("Габариты листа…", ConfigureFormats,production.Formats.Length!=0);
             ActionItem("Предпросмотр раскроя · " + scope, PreviewLayout);
             ActionItem("Открыть раскрой…", () =>
@@ -250,7 +252,7 @@ internal sealed partial class AssemblyPage
         },result=>{ log.Clear(); ClearIssues(); CompleteFiles(result); });
     }
 
-    private void Review(ProductionOptions? output = null, bool previewLayout=false, ComponentRow? material=null)
+    private void Review(ProductionOptions? output = null, bool previewLayout=false, ComponentRow? material=null, bool offerReport=false)
     {
         var data = composition;
         if (data == null || Busy) return;
@@ -312,7 +314,13 @@ internal sealed partial class AssemblyPage
             }
             log.Clear();
             ClearIssues();
-            if (check) { review.Clear(); results.Clear(); }
+            if (check)
+            {
+                review.Clear();
+                results.Clear();
+                coverage=$"Проверка изделия · {DateTime.Now:HH:mm:ss} · позиций {batch.Items.Count} · " +
+                    $"контуров {batch.Items.Count(i=>i.Layout!=null)} · вне раскроя {batch.Plan?.Missed}";
+            }
             if (batch.Plan!=null)
                 foreach (var note in batch.Plan.Notes.Where(n=>!n.Omitted)) warnings.Add((note.Item.Row,note.Note));
             foreach (var entry in batch.Items)
@@ -346,7 +354,7 @@ internal sealed partial class AssemblyPage
             else if (output.Cards && batch.Output.Files.Count == 0 && batch.Output.Errors.Count == 0)
                 Message("В выбранных деталях нет гибов.");
             else CompleteFiles(batch.Output);
-        });
+        }, after:offerReport ? ShowAnalysisReport : null);
     }
 
     private void ChooseVersion()

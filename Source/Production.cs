@@ -77,7 +77,7 @@ internal sealed class ProductionItem
         if (!row.IsItem) return;
         if (row.Material.Length == 0) Issues.Add("Не задан материал");
         if (row.ExportMarking.Length == 0) Issues.Add("Нет обозначения");
-        if (row.Spec.Sheet && !row.CanDxf && row.FlatIssue == "") Issues.Add("Нет листовой геометрии для развёртки");
+        if (row.Spec.Sheet && !row.BaseDxf && row.FlatIssue == "") Issues.Add("Нет листовой геометрии для развёртки");
         if (row.CanIges && !Length.HasValue) Issues.Add("Не определена длина трубы");
         if ((row.CanIges || row.CanDxf) && !row.Amount.Kg.HasValue) Issues.Add("Нет массы в модели");
     }
@@ -235,7 +235,7 @@ internal sealed partial class KompasAssembly
         {
             token.ThrowIfCancellationRequested();
             var row = pair.Key;
-            var i = new ProductionItem(row) { LayoutOptions=pair.Value };
+            var i = new ProductionItem(row) { LayoutOptions=pair.Value | row.Preparation };
             batch.Items.Add(i);
             if (check) status($"Проверка позиций · {batch.Items.Count} из {choices.Count} · {row.Description}");
             if (!row.IsItem || row.Problem.Length != 0) continue;

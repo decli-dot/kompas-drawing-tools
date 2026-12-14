@@ -514,9 +514,10 @@ internal sealed partial class AssemblyPage : TabPage
         AddCheckColumn("angles", "Углы", "Добавить углы гиба");
         AddCheckColumn("marking", "Маркировка", "Маркировать обозначение");
         AddCheckColumn("frw", "FRW", "Сервисный режим · DXF + FRW");
-        AddCheckColumn("chamfers", "Без фасок", "Удалять фаски при экспорте IGES");
+        AddCheckColumn("chamfers", "Без фасок", "Исключить фаски для IGES или взять контур круглой детали без фасок для DXF");
+        AddCheckColumn("maximum", "Макс. S", "DXF по максимальной толщине без ступеней и фасок. Сохраняются сквозные отверстия");
         AddCheckColumn("threads", "Без резьб", "Удалять резьбы при экспорте IGES. Диаметр может измениться.");
-        table.Columns["threads"].Visible = table.Columns["chamfers"].Visible = false;
+        table.Columns["maximum"].Visible = table.Columns["threads"].Visible = table.Columns["chamfers"].Visible = false;
         Column("drawing", "БЧ");
         Column("local", "Кол.");
         Column("qty", "Всего");
@@ -704,10 +705,17 @@ internal sealed partial class AssemblyPage : TabPage
         filling = true;
         if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
         composition = data;
+        history.Clear();
+        coverage="Текущий состав и доступные результаты. Для новой проверки выберите «Производство → Проверить и сообщить об ошибке…».";
         lastLayout = null;
         corrections.Clear();
         selected.Clear();
         optionsByItem.Clear();
+        if (data!=null) foreach (var row in data.Rows.Where(r=>r.Blank!=null))
+        {
+            row.PrepareBlank=false;
+            row.Dimensions="";
+        }
         ResetSort();
         collapsed.Clear();
         beforeSearch = null;
@@ -745,7 +753,7 @@ internal sealed partial class AssemblyPage : TabPage
             item.CanIges && item.Dimensions.Length == 0 ? "н/д" : item.Dimensions;
         int index = table.Rows.Add(selected.Contains(item), item.Marking, item.DisplayName,
             Checked(item, "angles"), Checked(item, "marking"), Checked(item, "frw"),
-            Checked(item, "chamfers"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
+            Checked(item, "chamfers"), Checked(item, "maximum"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
             item.CountText(node.InParent, Volume), item.CountText(item.Quantity, Volume), size, item.FullMaterial, InitialStatus(item));
         var row = table.Rows[index];
         row.Tag = node;
@@ -945,6 +953,10 @@ internal sealed partial class AssemblyPage : TabPage
         if (item.PreviewProblem.Length > 0) text.Add(item.PreviewProblem);
         if (review.TryGetValue(item, out var issues)) text.AddRange(issues);
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
+        if (item.Blank!=null && item.PrepareBlank) text.Add(item.Blank.Description);
+        if (item.RoundPart && item.TubeFeatures.Chamfers>0)
+            text.Add(Checked(item,"chamfers") ? "IGES без фасок · оригинал сохранит фаски" :
+                "IGES с фасками. Для исключения откройте «Производство → Подготовка заготовок…».");
         if (item.Plate != null) text.Add("Пластина БЧ · " + item.Plate.Description);
         else if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
             text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
@@ -962,7 +974,7 @@ internal sealed partial class AssemblyPage : TabPage
         }
         text.Add(item.TypeName + "  ·  " + (Summary ? item.Description : node.Path));
         if (item.TubeFeatures.Threads > 0 || item.TubeFeatures.Chamfers > 0)
-            text.Add($"Фасок {item.TubeFeatures.Chamfers} · Резьб {item.TubeFeatures.Threads}");
+            text.Add($"Операций фаски {item.TubeFeatures.Chamfers} · Резьб {item.TubeFeatures.Threads}");
         if (item.FullMaterial.Length != 0 && item.FullMaterial != item.Name) text.Add(MaterialText(item));
         if (item.CanDxf) text.Add(item.FromSolid ? "DXF 1:1 по проверенному контуру тела. Проверьте сторону маркировки." :
             item.Unfold ? "DXF 1:1 по развёртке модели" :
@@ -1204,18 +1216,21 @@ internal sealed partial class AssemblyPage : TabPage
     }
 
     private void Run<T>(string message, Func<CancellationToken, T> work, Action<T> show,
-        string cancelled = "Остановлено. Готовые файлы оставлены в папке.")
+        string cancelled = "Остановлено. Готовые файлы оставлены в папке.", Action? after=null)
     {
+        var watch=System.Diagnostics.Stopwatch.StartNew();
         measuring?.Cancel();
         var request = operation = new CancellationTokenSource();
         SetBusyState();
         Message(message);
-        void Finish(Action display)
+        void Finish(Action display,Exception? failure=null)
         {
+            watch.Stop();
             try { display(); }
-            catch (Exception ex) { Message(ex.Message, true); }
+            catch (Exception ex) { failure=ex; Message(ex.Message, true); }
             finally
             {
+                RecordOperation(message,watch.Elapsed,failure);
                 operation = null;
                 request.Dispose();
                 SetBusyState();
@@ -1225,6 +1240,8 @@ internal sealed partial class AssemblyPage : TabPage
                 if (sortBy == "result") SortTree();
                 if (closeAfter && !Measuring) FindForm()?.Close();
                 else MeasureMissingSheets();
+                if (after!=null && !closeAfter && failure is not OperationCanceledException)
+                    Post(()=>{ if(!IsDisposed && !Busy && !closeAfter) after(); });
             }
         }
         var worker = new Thread(() =>
@@ -1235,11 +1252,11 @@ internal sealed partial class AssemblyPage : TabPage
                 lock (preview.DocumentGate) result = work(request.Token);
                 Post(() => Finish(() => show(result)));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                Post(() => Finish(() => Message(cancelled)));
+                Post(() => Finish(() => Message(cancelled),ex));
             }
-            catch (Exception ex) { Post(() => Finish(() => Message(ex.Message, true))); }
+            catch (Exception ex) { Post(() => Finish(() => Message(ex.Message, true),ex)); }
         }) { IsBackground = true, Name = "КОМПАС — состав изделия" };
         worker.SetApartmentState(ApartmentState.STA);
         worker.Start();

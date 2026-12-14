@@ -15,6 +15,7 @@ internal sealed partial class AssemblyPage
     private static readonly Dictionary<string, ExportOptions> OptionFlags = new()
     {
         ["angles"] = ExportOptions.BendAngles, ["marking"] = ExportOptions.Mark, ["frw"] = ExportOptions.DebugFragment,
+        ["maximum"] = ExportOptions.MaxThickness,
         ["chamfers"] = ExportOptions.RemoveChamfers, ["threads"] = ExportOptions.RemoveThreads
     };
     private readonly Dictionary<ComponentRow, ExportOptions> optionsByItem = new();
@@ -153,17 +154,29 @@ internal sealed partial class AssemblyPage
         var flag = OptionFlags[column];
         var current = OptionsFor(item);
         optionsByItem[item] = value ? current | flag : current & ~flag;
-        if (flag != ExportOptions.DebugFragment && optionsByItem[item] != current &&
-            (review.ContainsKey(item) || item.PreviewProblem.Length > 0))
+        if (optionsByItem[item]==current || flag==ExportOptions.DebugFragment) return;
+        if (item.Blank is RoundBlank blank && flag==blank.Flag)
         {
-            if (review.Remove(item))
+            item.PrepareBlank=value;
+            item.Dimensions=value ? new SheetLayout(blank.Profile.Flat).Dimensions : "";
+            if (!value) selected.Remove(item);
+            foreach (var row in Occurrences(item))
             {
-                warnings.RemoveAll(issue => issue.Item == item);
-                ShowIssues();
+                row.Cells[0].ReadOnly=!item.CanDxf;
+                row.Cells[0].ToolTipText=item.CanDxf ? ExportFiles.Stem(item)+".dxf" : item.BlankHint;
+                row.Cells["size"].Value=item.Dimensions;
+                row.Cells["size"].ToolTipText=item.CanDxf ? blank.Description : "";
             }
-            item.PreviewProblem = "";
-            RefreshPreviewStatus(item);
         }
+        if (item.Blank?.Flag==flag) lastLayout=null;
+        coverage="Параметры изменены. Для обновления всех результатов повторите проверку изделия.";
+        results.Remove(item);
+        review.Remove(item);
+        warnings.RemoveAll(issue => issue.Item == item);
+        errors.RemoveAll(issue => issue.Item == item);
+        ShowIssues();
+        item.PreviewProblem = "";
+        RefreshPreviewStatus(item);
     }
 
     private IEnumerable<ComponentRow> FoundItems() => matches.Select(r => Node(r).Item).Distinct();
@@ -194,6 +207,8 @@ internal sealed partial class AssemblyPage
             foreach (var row in changed == null ? RowsInTable : Occurrences(changed))
             {
                 var item = Node(row).Item;
+                if (item.Blank!=null && (column=="chamfers" || column=="maximum"))
+                    row.Cells[0].Value=selected.Contains(item);
                 if (row.Cells[column].ReadOnly) continue;
                 bool value = Checked(item, column);
                 if (!Equals(row.Cells[column].Value, value)) row.Cells[column].Value = value;
@@ -203,6 +218,14 @@ internal sealed partial class AssemblyPage
         UpdateCheckHeaders();
         ShowSelection();
         if (column != "select") ShowDetail(false);
+        if (column=="chamfers" || column=="maximum")
+        {
+            if (!filtering && composition!=null)
+                totals.Text=$"Позиций {composition.Rows.Count-1}  ·  DXF {composition.Rows.Count(r=>r.CanDxf)}  ·  IGES {composition.Rows.Count(r=>r.CanIges)}";
+            showLayout.Enabled=!Busy && composition?.Rows.Any(r=>r.CanDxf)==true;
+            export.Enabled=!Busy && selected.Count>0;
+            exportAll.Enabled=Busy || composition?.Rows.Any(r=>r.CanDxf || r.CanIges)==true;
+        }
         if (column != "select" && onlyIssues.Checked)
             Post(() => { if (!IsDisposed && onlyIssues.Checked && !Busy) UpdateTree(); });
     }

@@ -73,7 +73,7 @@ internal sealed partial class KompasAssembly
             InspectTube(rebuilt) != (chamfers ? 0 : before.Chamfers, threads ? 0 : before.Threads) ||
             Objects(feature.GetById(2010, "ResultBodies")).Count(IsSolid) != 1)
             throw new UserInputException("Не удалось исключить только выбранные операции. Проверьте зависимости модели.");
-        if (chamfers) result.Notes.Add($"Исключено фасок при экспорте IGES · {before.Chamfers}");
+        if (chamfers) result.Notes.Add($"Исключено операций фаски при экспорте IGES · {before.Chamfers}");
         if (threads) result.Notes.Add($"Исключено резьб при экспорте IGES · {before.Threads}");
         CheckTubeSize(rebuilt,choice.Row,original,TubeBounds(rebuilt),result);
 

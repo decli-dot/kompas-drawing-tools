@@ -39,7 +39,7 @@ internal static class SupportMail
 
 internal sealed class AboutDialog : Form
 {
-    internal AboutDialog(bool assembly)
+    internal AboutDialog(bool assembly, Func<AssemblyAnalysis>? analysis=null)
     {
         Configure(this, "О программе", new Size(522, 260), new Size(380, 230));
         StartPosition = FormStartPosition.CenterParent;
@@ -84,7 +84,7 @@ internal sealed class AboutDialog : Form
         var report = new CommandButton("Сообщить об ошибке…", style: CommandStyle.Accent);
         report.Click += (_, _) =>
         {
-            using var dialog = new IssueDialog(assembly);
+            using var dialog = new IssueDialog(assembly,analysis:analysis);
             dialog.ShowDialog(this);
         };
         body.Controls.Add(Actions(close, report), 0, 2);
@@ -120,7 +120,8 @@ internal sealed partial class IssueDialog : Form
     private string? acceptedReport;
 
     internal IssueDialog(bool assembly, Action<string>? compose = null,
-        Func<string, string, ReportAttachment[], CancellationToken, Task<ReportStatus>>? deliver = null)
+        Func<string, string, ReportAttachment[], CancellationToken, Task<ReportStatus>>? deliver = null,
+        Func<AssemblyAnalysis>? analysis=null, bool showAnalysis=false)
     {
         launch = compose ?? (uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose());
         submit = deliver ?? SupportDelivery.SendAsync;
@@ -146,7 +147,16 @@ internal sealed partial class IssueDialog : Form
         area.Items.AddRange(new object[] { "Заполнение чертежа", "Состав изделия", "Конструктор ТТ",
             "Предпросмотр", "Раскрой", "Выгрузка DXF и IGES", "Отчёты", "Другое" });
         area.SelectedIndex = assembly ? 1 : 0;
-        Wide(new InputField(area, "Раздел программы"), 2);
+        var section=new InputField(area,"Раздел программы");
+        if (analysis==null) Wide(section,2);
+        else
+        {
+            body.Controls.Add(section,0,2);
+            analyze.Anchor=AnchorStyles.Right;
+            body.Controls.Add(analyze,1,2);
+            analyze.Click+=async (_,_)=>await ChooseAnalysis(analysis());
+            if (showAnalysis) Shown+=(_,_)=>analyze.PerformClick();
+        }
         Wide(Caption("Что вы сделали, чего ожидали и что произошло?", Body), 3);
         Wide(message, 4);
         Wide(AttachmentPanel(), 5);
@@ -181,7 +191,7 @@ internal sealed partial class IssueDialog : Form
         bool accepted = acceptedReport == Report;
         area.Enabled = !busy;
         message.ReadOnly = pending != null;
-        attach.Enabled = fileList.Enabled = !busy;
+        analyze.Enabled = attach.Enabled = fileList.Enabled = !busy;
         remove.Enabled = !busy && fileList.SelectedIndices.Count > 0;
         copy.Enabled = !string.IsNullOrWhiteSpace(message.Text);
         send.Enabled = open.Enabled = copy.Enabled && !busy && !accepted;
