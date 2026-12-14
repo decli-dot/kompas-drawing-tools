@@ -681,18 +681,25 @@ internal sealed partial class AssemblyPage : TabPage
         });
     }
 
-    internal void ReadComposition(string action, string message, Func<CancellationToken, AssemblyComposition> read)
+    internal void ReadComposition(string action, string message, Func<CancellationToken, AssemblyComposition> read,
+        string? folderToSearch = null)
     {
         if (Busy || !ConfirmLayoutChanges(action)) return;
         // Keep the current tree, selections and all layouts until the read succeeds.
-        Run(message, read, data =>
+        Run(message, token =>
         {
-            if (closeAfter || operation!.IsCancellationRequested) Message("Чтение отменено.");
-            else Display(data);
+            var data = read(token);
+            return (data, search: ModelLinkSearch.Find(data, token, folderToSearch));
+        }, result =>
+        {
+            if (closeAfter || operation!.IsCancellationRequested) { Message("Чтение отменено."); return; }
+            searchFolder = folderToSearch;
+            Display(result.data, offerRecovery: false);
+            OfferLinks(result.data, result.search, true);
         }, "Чтение отменено.");
     }
 
-    internal void Display(AssemblyComposition? data)
+    internal void Display(AssemblyComposition? data, bool offerRecovery = true)
     {
         filling = true;
         if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
@@ -727,7 +734,7 @@ internal sealed partial class AssemblyPage : TabPage
             }
         }
         RebuildRows(data);
-        if (data != null) OfferRecovery(data);
+        if (data != null && offerRecovery) OfferRecovery(data);
         SetBusyState();
     }
 
@@ -960,7 +967,7 @@ internal sealed partial class AssemblyPage : TabPage
             "DXF 1:1 по наибольшей плоской грани. Проверьте сторону детали.");
         if (!item.FileName.Contains("|")) text.Add(item.FileName);
         if (item.ReportProblem) text.Add(item.Problem);
-        if (item.MissingLink) text.Add("Восстановите ссылку в КОМПАСе и обновите состав.");
+        if (item.MissingLink) text.Add("Выберите «Производство → Восстановить связи…».");
         if (item.Variant.Length>0) text.Add(item.Variant);
         detail.Text = string.Join("   ·   ", text.Distinct());
         if (dialog) ContentDialog.Inform(this, "Сведения о позиции", item.Description + "\r\n\r\n" + string.Join("\r\n", text.Distinct()));
