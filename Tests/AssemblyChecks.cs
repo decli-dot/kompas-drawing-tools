@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -482,6 +484,16 @@ internal static partial class Program
         Check(origin[1] >= 5.49 || origin[0] + 20 < 62, "Mark crosses a hole");
         var small = Blank(18, 6);
         Check(new SheetLayout(small).Place(small, glyph)!.Contains("2,5 мм"), "Minimum lettering size");
+        var ring = new CuttingDxf();
+        ring.Circle(0, 0, 43);
+        ring.Circle(0, 0, 29);
+        foreach (var (x, y) in new[] { (35.5, 0d), (-35.5, 0d), (0d, 35.5), (0d, -35.5) })
+            ring.Circle(x, y, 2.46);
+        var wide = new CuttingDxf.Curve("SPLINE", CuttingDxf.Thin,
+            glyph[0].Points.Select((v,i) => i % 2 == 0 ? 1.5 * v : v).ToArray(), glyph[0].Weights, glyph[0].Knots);
+        var label = new SheetLayout(ring).Place(ring, new[] { wide });
+        Check(label != null && (label.Contains("45°") || label.Contains("135°")) &&
+            !FlatArea.MarkIntersects(ring) && ring.Geometry.Count == 7, "Oblique ring marking overlaps a bore");
         var tiny = Blank(10, 6);
         Check(new SheetLayout(tiny).Place(tiny, glyph) == null && tiny.Geometry.Count == 4, "No space for marking");
         var output = new CuttingDxf();
@@ -907,30 +919,51 @@ internal static partial class Program
         }
     }
 
-    // Style IDs are assigned by the DXF importer using both linetype and
-    // weight. Keep the three native test lines but give the reference the
-    // specified production weights, independent of the local KOMPAS profile.
-    private static void SetReferenceWeights(string path)
+    // A line style number belongs to one document. Recover the width and
+    // dash sequence from that same imported CDW, including custom K5LTnnn.
+    private static Dictionary<int, int> ImportedStyles(ComDispatch export, string cdw)
     {
-        var bytes=System.Text.Encoding.GetEncoding(28591);
-        var lines=File.ReadAllLines(path,bytes);
-        string type="";
-        int count=0;
-        for (int i=0;i+1<lines.Length;i+=2)
+        string path = Path.ChangeExtension(cdw, ".dxf");
+        Check(Convert.ToInt32(export.Call("Convert", cdw, path, 1, false)) == 1, "Cannot verify imported styles");
+        var records = File.ReadAllLines(path);
+        var patterns = new Dictionary<string, double[]>();
+        var result = new Dictionary<int, int>();
+        for (int i = 0; i + 1 < records.Length;)
         {
-            var code=lines[i].Trim();
-            if (code=="0") type="";
-            if (code=="6") type=lines[i+1].Trim();
-            if (code!="370" || type is not ("K5LT_BASIC" or "K5LT_THIN" or "K5LT_CHAIN_LINE_WITH_2_POINTS")) continue;
-            lines[i+1]=type=="K5LT_BASIC" ? "70" : "35";
-            count++;
+            if (records[i].Trim() != "0") { i += 2; continue; }
+            string kind = records[i + 1].Trim(), name = "", style = "", weight = "";
+            var strokes = new List<double>();
+            i += 2;
+            while (i + 1 < records.Length && records[i].Trim() != "0")
+            {
+                string value = records[i + 1].Trim();
+                switch (records[i].Trim())
+                {
+                    case "2": name = value; break;
+                    case "6": style = value; break;
+                    case "370": weight = value; break;
+                    case "49" when kind == "LTYPE": strokes.Add(double.Parse(value, CultureInfo.InvariantCulture)); break;
+                }
+                i += 2;
+            }
+            if (kind == "LTYPE") patterns[name] = strokes.ToArray();
+            if (kind is not ("LINE" or "CIRCLE" or "ARC" or "SPLINE") || !style.StartsWith("K5LT")) continue;
+            int id = style switch
+            {
+                "K5LT_BASIC" => 1, "K5LT_THIN" => 2, "K5LT_CHAIN_LINE_WITH_2_POINTS" => 8,
+                _ => int.TryParse(style.Substring(4), out int number) ? number : 0
+            };
+            if (id == 0 || !patterns.TryGetValue(style, out var pattern)) continue;
+            int role = pattern.Length == 0 ? weight == "70" ? 1 : weight == "35" ? 2 : 0 :
+                weight == "35" && pattern.SequenceEqual(new double[] { 4, -2, 1, -2, 1, -2 }) ? 8 : 0;
+            if (result.TryGetValue(id, out int other) && other != role) role = 0;
+            result[id] = role;
         }
-        Check(count>=3,"Missing KOMPAS reference line weights");
-        File.WriteAllLines(path,lines,bytes);
+        return result;
     }
 
     private static void CheckImportedDxf(ComDispatch app, ComDispatch docs, ComDispatch assembly,
-        DirectoryInfo destination, DirectoryInfo scratch,bool requireBendLabels=true)
+        DirectoryInfo destination, DirectoryInfo scratch, bool requireBendLabels = true)
     {
         string converterPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             @"ASCON\KOMPAS-3D v23\Libs\ImpExp\dwgdxfImp.rtw");
@@ -940,56 +973,23 @@ internal static partial class Program
         try
         {
             app.Set("HideMessage", 2);
-            // The importer assigns document-local style IDs. Calibrate them on
-            // a three-line reference exported by this installation of KOMPAS.
-            string original = Path.Combine(scratch.FullName, "styles.cdw");
-            string reference = Path.ChangeExtension(original, ".dxf");
             using var export = app.RequireObject("Converter", converterPath.Replace("Imp.rtw", "Exp.rtw"));
-            using (var drawing = (ComDispatch)docs.Call("Add", 1, false)!)
-            {
-                try
-                {
-                    using var d2 = drawing.QueryInterface(ComDispatch.FindInterface(lib, "IKompasDocument2D"));
-                    using var manager = d2.RequireObject("ViewsAndLayersManager");
-                    using var views = manager.RequireObject("Views");
-                    using var view = views.RequireObject("ActiveView");
-                    using var container = view.QueryInterface(ComDispatch.FindInterface(lib, "IDrawingContainer"));
-                    using var lines = container.RequireObject("LineSegments");
-                    foreach (int style in new[] { 1, 8, 2 })
-                    {
-                        using var line = (ComDispatch)lines.Call("Add")!;
-                        line.Set("X1", 0d); line.Set("X2", 100d);
-                        line.Set("Y1", (double)style); line.Set("Y2", (double)style);
-                        line.Set("Style", style);
-                        Check(Convert.ToBoolean(line.Call("Update")), "Cannot create reference lines");
-                    }
-                    drawing.Call("SaveAs", original);
-                }
-                finally
-                {
-                    if (drawing.GetBool("Active")) assembly.Set("Active", true);
-                    drawing.Call("Close", 0);
-                }
-            }
-            Check(Convert.ToInt32(export.Call("Convert", original, reference, 1, false)) == 1, "Cannot export line styles");
-            SetReferenceWeights(reference);
-            int basic = 0, bend = 0, thin = 0;
-            foreach (var file in new[] { new FileInfo(reference) }.Concat(destination.GetFiles("*.dxf")).Concat(destination.GetFiles("*.frw")))
+            foreach (var file in destination.GetFiles("*.dxf", SearchOption.AllDirectories)
+                .Concat(destination.GetFiles("*.frw", SearchOption.AllDirectories)))
             {
                 string source = file.FullName, target = Path.Combine(scratch.FullName, Guid.NewGuid().ToString("N") + ".cdw");
                 string[] records = File.ReadAllLines(Path.ChangeExtension(source, ".dxf"));
                 int bends = records.Count(s => s == "BEND") - 1; // one layer definition
                 int labels = Math.Max(0, records.Count(s => s == "BEND_ANGLES") - 1);
                 int marks = Math.Max(0, records.Count(s => s == "MARKING") - 1);
-                bool native = source != reference && file.Extension == ".frw";
-                if (source != reference)
-                {
-                    Check(!records.Contains("TEXT") && !records.Contains("MTEXT") &&
-                        (bends == 0 ? labels == 0 : !requireBendLabels || labels >= 8 * bends), "Missing bend arrows");
-                }
+                int centers = Math.Max(0, records.Count(s => s == "HOLE_CENTERS") - 1);
+                bool native = file.Extension == ".frw";
+                Check(!records.Contains("TEXT") && !records.Contains("MTEXT") &&
+                    (bends == 0 ? labels == 0 : !requireBendLabels || labels > 8 * bends), "Missing bend arrows or text splines");
                 if (native) target = source;
                 else Check(Convert.ToInt32(converter.Call("Convert", source, target, 0, false)) == 1 && File.Exists(target),
                     "KOMPAS cannot import " + file.Name);
+                var styles = native ? null : ImportedStyles(export, target);
                 using var doc = (ComDispatch)docs.Call("Open", target, false, true)!;
                 try
                 {
@@ -999,20 +999,6 @@ internal static partial class Program
                     using var view = views.RequireObject("View", 0);
                     using var geometry = view.QueryInterface(ComDispatch.FindInterface(lib, "IDrawingContainer"));
                     Check(view.Get<double>("Scale") == 1, "DXF scale");
-                    if (source == reference)
-                    {
-                        using var lines = geometry.RequireObject("LineSegments");
-                        for (int i = 0; i < lines.GetInt("Count"); i++)
-                        {
-                            using var line = lines.RequireObject("Item", i);
-                            if (line.Get<double>("Y1") == 1) basic = line.GetInt("Style");
-                            if (line.Get<double>("Y1") == 2) thin = line.GetInt("Style");
-                            if (line.Get<double>("Y1") == 8) bend = line.GetInt("Style");
-                        }
-                        Check(basic != 0 && bend != 0 && thin != 0 && basic != bend && thin != basic && thin != bend, "Indistinguishable reference styles");
-                        Console.WriteLine($"KOMPAS reference styles: {basic}, {bend}");
-                        continue;
-                    }
                     int found = 0, thinCount = 0;
                     using var texts = geometry.RequireObject("DrawingTexts");
                     Check(texts.GetInt("Count") == 0, "Text still present in " + file.Name);
@@ -1025,13 +1011,14 @@ internal static partial class Program
                         {
                             using var curve = curves.RequireObject("Item", i);
                             int style = curve.GetInt("Style");
-                            Check(style == (native ? 1 : basic) || style == (native ? 2 : thin) ||
-                                style == (native ? 8 : bend) && entry.Item2 == "LINE", "Unexpected style " + style + " in " + file.Name);
-                            if (style == (native ? 8 : bend)) found++;
-                            if (style == (native ? 2 : thin)) thinCount++;
+                            int role = native ? style : styles!.TryGetValue(style, out int mapped) ? mapped : 0;
+                            Check(role == 1 || role == 2 || role == 8 && entry.Item2 == "LINE",
+                                "Invalid width or pattern for style " + style + " in " + file.Name);
+                            if (role == 8) found++;
+                            if (role == 2) thinCount++;
                         }
                     }
-                    Check(found == bends && thinCount == labels + marks, "Lost bend lines or labels in " + file.Name);
+                    Check(found == bends && thinCount == labels + marks + centers, "Changed bend lines, labels or hole centers in " + file.Name);
                 }
                 finally
                 {

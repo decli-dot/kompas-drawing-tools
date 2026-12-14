@@ -52,6 +52,7 @@ internal sealed class CuttingDxf
     }
 
     // One snapshot supplies the DXF and its optional native diagnostic fragment.
+    internal bool DiagonalMark { get; set; }
     private readonly List<Curve> geometry = new();
     internal IReadOnlyList<Curve> Geometry => geometry;
     private readonly List<(int Code, string Value)> entities = new();

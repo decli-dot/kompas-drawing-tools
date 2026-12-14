@@ -127,6 +127,17 @@ internal sealed class ProductionBatch
                     string.Join(", ", group.Where(i => Shape(i) != Shape(item))
                         .Select(i => i.Row.Description).Distinct().Take(5)));
         }
+        var sheets = Items.Where(i => i.Layout?.Preview != null && i.Row.ExportMarking.Length > 0 &&
+            i.Row.Spec.StockKey.Length > 0 && i.Row.Spec.Thickness.HasValue && i.Row.Spec.Grade.Length > 0);
+        foreach (var material in sheets.GroupBy(i => i.Row.Spec.StockKey).Where(g => g.Count() > 1))
+        foreach (var group in material.GroupBy(i => FlatComparison.CutKey(i.Layout!.Preview!)).Where(g => g.Key.Length > 0))
+        foreach (var item in group)
+        {
+            var alike = group.Where(i => (item.Geometry == "" || item.Geometry != i.Geometry) &&
+                !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase))
+                .Select(i => i.Row.Description).Distinct().Take(5).ToArray();
+            if (alike.Length > 0) item.Issues.Add("Совпадает контур реза · проверьте гибы и обработку · " + string.Join(", ", alike));
+        }
         foreach (var group in known.GroupBy(i => i.Geometry))
         foreach (var item in group)
         {
@@ -379,13 +390,17 @@ internal static class FlatArea
 
     internal static bool MarkIntersects(CuttingDxf dxf)
     {
-        var mark = dxf.Geometry.Where(c => c.Marking).SelectMany(SheetLayout.Sample).ToList();
+        // Test the text box in the same coordinate frame used to place it.
+        // Its axis-aligned envelope on the part may include a neighbouring hole.
+        IEnumerable<(double X, double Y)> InFrame(CuttingDxf.Curve curve) =>
+            SheetLayout.Sample(dxf.DiagonalMark ? curve.Transform(-45) : curve);
+        var mark = dxf.Geometry.Where(c => c.Marking).SelectMany(InFrame).ToList();
         double left = mark.Min(p => p.X), right = mark.Max(p => p.X);
         double low = mark.Min(p => p.Y), high = mark.Max(p => p.Y);
         foreach (var curve in dxf.Geometry.Where(c => c.Style != CuttingDxf.Thin))
         {
             (double X,double Y)? last = null;
-            foreach (var p in SheetLayout.Sample(curve))
+            foreach (var p in InFrame(curve))
             {
                 if (last is { } a)
                 {

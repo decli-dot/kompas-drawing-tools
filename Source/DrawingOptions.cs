@@ -300,7 +300,7 @@ internal sealed class Preferences
     internal Preferences Copy() => (Preferences)MemberwiseClone();
 }
 
-internal sealed class UserInputException : Exception
+internal class UserInputException : Exception
 {
     internal UserInputException(string message) : base(message) { }
 }

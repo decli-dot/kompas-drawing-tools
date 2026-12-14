@@ -103,7 +103,9 @@ internal sealed partial class AssemblyPage
         Run("Чтение спецификаций…", token =>
         {
             using var session = new KompasAssembly();
-            return session.CompareSpecifications(data, token, s => Post(() => Message(s)));
+            string? Choose(string code, string[] paths) => (string?)Invoke(new Func<string?>(() =>
+                closeAfter || token.IsCancellationRequested ? null : ProductionDialog.ChooseDrawing(this, code, paths)));
+            return session.CompareSpecifications(data, token, s => Post(() => Message(s)), Choose);
         }, text =>
         {
             if (closeAfter || data != composition) return;

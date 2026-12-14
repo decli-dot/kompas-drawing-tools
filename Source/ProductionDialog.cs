@@ -116,6 +116,25 @@ internal static partial class ProductionDialog
         options.Versions=version.Checked;options.A3=size.SelectedIndex==1;
     }
 
+    internal static string? ChooseDrawing(Control owner, string code, string[] paths)
+    {
+        using var form = Window("Сверка спецификаций", 680, 320);
+        Caption(form, code, 14, Section, 32);
+        Caption(form, "Найдено несколько чертежей. Выберите файл для сверки со сборкой.", 48, Body);
+        var list = new ListBox { IntegralHeight = false, HorizontalScrollbar = true,
+            AccessibleName = "Чертежи для сверки", Font = Body, BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Subtle, ForeColor = Ink };
+        list.SetBounds(22, 86, 636, 152);
+        form.Controls.Add(list);
+        list.Items.AddRange(paths);
+        form.CancelButton = Button(form, "Пропустить", 358, 140, DialogResult.Cancel);
+        var accept = Button(form, "Сверить", 508, 150, DialogResult.OK, true);
+        form.AcceptButton = accept;
+        accept.Enabled = false;
+        list.SelectedIndexChanged += (_, _) => accept.Enabled = list.SelectedIndex >= 0;
+        return ScaleWindow(form).ShowDialog(owner) == DialogResult.OK ? list.SelectedItem as string : null;
+    }
+
     internal static string? Recovery(Control owner,string product,FileInfo[] files)
     {
         using var form=Window("Восстановление раскроя",600,308);

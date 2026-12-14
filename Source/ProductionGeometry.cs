@@ -6,6 +6,13 @@ using System.Security.Cryptography;
 
 namespace KompasDrawingTools;
 
+internal sealed class BlockedPassageException : UserInputException
+{
+    internal BlockedPassageException(ExportOptions options) : base(
+        "IGES заблокирован. После упрощения перекрыт сквозной проход. Снимите «" +
+        (options.HasFlag(ExportOptions.RemoveThreads) ? "Без резьб" : "Без фасок") + "» или выгрузите исходную деталь.") { }
+}
+
 internal sealed partial class PreviewMesh
 {
     internal HashSet<int>? ChangedTriangles;
@@ -25,8 +32,7 @@ internal sealed partial class PreviewMesh
             var v = Vector3.Cross(axis, u);
             if (Math.Abs(Vector3.Dot(span, u - v)) > .05) continue;
             if (Blocked(this) || !Blocked(rebuilt)) continue;
-            string option = options.HasFlag(ExportOptions.RemoveThreads) ? "Без резьб" : "Без фасок";
-            throw new UserInputException($"IGES заблокирован. После упрощения перекрыт сквозной проход. Снимите «{option}» или выгрузите исходную деталь.");
+            throw new BlockedPassageException(options);
 
             bool Blocked(PreviewMesh mesh)
             {
@@ -107,6 +113,22 @@ internal sealed partial class PreviewMesh
 // labels, unsupported splines or an already symmetric outline.
 internal static class FlatComparison
 {
+    // Manufacturing duplicates concern only the laser cut. Bends, text and
+    // centrelines can differ. Never merge parts or identify a mirror as a rotation.
+    internal static string CutKey(CuttingDxf flat)
+    {
+        var cut = flat.Geometry.Where(c => c.Style == CuttingDxf.Cut).ToArray();
+        if (cut.Length == 0) return "";
+        string? best = null;
+        for (int angle = 0; angle < 360; angle += 90)
+        {
+            var rotated = angle == 0 ? cut : cut.Select(c => c.Transform(angle)).ToArray();
+            string key = string.Join("|", Signature(rotated, 1, 1));
+            if (best == null || string.CompareOrdinal(key, best) < 0) best = key;
+        }
+        return best!;
+    }
+
     internal static bool Mirrored(CuttingDxf? a, CuttingDxf? b)
     {
         if (a == null || b == null) return false;
@@ -139,6 +161,13 @@ internal static class FlatComparison
                 var b = Point(p[2], p[3]);
                 if (a.CompareTo(b) > 0) (a,b) = (b,a);
                 return $"{curve.Style}/{a}/{b}";
+            }
+            if (curve.Kind == "SPLINE")
+            {
+                string Values(double[] values) => string.Join(",", values.Select(v =>
+                    v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+                var control = Enumerable.Range(0, p.Length / 2).Select(i => Point(p[2*i], p[2*i+1]));
+                return $"S/{string.Join(";", control)}/{Values(curve.Weights)}/{Values(curve.Knots)}";
             }
             string circle = $"{a}/{Q(p[2])}";
             if (curve.Kind == "CIRCLE") return circle;

@@ -81,7 +81,7 @@ internal sealed partial class KompasDrawing : IDisposable
     {
         EnsureWritable();
         var report = new DrawingResult();
-        using var backup = new DrawingBackup(typeLibrary, report);
+        using var backup = new DrawingBackup(document, typeLibrary, report);
         var changes = new DrawingChanges();
         try
         {
@@ -392,9 +392,9 @@ internal sealed partial class KompasDrawing : IDisposable
         return rows;
     }
 
-    private static ComDispatch CreateHiddenDrawing()
+    private static ComDispatch CreateHiddenDrawing(ComDispatch owner)
     {
-        using var application = ConnectApplication();
+        using var application = owner.RequireObject("Application");
         using var documents = application.RequireObject("Documents");
         return documents.Call("Add", DrawingDocumentType, false) as ComDispatch ??
             throw new UserInputException("КОМПАС не создал временный документ для копирования прежних ТТ.");
