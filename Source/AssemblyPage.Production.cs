@@ -56,6 +56,7 @@ internal sealed partial class AssemblyPage
             ActionItem("Отчёт о проверке · PDF", () => Review(new ProductionOptions { Report = true }));
             menu.Items.Add(new ToolStripSeparator());
             string scope = selected.Count == 0 ? "вся сборка" : "выбрано " + selected.Count;
+            ActionItem("Восстановить связи…", FindLinks);
             ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
             if (composition is { Omitted.Length: >0 } variant)
                 ActionItem("Вернуть полный состав",()=>ApplyVariant(variant.Complete));

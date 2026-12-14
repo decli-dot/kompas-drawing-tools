@@ -8,6 +8,7 @@ internal static partial class Program
 {
     private static void CheckOrderOptions(string folder)
     {
+        CheckModelLinks(folder);
         var tree=new AssemblyComposition();
         var root=tree.Add(new ComponentRow { Kind=ComponentKind.Product,Marking="Т.000",Name="Заказ" });
         var assembly=tree.Add(new ComponentRow { Kind=ComponentKind.Assembly,Marking="Т.010",Quantity=2 },root);
