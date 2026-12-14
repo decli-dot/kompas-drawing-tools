@@ -98,12 +98,15 @@ internal static partial class Program
         Application.DoEvents();
     }
 
+    private static T PageField<T>(AssemblyPage page, string name) =>
+        (T)typeof(AssemblyPage).GetField(name, System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
+
     private static void CheckAssemblyMenus(Form form, AssemblyPage page)
     {
         // A click on a hidden item skips ToolStripDropDown's close sequence.
         // Open the actual popup before activating each command.
-        var menu = (ContextMenuStrip)typeof(AssemblyPage).GetField("commandMenu",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
+        var menu = PageField<ContextMenuStrip>(page, "commandMenu");
         menu.Opacity = 0;
         var buttons = Descendants(page).OfType<CommandButton>().ToList();
         var production = buttons.Single(b => b.Text.StartsWith("Производство", StringComparison.Ordinal));
@@ -136,8 +139,8 @@ internal static partial class Program
     }
 
     // Prefer a small batch that fits on one sheet, regardless of the assembly's naming convention.
-    private static ComponentRow SampleSheet(AssemblyComposition assembly) => assembly.Rows
-        .Where(row => row.CanDxf)
+    private static ComponentRow SampleSheet(AssemblyComposition assembly, bool requireBends = false) => assembly.Rows
+        .Where(row => row.CanDxf && (!requireBends || row.AvailableOptions.HasFlag(ExportOptions.BendAngles)))
         .OrderBy(row => row.Quantity)
         .ThenBy(row => row.Amount.Kg ?? double.MaxValue)
         .First();
@@ -679,19 +682,47 @@ internal static partial class Program
                 units.SelectedIndex = 0;
                 query.Clear();
             }
-            string[] flags = { "angles", "marking", "frw" };
-            Check(rows.All(r => flags.All(f => r.Cells[f].Value is false)), "Optional annotation or service mode enabled by default");
+            string[] flags = { "angles", "rightAngles", "marking", "frw" };
+            bool Supports(DataGridViewRow row, string column)
+            {
+                var item = ((ComponentNode)row.Tag).Item;
+                var option = column switch
+                {
+                    "angles" => ExportOptions.BendAngles,
+                    "rightAngles" => ExportOptions.RightAngles,
+                    "marking" => ExportOptions.Mark,
+                    "frw" => ExportOptions.DebugFragment,
+                    _ => throw new ArgumentOutOfRangeException(nameof(column))
+                };
+                return item.AvailableOptions.HasFlag(option);
+            }
+            Check(rows.All(r => flags.All(f => r.Cells[f].ReadOnly == !Supports(r, f) && r.Cells[f].Value is false)),
+                "Unexpected annotation availability or defaults");
             Command("Выбрать все").PerformClick();
             Check(rows.All(r => (r.Cells[0].Value is true) == !r.Cells[0].ReadOnly), "Select all");
             ClickHeader(grid, "select");
             Check(rows.All(r => r.Cells[0].Value is false), "Clear all from selection header");
             foreach (string f in flags)
             {
+                if (!rows.Any(r => Supports(r, f)))
+                {
+                    Check(!grid.Columns[f].Visible, "Column without eligible components: " + f);
+                    continue;
+                }
                 ClickHeader(grid, f);
-                Check(rows.All(r => (r.Cells[f].Value is true) == ((ComponentNode)r.Tag).Item.CanDxf),
+                Check(rows.All(r => (r.Cells[f].Value is true) == Supports(r, f)),
                     "Select all in " + f);
+                if (f == "rightAngles")
+                    Check(rows.All(r => (r.Cells["angles"].Value is true) == Supports(r, "angles")),
+                        "Selecting 90 degrees must enable bend labels");
                 ClickHeader(grid, f);
                 Check(rows.All(r => r.Cells[f].Value is false), "Clear all in " + f);
+                if (f == "rightAngles")
+                {
+                    Check(rows.All(r => (r.Cells["angles"].Value is true) == Supports(r, "angles")),
+                        "Clearing 90 degrees must keep other bend labels");
+                    ClickHeader(grid, "angles");
+                }
             }
             var originalRows = grid.Rows.Cast<DataGridViewRow>().ToArray();
             var focused = grid.CurrentRow;
@@ -765,7 +796,8 @@ internal static partial class Program
             Command("Снять все").PerformClick();
             var one = rows.First(r => ((ComponentNode)r.Tag).Item.CanIges);
             one.Cells[0].Value = true;
-            var sheet = rows.First(r => ((ComponentNode)r.Tag).Item.CanDxf);
+            var sheet = rows.FirstOrDefault(r => Supports(r, "angles"))
+                ?? rows.First(r => ((ComponentNode)r.Tag).Item.CanDxf);
             grid.CurrentCell = sheet.Cells["name"];
             Preview(true);
             Capture("assembly-sheet", 1050, 780);
@@ -787,7 +819,7 @@ internal static partial class Program
             {
                 Command("Снять все").PerformClick();
                 sheet.Cells["select"].Value = true;
-                sheet.Cells["angles"].Value = true;
+                if (Supports(sheet, "angles")) sheet.Cells["angles"].Value = true;
                 sheet.Cells["frw"].Value = true;
                 second.Cells["select"].Value = true;
                 second.Cells["marking"].Value = true;
@@ -807,8 +839,9 @@ internal static partial class Program
             }
             foreach (string f in flags)
                 if (rows.Any(r => !r.Cells[f].ReadOnly && r.Cells[f].Value is false)) ClickHeader(grid, f);
-            Check(rows.All(r => flags.All(f => (r.Cells[f].Value is true) == ((ComponentNode)r.Tag).Item.CanDxf)),
+            Check(rows.All(r => flags.All(f => (r.Cells[f].Value is true) == Supports(r, f))),
                 "Mixed state column toggle");
+            PageField<ProductionOptions>(page, "production").Formats = CadSheetFormats(data);
             folder.Text = scratch.FullName;
             all.PerformClick();
             Wait();
@@ -828,18 +861,28 @@ internal static partial class Program
             Capture("assembly-wide", 1720, 915);
             var problem = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.Warning.Length > 0 &&
                 !r.Cells[0].ReadOnly);
-            if (problem != null && data.Rows.Count(r => r.Warning.Length > 0) == 1)
+            if (problem != null)
             {
                 var link = Descendants(page).OfType<LinkLabel>().Single(l => l.Text.Contains("Предупреждений"));
                 Check(link.Visible, "No warning navigation");
+                var menu = PageField<ContextMenuStrip>(page, "commandMenu");
+                var item = ((ComponentNode)problem.Tag).Item;
                 typeof(LinkLabel).GetMethod("OnLinkClicked", System.Reflection.BindingFlags.NonPublic |
                     System.Reflection.BindingFlags.Instance)!.Invoke(link, new object[] { new LinkLabelLinkClickedEventArgs(link.Links[0]) });
-                Check(grid.CurrentRow == problem && problem.Displayed, "Warning did not reveal the component");
+                // Export and stock planning can add warnings to the ones read from the model.
+                if (menu.Visible)
+                {
+                    string label = (item.Description + "  ·  " + item.Warning).Replace("&", "&&");
+                    menu.Items.OfType<ToolStripMenuItem>().First(i => i.Text == label).PerformClick();
+                }
+                Check(grid.CurrentRow.Tag is ComponentNode current && current.Item == item && grid.CurrentRow.Displayed,
+                    "Warning did not reveal the component");
                 Preview(true);
                 Capture("warning", 1720, 915);
             }
             var sampleSheet = SampleSheet(data);
-            var smallSheet = rows.First(r => ((ComponentNode)r.Tag).Item == sampleSheet);
+            // The form reads the active assembly independently of the reference snapshot.
+            var smallSheet = rows.First(r => ((ComponentNode)r.Tag).Item.Key == sampleSheet.Key);
             grid.CurrentCell = smallSheet.Cells["name"];
             Command("Развёртка").PerformClick();
             Preview(true);
@@ -850,10 +893,13 @@ internal static partial class Program
             Command("К надписи").PerformClick();
             Capture("unfold-text", 1320, 780);
             Command("К дереву").PerformClick();
+            bool Exported(DataGridViewRow r) => Convert.ToString(r.Cells["result"].Value)!.Contains("✓");
+            Check(Exported(smallSheet), "Missing successful sheet export before changing the marking");
             smallSheet.Cells["marking"].Value = false;
             Preview(true);
             Check(!Command("К надписи").Visible, "Disabled label still in preview");
             smallSheet.Cells["marking"].Value = true;
+            Check(!Exported(smallSheet), "A changed marking left a stale export result");
             Command("Модель").PerformClick();
             Preview(true);
             foreach (var row in rows.Where(r => !r.Cells[0].ReadOnly))
@@ -862,9 +908,13 @@ internal static partial class Program
             smallSheet.Cells[0].Value = true;
             modes.SelectedIndex = 1;
             var flatRows = grid.Rows.Cast<DataGridViewRow>().ToArray();
-            Check(flatRows.Length == data.Rows.Count - 1 && flatRows.All(r => r.Visible && r.Tag is ComponentNode)
-                && grid.CurrentRow.Cells["select"].Value is true && grid.CurrentRow.Cells["result"].Value.ToString()!.Contains("✓"),
-                "Summary lost position, row or result");
+            Check(flatRows.Length == data.Rows.Count - 1 && flatRows.All(r => r.Visible && r.Tag is ComponentNode),
+                "Summary lost components or contains section rows");
+            Check(((ComponentNode)grid.CurrentRow.Tag).Item.Key == sampleSheet.Key &&
+                grid.CurrentRow.Cells["select"].Value is true && !Exported(grid.CurrentRow),
+                "Summary lost the selected component or revived a stale result");
+            Check(flatRows.Count(Exported) == expected.Length - 1,
+                "Summary must retain the export results of all unchanged components");
             ClickHeader(grid, "name");
             var flatNames = grid.Rows.Cast<DataGridViewRow>().Select(r => (string)r.Cells["name"].Value).ToArray();
             Check(flatNames.SequenceEqual(flatNames.OrderBy(s => s, StringComparer.Create(
@@ -887,11 +937,10 @@ internal static partial class Program
                 grid.Rows.Cast<DataGridViewRow>().Any(r => r.Cells["select"].Value is true), "Return to specification");
             Preview(true);
             var destination = new DirectoryInfo(ExportFiles.ProductFolder(scratch.FullName, data.Product));
-            var checkSheet = ((ComponentNode)smallSheet.Tag).Item;
-            var projected = engine.PreviewSheet(data, checkSheet, ExportOptions.BendAngles | ExportOptions.Mark);
+            var projected = engine.PreviewSheet(data, sampleSheet, ExportOptions.Sheet & sampleSheet.AvailableOptions);
             string beforeExport = Path.Combine(scratch.FullName, "preview.dxf");
             projected.Preview!.Save(beforeExport);
-            string exported = Path.Combine(destination.FullName, ExportFiles.Stem(checkSheet) + ".dxf");
+            string exported = Path.Combine(destination.FullName, ExportFiles.Stem(sampleSheet) + ".dxf");
             Check(File.ReadAllBytes(beforeExport).SequenceEqual(File.ReadAllBytes(exported)),
                 "Sheet preview and exported geometry differ");
             Check(destination.GetFiles("*.igs").Length == expected.Count(r => r.CanIges) &&

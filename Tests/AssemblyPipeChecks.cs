@@ -65,7 +65,7 @@ internal static partial class Program
             {
                 var ui=Path.Combine(output,"ui");
                 CheckProductionForm(ui,snapshot,
-                    SampleSheet(snapshot),
+                    SampleSheet(snapshot, requireBends: operation=="--cutouts"),
                     snapshot.Rows.First(r=>r.RoundPart),true,operation=="--sheet-dxf");
                 var sheets=new DirectoryInfo(ExportFiles.ProductFolder(Path.Combine(ui,"full"),snapshot.Product));
                 var scratch=Directory.CreateDirectory(Path.Combine(output,"import"));

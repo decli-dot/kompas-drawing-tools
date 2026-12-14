@@ -105,6 +105,25 @@ internal static partial class Program
         Reject(()=>version.Compare(previous));
     }
 
+    // An optional in-memory test format for materials with no unambiguous size.
+    // Keep model dimensions and the normal single-format inference under test.
+    private static SheetFormat[] CadSheetFormats(AssemblyComposition data)
+    {
+        var input = Environment.GetEnvironmentVariable("KDT_TEST_SHEET");
+        if (string.IsNullOrWhiteSpace(input)) return Array.Empty<SheetFormat>();
+        var size = input!.Split('x');
+        if (size.Length != 2 || !int.TryParse(size[0], out int w) || !int.TryParse(size[1], out int h) ||
+            !SheetFormat.Valid(new[] { new SheetFormat("", w, h) }))
+            throw new ArgumentException("Expected KDT_TEST_SHEET in millimetres, e.g. 1500x3000");
+        var formats = data.Rows.Where(r => r.IsItem && r.Spec.Sheet)
+            .GroupBy(r => r.Spec.StockKey)
+            .Where(g => g.Any(r => r.CanDxf && !r.Spec.SheetSize.HasValue) &&
+                g.Where(r => r.Spec.SheetSize.HasValue).Select(r => r.Spec.SheetSize).Distinct().Count() != 1)
+            .Select(g => new SheetFormat(g.Key, w, h)).ToArray();
+        Console.WriteLine($"Test sheet {w} x {h} mm for {formats.Length} material groups without a unique format.");
+        return formats;
+    }
+
     private static void CheckProductionCad(string dir, KompasAssembly engine, AssemblyComposition data)
     {
         var choices = data.Rows.Skip(1).ToDictionary(i=>i, i=>i.AvailableOptions);
@@ -113,7 +132,7 @@ internal static partial class Program
         {
             Console.WriteLine($"Check {i.Row.Description} · {i.Size} · kg={i.Row.Amount.Kg} area={i.Area} {string.Join(", ",i.Issues)}");
         }
-        var options = new ProductionOptions { Workbook=true, Cards=true,Report=true };
+        var options = new ProductionOptions { Workbook=true, Cards=true,Report=true, Formats=CadSheetFormats(data) };
         all.WriteDocuments(dir,options,default);
         Check(!all.Output.Errors.Any(),string.Join("\n",all.Output.Errors));
         var plan = all.Plan!;
@@ -121,7 +140,7 @@ internal static partial class Program
             plan.Groups.Sum(g=>g.Pieces)==data.Rows.Where(r=>r.CanDxf || r.CanIges).Sum(r=>r.Quantity),
             "Stock plan did not cover the product");
         Console.WriteLine(plan.Details);
-        var withCutouts=StockPlan.Make(all.Items,data.Rows,new ProductionOptions { UseCutouts=true },default);
+        var withCutouts=StockPlan.Make(all.Items,data.Rows,new ProductionOptions { UseCutouts=true, Formats=options.Formats },default);
         Check(plan.Nested==0 && withCutouts.Nested>0 && withCutouts.Missed==0 &&
             withCutouts.Sheets<=plan.Sheets && withCutouts.Bars==plan.Bars &&
             withCutouts.Groups.Sum(g=>g.Pieces)==plan.Groups.Sum(g=>g.Pieces),"Cutout nesting changed product coverage");
@@ -250,7 +269,8 @@ internal static partial class Program
         }
         Find(sheet).Cells[0].Value=true;
         Find(tube).Cells[0].Value=true;
-        var settings = (ProductionOptions)typeof(AssemblyPage).GetField("production",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(page)!;
+        var settings = PageField<ProductionOptions>(page, "production");
+        settings.Formats = CadSheetFormats(data);
         Check(!settings.SheetDxf,"Combined layout DXF must be opt-in");
         if (!fullOnly)
         {

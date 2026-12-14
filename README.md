@@ -2,7 +2,7 @@
 
 <div align="center">
 
-**[Скачать EXE · 0.6.0](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.6.0/KompasDrawingTools.exe)** &nbsp; · &nbsp; [ZIP с инструкцией](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.6.0/KompasDrawingTools-0.6.0-win-x64.zip) &nbsp; · &nbsp; [Что нового](CHANGELOG.md)
+**[Скачать EXE · 0.7.0](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.7.0/KompasDrawingTools.exe)** &nbsp; · &nbsp; [ZIP с инструкцией](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.7.0/KompasDrawingTools-0.7.0-win-x64.zip) &nbsp; · &nbsp; [Что нового](CHANGELOG.md)
 
 Windows x64 &nbsp; · &nbsp; .NET Framework 4.8
 
@@ -17,6 +17,8 @@ Windows x64 &nbsp; · &nbsp; .NET Framework 4.8
 ![Дерево корпуса шкафа с 3D-предпросмотром. У трёх листовых деталей включены углы гиба и маркировка.](docs/images/assembly.png)
 
 [Дерево и сводная таблица](docs/assembly.md#два-вида-состава) · [Проверка изделия](docs/assembly.md#проверка-и-документы-для-производства) · [Сравнение версий](docs/assembly.md#версии-изделия)
+
+Если сборку перенесли в другую папку, [восстановите связи с моделями](docs/assembly.md#восстановление-связей-с-моделями). Перед раскроем можно [подготовить заготовки](docs/assembly.md#подготовка-заготовок) и [задать размер листа](docs/assembly.md#габариты-листа) для каждого материала.
 
 ## От модели до развёртки
 
