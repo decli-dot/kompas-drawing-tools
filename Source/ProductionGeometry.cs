@@ -18,19 +18,16 @@ internal sealed partial class PreviewMesh
     internal HashSet<int>? ChangedTriangles;
 
     // Rebuild can cap a bore without changing either the bounding box or the
-    // number of solids. Project the triangles perpendicular to the bore and
-    // test the same line in both meshes. A resize of the bore is allowed.
+    // number of solids. An STL polygon need not have vertices at the extrema
+    // of both diameters. Test every principal line through the original centre
+    // and require each open line to stay open, even on a short sleeve.
     internal void CheckPassage(PreviewMesh rebuilt, ExportOptions options)
     {
         var min = Points.Aggregate(Vector3.Min);
         var max = Points.Aggregate(Vector3.Max);
         var center = (min + max) / 2;
-        var span = max - min;
         foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ })
         {
-            var u = axis == Vector3.UnitX ? Vector3.UnitY : axis == Vector3.UnitY ? Vector3.UnitZ : Vector3.UnitX;
-            var v = Vector3.Cross(axis, u);
-            if (Math.Abs(Vector3.Dot(span, u - v)) > .05) continue;
             if (Blocked(this) || !Blocked(rebuilt)) continue;
             throw new BlockedPassageException(options);
 

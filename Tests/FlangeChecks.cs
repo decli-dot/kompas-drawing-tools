@@ -70,6 +70,7 @@ internal static partial class Program
             "Do not turn a threaded centre into a machined through bore");
         var component=new ComponentRow {Kind=ComponentKind.Part, Marking="ТСТ.001$|$|$| $|МД", Material="Лист 5;Ст3",
             Name="Фланец", Flange=flange, ProfileKey=flange.Key, FileName="Flange.m3d", ModelThickness=5};
+        CheckAllowanceHistory(folder,component);
         Check(component.Marking=="ТСТ.001 МД" && component.ExportMarking=="ТСТ.001" &&
             ExportFiles.CleanMarking("ТСТ.002$|$|$|")=="ТСТ.002" &&
             ExportFiles.CleanMarking("X$1$|$| $|ЭСБ")=="X$1 ЭСБ" && !ExportFiles.Stem(component).Contains("$"),
@@ -103,5 +104,41 @@ internal static partial class Program
             "Stock dimensions and routing");
         host.Close();
         Console.WriteLine("PASS: stepped flange stock, flats, centre marks, thread pitch, 6H holes and flat sheet controls.");
+    }
+
+    private static void CheckAllowanceHistory(string folder,ComponentRow row)
+    {
+        var tree=new AssemblyComposition();
+        tree.Add(new ComponentRow { Kind=ComponentKind.Product, Name="Фланцы", FileName="Test.a3d" });
+        tree.Add(row,tree.Root);
+        var settings=new ProductionOptions { Formats=new[]{new SheetFormat("",500,1000)} };
+        StockPlan Calculate(ExportOptions flags)
+        {
+            var item=new ProductionItem(row) { LayoutOptions=flags };
+            item.SetLayout(new ExportResult { Preview=row.Flange!.Build(flags.HasFlag(ExportOptions.Allowance)) });
+            return StockPlan.Make(new[]{item},tree.Rows,settings,default);
+        }
+        var extra=new SheetEdits(Calculate(ExportOptions.Allowance));
+        Check(extra.Move(0,0,20,20,0,out _),"Move oversize flange");
+        settings.Corrections=new[]{extra};
+        var nominal=Calculate(ExportOptions.None);
+        Check(nominal.Sheets==1 && nominal.Edits==null,"Nominal flange inherited unsaved oversize edits");
+        var plain=new SheetEdits(nominal);
+        Check(!extra.SameJob(plain) && plain.Move(0,0,35,35,0,out _),"Separate flange histories");
+        string path=Path.Combine(folder,"allowance.kdtcut");
+        extra.Save(path,tree.Product);
+        Check(Calculate(ExportOptions.None).Edits==null,"Saved oversize layout blocked nominal recalculation");
+        settings.Corrections=Array.Empty<SheetEdits>();
+        var restored=Calculate(ExportOptions.Allowance);
+        SheetEdits.Open(restored,SheetLayoutFile.Read(path),path,default);
+        settings.Corrections=new[]{plain,restored.Edits!};
+        var resumed=Calculate(ExportOptions.Allowance|ExportOptions.Mark).Edits!;
+        Check(resumed.IsSaved && resumed.Current(0).Parts[0].X==extra.Current(0).Parts[0].X &&
+            Calculate(ExportOptions.None).Edits!.Current(0).Parts[0].X==plain.Current(0).Parts[0].X,
+            "Keep positions per allowance setting while regenerating annotations");
+        var otherGap=nominal.WithGap(4,settings.Corrections,default);
+        Check(otherGap.Edits==null && otherGap.WithGap(3,settings.Corrections,default).Edits!.SameJob(plain),
+            "Restoring a gap must also respect the allowance choice");
+        Console.WriteLine("PASS: independent manual, saved and resumed flange layouts with and without allowances.");
     }
 }

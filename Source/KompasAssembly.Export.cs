@@ -328,7 +328,9 @@ internal sealed partial class KompasAssembly
             using var properties = As(application, "IPropertyMng");
             using var material = properties.Call("GetProperty", host, 9d) as ComDispatch ??
                 throw new UserInputException("Нет свойства «Материал».");
-            if (!body.GetBool("IsSolid") || ReadBody(body, row, material).Key != row.Key)
+            // ReadBody has only the source properties. InspectFlatBody verifies
+            // the measured thickness and profile again before writing the DXF.
+            if (!body.GetBool("IsSolid") || ReadBody(body, row, material).SourceKey != row.SourceKey)
                 throw new UserInputException("Свойства тела изменились. Обновите состав.");
             return body.Retain();
         }

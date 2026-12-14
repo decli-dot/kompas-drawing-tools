@@ -8,6 +8,7 @@ internal static partial class Program
 {
     private static void CheckBendSide()
     {
+        CheckMeasuredStock();
         var blank=new CuttingDxf();
         blank.Line(0,0,100,0);
         blank.Arc(100,35,35,270,90,false);
@@ -80,5 +81,39 @@ internal static partial class Program
             !new ProductMaterial("Труба 40х3").FlatCandidate && !new ProductMaterial("").FlatCandidate,
             "Separate thickness groups and exclude other stock");
         Console.WriteLine("PASS: inward side, arc and spline reflection, edge labels, optional 90 degrees and flat materials.");
+    }
+
+    private static void CheckMeasuredStock()
+    {
+        var tree=new AssemblyComposition();
+        var root=tree.Add(new ComponentRow { Kind=ComponentKind.Product, FileName="Test.a3d" });
+        var profile=new SolidProfile();
+        profile.Circle((0,0),75);
+        profile.Circle((0,0),10);
+        ComponentRow AddGasket(int id,double thickness)
+        {
+            var row=new ComponentRow { Kind=ComponentKind.Body, FileName=root.Item.FileName, BodyId=id,
+                Name="Прокладка", BodyName="Прокладка", Material="МБС-1", ProfileKey=profile.Key };
+            string source=row.SourceKey;
+            row.ConfirmFlatMaterial(thickness);
+            Check(source==row.SourceKey,"A measured body must still match its raw model properties");
+            return tree.Add(row,root).Item;
+        }
+        var thin=AddGasket(1,3);
+        var thick=AddGasket(2,5);
+        Check(thin!=thick && thin.Quantity==1 && thick.Quantity==1,"Different thicknesses were merged");
+        var repeated=AddGasket(3,3);
+        Check(repeated==thin && thin.Quantity==2 && tree.Rows.Count==3,"Group occurrences within one thickness");
+        var items=tree.Rows.Skip(1).Select(row=>{
+            var item=new ProductionItem(row);
+            item.SetLayout(new ExportResult { Preview=profile.Flat });
+            return item;
+        }).ToArray();
+        var options=new ProductionOptions { Formats=new[]{new SheetFormat("",1000,2000)} };
+        var plan=StockPlan.Make(items,tree.Rows,options,default);
+        Check(plan.Missed==0 && plan.Groups.Count==2 && plan.Groups.Single(g=>g.Items.Single().Row==thin).Pieces==2 &&
+            plan.Groups.Single(g=>g.Items.Single().Row==thick).Pieces==1 && !new SheetEdits(plan).Compatible(0,1),
+            "Measured 3 and 5 mm stock must stay separate through nesting and manual transfers");
+        Console.WriteLine("PASS: separate measured gauges in assembly quantities and sheet stock.");
     }
 }

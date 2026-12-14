@@ -9,7 +9,7 @@ namespace KompasDrawingTools;
 
 internal sealed class ProductionOptions
 {
-    internal SheetEdits? Edits;
+    internal SheetEdits[] Corrections = Array.Empty<SheetEdits>();
     internal SheetFormat[] Formats = Array.Empty<SheetFormat>();
     internal bool Workbook, Cards, Report, A3;
     internal bool FullWorkbook, Subset, Volume, UseCutouts, SheetDxf;
