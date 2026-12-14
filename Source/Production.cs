@@ -10,6 +10,7 @@ namespace KompasDrawingTools;
 internal sealed class ProductionOptions
 {
     internal SheetEdits? Edits;
+    internal SheetFormat[] Formats = Array.Empty<SheetFormat>();
     internal bool Workbook, Cards, Report, A3;
     internal bool FullWorkbook, Subset, Volume, UseCutouts, SheetDxf;
     internal bool LayoutAutosave = true;
@@ -68,9 +69,9 @@ internal sealed class ProductionItem
     internal ProductionItem(ComponentRow row)
     {
         Row = row;
-        if (row.Purchased || row.Section == SpecificationSection.Materials) return;
+        if (row.ReportProblem) Issues.Add(row.Problem);
+        if (row.Purchased || row.Section == SpecificationSection.Materials || row.Problem.Length>0) return;
         if (row.Warning.Length > 0) Issues.Add(row.Warning);
-        if (row.Problem.Length > 0) Issues.Add(row.Problem);
         if (!row.IsItem) return;
         if (row.Material.Length == 0) Issues.Add("Не задан материал");
         if (row.ExportMarking.Length == 0) Issues.Add("Нет обозначения");
@@ -108,7 +109,7 @@ internal sealed class ProductionBatch
         Plan=StockPlan.Make(Items,source ?? Items.Select(i=>i.Row),options,token);
         Output.StockSummary=Plan.Summary;
         Output.StockDetails=Plan.Details;
-        foreach (var note in Plan.Notes.Where(n=>n.Omitted)) note.Item.Issues.Add(note.Note);
+        foreach (var note in Plan.Notes.Where(n=>n.Omitted && !n.Item.Issues.Contains(n.Note))) note.Item.Issues.Add(note.Note);
     }
 
     internal void CheckDuplicates()
@@ -154,7 +155,7 @@ internal sealed class ProductionBatch
                     Output.Errors.Add(item.Row.Description + " · неполные данные гибов, карта не создана");
                     continue;
                 }
-                string name = item.Row.ExportMarking + " " + item.Row.Name;
+                string name = item.Row.ExportMarking + " " + item.Row.DisplayName;
                 ExportFiles.Write(Output, ProductionOptions.Next(dir, name, ".pdf"),
                     file => ShopPdf.Card(file, item, Product, options.A3));
             }

@@ -300,7 +300,7 @@ internal sealed partial class KompasAssembly
 
     // After RebuildDocument some hidden M3D faces have no display tessellation.
     // Use the same solids converter on both sides of the tube comparison.
-    private static PreviewMesh TubeMesh(ComDispatch doc)
+    private PreviewMesh TubeMesh(ComDispatch doc)
     {
         string file = Path.Combine(Path.GetTempPath(), "KDT-" + Guid.NewGuid().ToString("N") + ".stl");
         try
@@ -344,12 +344,11 @@ internal sealed partial class KompasAssembly
         finally { File.Delete(file); }
     }
 
-    private static void WriteIges(ComDispatch doc, string path, bool mesh = false)
+    private void WriteIges(ComDispatch doc, string path, bool mesh = false)
     {
         // IKompasDocument.SaveAs("*.igs") can produce a native ZIP with an
         // IGES extension. API5 actually transfers the 3D model to C3D Converter.
-        using var api = ComDispatch.FromRunningObject("KOMPAS.Application.5") ??
-            throw new UserInputException("Недоступен API 5 КОМПАСа.");
+        var api = Legacy();
         using var model = api.Call("TransferInterface", doc, 1, 0) as ComDispatch ??
             throw new UserInputException("Нет доступа к модели для IGES.");
         using var options = model.Call("AdditionFormatParam") as ComDispatch ??

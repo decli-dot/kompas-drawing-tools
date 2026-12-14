@@ -897,6 +897,28 @@ internal static partial class Program
         }
     }
 
+    // Style IDs are assigned by the DXF importer using both linetype and
+    // weight. Keep the three native test lines but give the reference the
+    // specified production weights, independent of the local KOMPAS profile.
+    private static void SetReferenceWeights(string path)
+    {
+        var bytes=System.Text.Encoding.GetEncoding(28591);
+        var lines=File.ReadAllLines(path,bytes);
+        string type="";
+        int count=0;
+        for (int i=0;i+1<lines.Length;i+=2)
+        {
+            var code=lines[i].Trim();
+            if (code=="0") type="";
+            if (code=="6") type=lines[i+1].Trim();
+            if (code!="370" || type is not ("K5LT_BASIC" or "K5LT_THIN" or "K5LT_CHAIN_LINE_WITH_2_POINTS")) continue;
+            lines[i+1]=type=="K5LT_BASIC" ? "70" : "35";
+            count++;
+        }
+        Check(count>=3,"Missing KOMPAS reference line weights");
+        File.WriteAllLines(path,lines,bytes);
+    }
+
     private static void CheckImportedDxf(ComDispatch app, ComDispatch docs, ComDispatch assembly,
         DirectoryInfo destination, DirectoryInfo scratch,bool requireBendLabels=true)
     {
@@ -909,7 +931,7 @@ internal static partial class Program
         {
             app.Set("HideMessage", 2);
             // The importer assigns document-local style IDs. Calibrate them on
-            // a two-line reference exported by this installation of KOMPAS.
+            // a three-line reference exported by this installation of KOMPAS.
             string original = Path.Combine(scratch.FullName, "styles.cdw");
             string reference = Path.ChangeExtension(original, ".dxf");
             using var export = app.RequireObject("Converter", converterPath.Replace("Imp.rtw", "Exp.rtw"));
@@ -940,6 +962,7 @@ internal static partial class Program
                 }
             }
             Check(Convert.ToInt32(export.Call("Convert", original, reference, 1, false)) == 1, "Cannot export line styles");
+            SetReferenceWeights(reference);
             int basic = 0, bend = 0, thin = 0;
             foreach (var file in new[] { new FileInfo(reference) }.Concat(destination.GetFiles("*.dxf")).Concat(destination.GetFiles("*.frw")))
             {

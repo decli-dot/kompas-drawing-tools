@@ -17,6 +17,32 @@ internal sealed partial class KompasAssembly : IDisposable
     private readonly ITypeLib library;
     private readonly Dictionary<string, Guid> ids = new();
 
+    private ComDispatch? legacy;
+
+    // The API5 object must belong to the same KOMPAS process as its API7 documents.
+    // Integration tests can supply a dedicated, empty instance.
+    internal KompasAssembly(ComDispatch api5)
+    {
+        application = api5.Call("ksGetApplication7") as ComDispatch ??
+            throw new UserInputException("Недоступен API 7 КОМПАСа.");
+        try { library = application.GetTypeLibrary(); legacy = api5.Retain(); }
+        catch { application.Dispose(); throw; }
+    }
+
+    private ComDispatch Legacy()
+    {
+        if (legacy==null)
+        {
+            using var api = ComDispatch.FromRunningObject("KOMPAS.Application.5") ??
+                throw new UserInputException("Недоступен API 5 КОМПАСа.");
+            using var associated=api.Call("ksGetApplication7") as ComDispatch;
+            if (associated==null || !application.IsSameObject(associated))
+                throw new UserInputException("API 5 и API 7 подключены к разным экземплярам КОМПАСа. Откройте сборку в одном экземпляре.");
+            legacy=api.Retain();
+        }
+        return legacy;
+    }
+
     internal KompasAssembly(bool launch = false)
     {
         try { application = KompasDrawing.ConnectApplication(); }
@@ -86,6 +112,7 @@ internal sealed partial class KompasAssembly : IDisposable
         using var length = ProfileLengthProperty(properties, doc);
         Visit(top, null, composition, new[] { material, section, format }, length, Array.Empty<int>(), token);
         if (!doc.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Обновите состав.");
+        composition.ExplainMissingLinks();
         return composition;
     }
 
@@ -247,7 +274,11 @@ internal sealed partial class KompasAssembly : IDisposable
         if (!row.Purchased) row.ModelNumber = ModelNumber(versions, row.Marking);
         if (row.Name.Length == 0 && File.Exists(source)) row.Name = Path.GetFileNameWithoutExtension(source);
         if (local) row.Problem = "Локальный компонент";
-        else if (parent != null && !File.Exists(source)) row.Problem = "Нет файла модели";
+        else if (parent != null && !File.Exists(source))
+        {
+            row.MissingLink=true;
+            row.Problem="Нет файла модели";
+        }
         else if (part.GetInt("LoadState") != 0) row.Problem = "Загрузите полностью";
         else if (!feature.GetBool("Valid")) row.Problem = "Ошибка в модели";
         else if (parent != null && !string.Equals(Path.GetExtension(source), detail ? ".m3d" : ".a3d",
@@ -417,6 +448,7 @@ internal sealed partial class KompasAssembly : IDisposable
 
     public void Dispose()
     {
+        legacy?.Dispose();
         Marshal.ReleaseComObject(library);
         application.Dispose();
     }

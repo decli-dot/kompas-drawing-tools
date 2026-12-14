@@ -161,6 +161,7 @@ internal static class StockWorkbook
         var page=new Page("Потребность",(plan.Subset?"Выбранные заготовки":"Отчёт ПДО")+"   /   "+product,
             plan.Summary+"     •     "+plan.Parameters,new[]{53,17,18,12,12,12,27},
             "Материал и стандарт","Формат, мм","Рабочий размер, мм","Деталей, шт.","Нужно","Ед.","Расчёт");
+        if (plan.Variant.Length>0) page.Heading(plan.Variant,13);
         foreach (bool sheet in new[]{true,false})
         {
             var groups=plan.Groups.Where(g=>g.Sheet==sheet).ToList();
@@ -222,8 +223,8 @@ internal static class StockWorkbook
             foreach (var (item,qty) in positions)
             {
                 var r=item.Row;
-                page.Row(Math.Max(22,18*Math.Max((r.Name.Length+21)/22,(r.ExportMarking.Length+18)/19)));
-                page.Text('A',r.ExportMarking);page.Text('B',r.Name);page.Text('C',item.Size);
+                page.Row(Math.Max(22,18*Math.Max((r.DisplayName.Length+21)/22,(r.ExportMarking.Length+18)/19)));
+                page.Text('A',r.ExportMarking);page.Text('B',r.DisplayName);page.Text('C',item.Size);
                 page.Num('D',qty,5);
                 page.Num('E',r.Amount.Kg);page.Num('F',r.Amount.Kg*qty,7,$"D{page.N}*E{page.N}");
                 if (!group.Sheet)
@@ -261,13 +262,13 @@ internal static class StockWorkbook
         string Key(string value) => System.Text.RegularExpressions.Regex.Replace(value.Trim(),@"\s+"," ").ToUpperInvariant();
         foreach (var section in new[]{SpecificationSection.Standard,SpecificationSection.Other,SpecificationSection.Materials})
         {
-            var rows=plan.Supplies.Where(r=>r.Section==section).OrderBy(r=>r.Name).ToList();
+            var rows=plan.Supplies.Where(r=>r.Section==section).OrderBy(r=>r.DisplayName).ToList();
             bool materials=section==SpecificationSection.Materials;
             p.Heading(rows.Count==0 ? (materials?"Материалы":section==SpecificationSection.Standard?"Стандартные изделия":"Прочие изделия")+"   ·   нет позиций" : rows[0].SectionTitle);
             foreach (var set in rows.GroupBy(r=>materials && r.Material!="" ? Key(r.Material) : Key(r.ExportMarking+"|"+r.Name)))
             {
                 var row=set.First();
-                string name=materials && row.Material!=""?StockPlan.Material(row):row.Name;
+                string name=materials && row.Material!=""?StockPlan.Material(row):row.DisplayName;
                 int qty=set.Sum(r=>r.Quantity);
                 p.Row(Math.Max(26,18*(name.Length/44+1)));
                 p.Text('A',materials && set.Select(r=>r.ExportMarking).Distinct().Count()>1 ? "" : row.ExportMarking);
@@ -289,7 +290,7 @@ internal static class StockWorkbook
             {
                 var r=item.Row;
                 p.Row(Math.Max(36,18*(r.Material.Length/29+1)));
-                p.Text('A',r.ExportMarking);p.Text('B',r.Name);p.Text('C',"шт.");
+                p.Text('A',r.ExportMarking);p.Text('B',r.DisplayName);p.Text('C',"шт.");
                 p.Num('D',r.Quantity,9);p.Text('E',StockPlan.Material(r));
             }
         }
@@ -312,8 +313,8 @@ internal static class StockWorkbook
             foreach (var cut in board.Parts)
             {
                 var r=cut.Shape.Item.Row;
-                p.Row(Math.Max(20,17*(r.Name.Length/25+1)));
-                p.Num('A',++k,9);p.Text('B',r.ExportMarking);p.Text('C',r.Name);
+                p.Row(Math.Max(20,17*(r.DisplayName.Length/25+1)));
+                p.Num('A',++k,9);p.Text('B',r.ExportMarking);p.Text('C',r.DisplayName);
                 p.Num('D',cut.X+StockPlan.Edge,15);p.Num('E',cut.Y+StockPlan.Edge,15);
                 p.Num('F',cut.Shape.W,15);p.Num('G',cut.Shape.H,15);p.Num('H',cut.Shape.Angle,15);
                 if (cut.Host!=null) p.Num('I',board.Parts.IndexOf(cut.Host)+1,9);
@@ -349,8 +350,8 @@ internal static class StockWorkbook
             {
                 var cut=bar.Cuts[j];
                 double kerf=j==0 ? 0 : plan.Kerf;
-                p.Row(Math.Max(20,17*(cut.Row.Name.Length/23+1)));
-                p.Num('A',j+1,9);p.Text('B',cut.Row.ExportMarking);p.Text('C',cut.Row.Name);
+                p.Row(Math.Max(20,17*(cut.Row.DisplayName.Length/23+1)));
+                p.Num('A',j+1,9);p.Text('B',cut.Row.ExportMarking);p.Text('C',cut.Row.DisplayName);
                 p.Num('D',cut.Millimeters,15);p.Num('E',kerf,15);
                 x+=kerf;
                 p.Num('F',x,15);x+=cut.Millimeters!.Value;p.Num('G',x,15);

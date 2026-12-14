@@ -56,6 +56,10 @@ internal sealed partial class AssemblyPage
             ActionItem("Отчёт о проверке · PDF", () => Review(new ProductionOptions { Report = true }));
             menu.Items.Add(new ToolStripSeparator());
             string scope = selected.Count == 0 ? "вся сборка" : "выбрано " + selected.Count;
+            ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
+            if (composition is { Omitted.Length: >0 } variant)
+                ActionItem("Вернуть полный состав",()=>ApplyVariant(variant.Complete));
+            ActionItem("Габариты листа…", ConfigureFormats,production.Formats.Length!=0);
             ActionItem("Предпросмотр раскроя · " + scope, PreviewLayout);
             ActionItem("Открыть раскрой…", () =>
             {
@@ -85,8 +89,8 @@ internal sealed partial class AssemblyPage
         };
     }
 
-    private bool HasIssue(ComponentRow item) => review.ContainsKey(item) || item.IsItem && item.Warning != "" ||
-        item.PreviewProblem != "" || item.IsItem && (item.Problem.Length != 0 || item.Material.Length == 0 ||
+    private bool HasIssue(ComponentRow item) => review.ContainsKey(item) || item.ReportProblem || item.IsItem && item.Warning != "" ||
+        item.PreviewProblem != "" || item.IsItem && (item.Material.Length == 0 ||
         item.ExportMarking.Length == 0 || item.Spec.Sheet && !item.CanDxf) ||
         results.TryGetValue(item,out var r) && (r.Errors.Count > 0 || r.Warnings.Count > 0);
 
@@ -114,6 +118,28 @@ internal sealed partial class AssemblyPage
             (versions == 0 ? "" : " · Версия сохранена")) + $" · Ошибок {errors.Count}",errors.Count > 0);
     }
 
+    private void ConfigureFormats()
+    {
+        if (composition==null || Busy) return;
+        using var dialog=ProductionDialog.Formats(composition.Rows,production);
+        var previous=production.Formats;
+        if (dialog.ShowDialog(this)!=DialogResult.OK || SheetFormat.Same(previous,production.Formats)) return;
+        lastLayout=null;
+        review.Clear();
+        ClearIssues();
+        log.Clear();
+        results.Clear();
+        foreach (var row in RowsInTable)
+        {
+            var item=Node(row).Item;
+            row.Cells["result"].Value=InitialStatus(item);
+            row.Cells["result"].ToolTipText=item.Status;
+            row.Cells["result"].Style.ForeColor=HasIssue(item) ? Warning : item.CanDxf || item.CanIges ? Accent : Ink;
+        }
+        UpdateTree();
+        Message("Габариты листа обновлены. Откройте предпросмотр раскроя для пересчёта.");
+    }
+
     private void PreviewLayout() => Review(new ProductionOptions { Subset=selected.Count>0 },previewLayout:true);
 
     private void Remember(StockPlan plan)
@@ -133,7 +159,7 @@ internal sealed partial class AssemblyPage
         {
             var file=SheetLayoutFile.Read(path);
             var choices=file.Resolve(data);
-            var settings=new ProductionOptions { SheetGap=file.Gap,UseCutouts=file.AutomaticCutouts,Subset=file.Subset };
+            var settings=new ProductionOptions { Formats=file.Formats ?? Array.Empty<SheetFormat>(), SheetGap=file.Gap,UseCutouts=file.AutomaticCutouts,Subset=file.Subset };
             using var session=new KompasAssembly();
             var batch=session.InspectProduct(data,choices,false,true,token,s=>Post(()=>Message(s)));
             Post(()=>Message("Проверка развёрток и восстановление правок…"));
@@ -149,6 +175,7 @@ internal sealed partial class AssemblyPage
             if (corrections.Any(e=>e.Unsaved && e.SameJob(plan.Edits!)) &&
                 !ContentDialog.Ask(this,"Открыть раскрой","Для этого набора деталей есть несохранённые правки. Заменить их раскроем из файла?",
                     "Заменить")) return;
+            production.Formats=plan.Formats;
             production.SheetGap=file.Gap;
             production.UseCutouts=file.AutomaticCutouts;
             selected.Clear();
@@ -212,6 +239,7 @@ internal sealed partial class AssemblyPage
         bool check = output == null || output.Report;
         var options = CurrentOptions(data);
         var parameters = output ?? new ProductionOptions();
+        parameters.Formats=production.Formats;
         parameters.SheetGap=production.SheetGap;
         parameters.UseCutouts=production.UseCutouts;
         parameters.Kerf=production.Kerf;

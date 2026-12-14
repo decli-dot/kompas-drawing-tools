@@ -44,8 +44,10 @@ internal readonly struct MaterialAmount
 
 internal sealed class ComponentRow
 {
-    internal string SectionName = "";
+    internal string SectionName = "", Variant = "";
     internal bool NoDrawing;
+    internal bool MissingLink;
+    internal bool ReportProblem => Problem.Length!=0 && (MissingLink || !Purchased && Section!=SpecificationSection.Materials);
     internal string Dimensions = "", PreviewProblem = "";
     internal double? TubeLengthMm;
     internal MaterialAmount Amount;
@@ -104,6 +106,9 @@ internal sealed class ComponentRow
         get
         {
             if (FeatureProblem.Length != 0) return FeatureProblem;
+            if (IsItem && Name.IndexOf("нерж",StringComparison.OrdinalIgnoreCase)>=0 && Regex.IsMatch(Name,@"\bнерж",RegexOptions.IgnoreCase) &&
+                Regex.IsMatch(Spec.Grade,@"^(09Г2С?|Ст[0-9]+|10|20|45)$",RegexOptions.IgnoreCase))
+                return "В названии «нерж», в материале "+Spec.Grade+". Уточните марку.";
             if (Spec.Thickness is double t && ModelThickness is double actual && Math.Abs(t - actual) > 0.0001)
                 return $"Материал {ProductMaterial.Mm(t)} мм, модель {ProductMaterial.Mm(actual)} мм";
             if (CanDxf && Spec.Thickness == null) return "Не определена толщина листа";
@@ -119,7 +124,18 @@ internal sealed class ComponentRow
         (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
     internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
     internal bool CanDxf => Problem.Length == 0 && IsItem && Spec.Sheet && Sheet;
-    internal string Description => (Marking + " " + Name).Trim();
+    // Keep the original KOMPAS spelling in keys, snapshots and geometry checks.
+    internal string DisplayName => Name.Contains("$d") ?
+        Regex.Replace(Name, @"\s*\$d\s*([^;$]+);\s*([^$]+)\$", m=>
+            " "+m.Groups[1].Value.Trim()+" / "+m.Groups[2].Value.Trim()).Trim() : Name;
+    internal string Description => (Marking + " " + DisplayName).Trim();
+    internal ComponentRow ForBranch(int quantity)
+    {
+        var copy=(ComponentRow)MemberwiseClone();
+        copy.Quantity=quantity;
+        copy.PreviewProblem="";
+        return copy;
+    }
     internal string TypeName => Kind switch
     {
         ComponentKind.Product => "Изделие",
@@ -131,8 +147,8 @@ internal sealed class ComponentRow
         _ when Sheet => "Листовая",
         _ => "Деталь"
     };
-    internal string Status => Purchased || Section == SpecificationSection.Materials ? "" :
-        Problem.Length != 0 ? Problem : HasBodies ? "Несколько тел" :
+    internal string Status => ReportProblem ? Problem :
+        Purchased || Section == SpecificationSection.Materials ? "" : HasBodies ? "Несколько тел" :
         Warning.Length != 0 ? Warning :
         Spec.Sheet && !Sheet ? "Нет развёртки" :
         CanDxf && !Unfold ? "Авторазвёртка" : "";
@@ -162,7 +178,7 @@ internal sealed class ComponentNode
     internal string Path => Parent == null ? Item.Description : Parent.Path + "  ›  " + Item.Description;
 }
 
-internal sealed class AssemblyComposition
+internal sealed partial class AssemblyComposition
 {
     internal readonly SheetGeometryCache Flats = new();
     private readonly Dictionary<string, ComponentRow> byKey = new(StringComparer.OrdinalIgnoreCase);
@@ -198,6 +214,7 @@ internal sealed class AssemblyComposition
         {
             existing.Quantity += instances;
             if (row.Problem.Length > 0) existing.Problem = row.Problem;
+            existing.MissingLink |= row.MissingLink;
             existing.Unfold &= row.Unfold;
             row = existing;
         }
@@ -218,8 +235,39 @@ internal sealed class AssemblyComposition
         return node;
     }
 
+    internal void ExplainMissingLinks()
+    {
+        // Visit propagates the owner's error to its embedded bodies. Distinguish
+        // this from a failed tube measurement without claiming the link is the only cause.
+        var missing=Rows.Where(r=>r.MissingLink).ToArray();
+        if (missing.Length==0) return;
+        foreach (var item in missing)
+        {
+            string name=item.FileName.Split('\\','/').Last();
+            item.Problem=name.Length==0 ? "Нет файла модели" : "Потеряна связь с "+name;
+        }
+        string[] Explain(ComponentNode node)
+        {
+            if (node.Item.MissingLink) return new[]{node.Item.ExportMarking=="" ? node.Item.Description : node.Item.ExportMarking};
+            var links=node.Children.SelectMany(Explain).Distinct().ToArray();
+            if (links.Length==0) return links;
+            string hint=". Проверьте связи · "+string.Join(", ",links.Take(3));
+            if (node.Item.Problem=="Ошибка в модели") node.Item.Problem+=hint;
+            foreach (var child in node.Children)
+                if (child.Item.Kind==ComponentKind.Body && child.Item.Problem=="Ошибка в модели")
+                    child.Item.Problem="Ошибка родительской сборки или детали"+hint;
+            return links;
+        }
+        Explain(Root);
+    }
+
     internal void CheckCurrent(AssemblyComposition current)
     {
+        if (Complete!=this)
+        {
+            Complete.CheckCurrent(current);
+            current=current.ExceptBranches(Omitted);
+        }
         if (Reference != current.Reference || Rows.Count != current.Rows.Count ||
             !Rows.All(row => current.byKey.TryGetValue(row.Key, out var other) &&
                 row.Quantity == other.Quantity && row.Stamp == other.Stamp && row.FileTime == other.FileTime &&
@@ -281,8 +329,9 @@ internal static class ExportFiles
     };
     internal static string Stem(ComponentRow row)
     {
-        string name = row.IsItem ? string.Join(" _ ", row.Spec.Stock, row.Spec.Grade, row.ExportMarking, row.Name,
-            row.Quantity + " шт") : (row.ExportMarking + " " + row.Name).Trim();
+        string name = row.IsItem ? string.Join(" _ ", new[]{row.Spec.Stock, row.Spec.Grade, row.ExportMarking,
+            row.DisplayName, row.Quantity + " шт"}.Where(s=>!string.IsNullOrWhiteSpace(s))) :
+            (row.ExportMarking + " " + row.DisplayName).Trim();
         if (name.Length == 0 && row.FileName.Length > 0) name = Path.GetFileNameWithoutExtension(row.FileName);
         return SafeName(name);
     }
