@@ -695,6 +695,7 @@ internal sealed partial class AssemblyPage : TabPage
     internal void Display(AssemblyComposition? data)
     {
         filling = true;
+        if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
         composition = data;
         lastLayout = null;
         corrections.Clear();
@@ -712,6 +713,7 @@ internal sealed partial class AssemblyPage : TabPage
         results.Clear();
         ClearIssues();
         title.Text = data?.Product.Description ?? "Активная сборка";
+        if (data?.Omitted.Length>0) title.Text+=" · Замены · исключено позиций "+data.Omitted.Length;
         if (data != null)
         {
             if (productKey != data.Product.Key || string.IsNullOrWhiteSpace(folder.Text))
@@ -734,7 +736,7 @@ internal sealed partial class AssemblyPage : TabPage
         var item = node.Item;
         string size = item.CanDxf && item.Dimensions.Length == 0 ? "…" :
             item.CanIges && item.Dimensions.Length == 0 ? "н/д" : item.Dimensions;
-        int index = table.Rows.Add(selected.Contains(item), item.Marking, item.Name,
+        int index = table.Rows.Add(selected.Contains(item), item.Marking, item.DisplayName,
             Checked(item, "angles"), Checked(item, "marking"), Checked(item, "frw"),
             Checked(item, "chamfers"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
             item.CountText(node.InParent, Volume), item.CountText(item.Quantity, Volume), size, item.FullMaterial, InitialStatus(item));
@@ -776,7 +778,7 @@ internal sealed partial class AssemblyPage : TabPage
             }
         }
         row.Cells["result"].ToolTipText = item.Status;
-        if (item.Warning.Length > 0) row.Cells["result"].Style.ForeColor = Warning;
+        if (HasIssue(item)) row.Cells["result"].Style.ForeColor = Warning;
         if (results.TryGetValue(item, out var result)) ShowResult(row, result);
         if (Summary) return;
         foreach (var group in Sections(node))
@@ -813,7 +815,7 @@ internal sealed partial class AssemblyPage : TabPage
             else
             {
                 cell.Value = cell.ToolTipText = InitialStatus(item);
-                cell.Style.ForeColor = item.PreviewProblem.Length > 0 || item.Warning.Length > 0 ? Warning : Accent;
+                cell.Style.ForeColor = HasIssue(item) ? Warning : Accent;
             }
         }
         if (table.CurrentRow?.Tag is ComponentNode current && current.Item == item) ShowDetail(false);
@@ -852,7 +854,7 @@ internal sealed partial class AssemblyPage : TabPage
                 var node = Node(row);
                 var item = node.Item;
                 if (onlyIssues.Checked && !HasIssue(item)) continue;
-                string fields = string.Join(" ", item.Name, item.Marking, item.FullMaterial, item.SectionTitle,
+                string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle,
                     item.NoDrawing ? "БЧ" : "", item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "");
                 if (!words.All(word => fields.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 matches.Add(row);
@@ -877,7 +879,7 @@ internal sealed partial class AssemblyPage : TabPage
             if (Summary) continue;
             if (row.Visible) hiddenBelow = collapsed.Contains(node) ? node.Depth : int.MaxValue;
             if (node.Children.Count != 0)
-                row.Cells["name"].Value = (filtering ? "" : collapsed.Contains(node) ? "▶  " : "▼  ") + node.Item.Name;
+                row.Cells["name"].Value = (filtering ? "" : collapsed.Contains(node) ? "▶  " : "▼  ") + node.Item.DisplayName;
         }
         table.ResumeLayout();
         if (filtering)
@@ -957,7 +959,9 @@ internal sealed partial class AssemblyPage : TabPage
         if (item.CanDxf) text.Add(item.Unfold ? "DXF 1:1 по развёртке модели" :
             "DXF 1:1 по наибольшей плоской грани. Проверьте сторону детали.");
         if (!item.FileName.Contains("|")) text.Add(item.FileName);
-        if (item.Problem.Length > 0) text.Add(item.Problem);
+        if (item.ReportProblem) text.Add(item.Problem);
+        if (item.MissingLink) text.Add("Восстановите ссылку в КОМПАСе и обновите состав.");
+        if (item.Variant.Length>0) text.Add(item.Variant);
         detail.Text = string.Join("   ·   ", text.Distinct());
         if (dialog) ContentDialog.Inform(this, "Сведения о позиции", item.Description + "\r\n\r\n" + string.Join("\r\n", text.Distinct()));
     }

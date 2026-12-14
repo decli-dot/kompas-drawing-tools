@@ -59,6 +59,9 @@ internal sealed class CuttingDxf
     internal bool HasSplines { get; private set; }
     internal bool Closed => endpoints.Values.All(count => count == 2);
     // KOMPAS v23 dwgdxfExp maps styles 1 and 8 to these exact DXF linetypes.
+    // DXF group 370 is in hundredths of a millimetre. The production
+    // specification applies to entities and their layers, not the local CAD profile.
+    private const string CutWeight = "70", DetailWeight = "35";
     private const string Basic = "K5LT_BASIC", ThinLine = "K5LT_THIN", DashTwoDots = "K5LT_CHAIN_LINE_WITH_2_POINTS";
 
     private static string Number(double value)
@@ -87,7 +90,7 @@ internal sealed class CuttingDxf
         entities.Add((6, style == Fold ? DashTwoDots : style == Thin ? ThinLine : Basic));
         entities.Add((62, style == Cut ? "150" : "7"));
         if (style == Cut) entities.Add((420, "33023")); // KOMPAS basic line, RGB 0,128,255
-        entities.Add((370, style == Cut ? "70" : "35"));
+        entities.Add((370, style == Cut ? CutWeight : DetailWeight));
         entities.Add((100, name switch { "LINE" => "AcDbLine", "SPLINE" => "AcDbSpline", _ => "AcDbCircle" }));
         var p = curve.Points;
         if (name == "SPLINE") { WriteSpline(p, curve.Weights, curve.Knots); return; }
@@ -295,18 +298,18 @@ internal sealed class CuttingDxf
         Pair(0, "ENDTAB");
         Table("LAYER", "1", (2 + (angles ? 1 : 0) + (marking ? 1 : 0)).ToString(CultureInfo.InvariantCulture));
         Record("LAYER", "6", "1", "AcDbLayerTableRecord", "0");
-        Pair(70, "0"); Pair(62, "7"); Pair(6, Basic); Pair(370, "70");
+        Pair(70, "0"); Pair(62, "7"); Pair(6, Basic); Pair(370, CutWeight);
         Record("LAYER", "7", "1", "AcDbLayerTableRecord", "BEND");
-        Pair(70, "0"); Pair(62, "7"); Pair(6, DashTwoDots); Pair(370, "35");
+        Pair(70, "0"); Pair(62, "7"); Pair(6, DashTwoDots); Pair(370, DetailWeight);
         if (angles)
         {
             Record("LAYER", "8", "1", "AcDbLayerTableRecord", "BEND_ANGLES");
-            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, "35");
+            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
         }
         if (marking)
         {
             Record("LAYER", "13", "1", "AcDbLayerTableRecord", "MARKING");
-            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, "35");
+            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
         }
         Pair(0, "ENDTAB");
         Table("BLOCK_RECORD", "9", "2");

@@ -46,7 +46,7 @@ internal sealed class AssemblyGrid : DataGridView
         string Value(DataGridViewCell cell)
         {
             if (cell.OwningColumn.Name == "name" && cell.OwningRow.Tag is ComponentNode node)
-                return node.Item.Name;
+                return node.Item.DisplayName;
             if (cell is DataGridViewCheckBoxCell)
                 return cell.ReadOnly ? "" : cell.Value is true ? "Да" : "Нет";
             return Convert.ToString(cell.Value) ?? "";

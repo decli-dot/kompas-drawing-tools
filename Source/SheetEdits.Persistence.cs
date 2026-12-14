@@ -63,6 +63,7 @@ internal sealed partial class SheetEdits
         {
             Product=product.Description,ProductId=Id(product),Subset=plan.Subset,
             Gap=plan.Gap,AutomaticCutouts=plan.UseCutouts,ManualCutouts=AllowCutouts,
+            Formats=plan.Formats.Length==0 ? null : plan.Formats,
             AngleStep=AngleStep,Manual=Manual,ActiveSheet=ActiveSheet,Selected=ActiveParts,
             Items=positions.Select(p=>new Item
             {

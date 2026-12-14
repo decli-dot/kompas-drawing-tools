@@ -43,6 +43,8 @@ internal sealed class StockPlan
     internal readonly List<ProductionItem> Additional = new();
     internal readonly List<ComponentRow> Supplies = new();
     internal readonly bool Subset, Volume, UseCutouts;
+    internal readonly SheetFormat[] Formats;
+    internal readonly string Variant;
     internal readonly double Gap, Kerf;
     // Keep the full source for format inference, even for a subset or a sheet
     // emptied by a manual transfer. Replanning always starts from the order.
@@ -65,7 +67,7 @@ internal sealed class StockPlan
         (Missed==0 ? "" : $" · не размещено {Missed} шт.")+
         (Edits?.Changed==true ? " · ручная правка" : "");
     internal string Parameters => $"Край листа {Edge} мм · зазор {ProductMaterial.Mm(Gap)} мм · пропил между отрезками {ProductMaterial.Mm(Kerf)} мм";
-    internal string Details => string.Join(Environment.NewLine,new[]{Summary,Parameters}
+    internal string Details => string.Join(Environment.NewLine,new[]{Summary,Parameters,Variant}.Where(s=>s.Length!=0)
         .Concat(Groups.Select(g=>g.Name+"   —   "+(g.Sheet ? $"{g.Count} лист. · рабочий формат {g.Usable} мм" : g.BarSizes)))
         .Concat(Notes.Select(n=>n.Item.Row.Description+"   ·   "+n.Note)));
 
@@ -73,8 +75,12 @@ internal sealed class StockPlan
     {
         input=items.ToArray();
         sourceRows=source.ToArray();
+        Variant=sourceRows.FirstOrDefault(r=>r.Kind==ComponentKind.Product)?.Variant ?? "";
         (Subset, Volume, Gap, Kerf) = (options.Subset,options.Volume,options.SheetGap,options.Kerf);
         UseCutouts=options.UseCutouts;
+        if (!SheetFormat.Valid(options.Formats))
+            throw new UserInputException("Проверьте габариты листа. Обе стороны должны быть больше 10 мм.");
+        Formats=options.Formats;
         if (!(Gap >= 0 && Kerf >= 0 && Gap < double.PositiveInfinity && Kerf < double.PositiveInfinity))
             throw new UserInputException("Проверьте зазор листов и ширину пропила.");
     }
@@ -83,7 +89,7 @@ internal sealed class StockPlan
     {
         var options=new ProductionOptions
         {
-            SheetGap=gap, Kerf=Kerf, UseCutouts=UseCutouts, Subset=Subset, Volume=Volume
+            SheetGap=gap, Kerf=Kerf, Formats=Formats, UseCutouts=UseCutouts, Subset=Subset, Volume=Volume
         };
         options.Edits=corrections.FirstOrDefault(e=>e.Matches(input.Select(i=>i.Row),options));
         var plan=Make(input,sourceRows,options,token);
@@ -121,6 +127,11 @@ internal sealed class StockPlan
             void Skip(string message) => plan.Notes.Add((item,message,true));
             double width=0, length=0;
             string name=Material(row);
+            if (row.Problem.Length!=0)
+            {
+                Skip(row.Problem);
+                continue;
+            }
             if (spec.Sheet)
             {
                 if (!row.CanDxf || item.Layout?.Preview == null || !item.Area.HasValue)
@@ -129,12 +140,22 @@ internal sealed class StockPlan
                     continue;
                 }
                 var size=spec.SheetSize;
+                if (!size.HasValue && (spec.Thickness==null || spec.Grade.Length==0))
+                {
+                    Skip("Укажите толщину и марку листа в материале модели");
+                    continue;
+                }
+                if (!size.HasValue &&
+                    SheetFormat.Find(options.Formats,spec.StockKey) is SheetFormat chosen)
+                {
+                    size=(chosen.Width,chosen.Length);
+                    name+=" · "+chosen.Size+" мм";
+                }
                 if (!size.HasValue)
                 {
-                    if (spec.Thickness == null || spec.Grade.Length==0 ||
-                        !formats.TryGetValue(spec.StockKey,out var known) || known.Length!=1)
+                    if (!formats.TryGetValue(spec.StockKey,out var known) || known.Length!=1)
                     {
-                        Skip("Не задан однозначный формат листа. Укажите ширину и длину в материале");
+                        Skip("Не задан однозначный формат листа. Откройте «Производство → Габариты листа».");
                         continue;
                     }
                     size=known[0].Spec.SheetSize;

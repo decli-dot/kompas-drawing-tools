@@ -50,10 +50,12 @@ internal sealed partial class SheetEdits
 
     internal bool Matches(IEnumerable<ComponentRow> items,ProductionOptions options) =>
         plan.Gap==options.SheetGap && plan.UseCutouts==options.UseCutouts &&
+        SheetFormat.Same(plan.Formats,options.Formats) &&
         rows.SetEquals(items.Where(r=>r.CanDxf));
 
     internal bool SameJob(SheetEdits other) => plan.Gap==other.plan.Gap &&
-        plan.UseCutouts==other.plan.UseCutouts && rows.SetEquals(other.rows);
+        plan.UseCutouts==other.plan.UseCutouts && SheetFormat.Same(plan.Formats,other.plan.Formats) &&
+        rows.SetEquals(other.rows);
 
     internal bool Compatible(int from,int to)
     {
@@ -183,7 +185,8 @@ internal sealed partial class SheetEdits
         project?.BindBase(target,token);
         var copy=new SheetEdits(target);
         const string stale="Изменился исходный раскрой. Обновите состав и повторите ручную правку.";
-        if (plan.Gap!=target.Gap || plan.UseCutouts!=target.UseCutouts || sheets.Length!=copy.sheets.Length)
+        if (plan.Gap!=target.Gap || plan.UseCutouts!=target.UseCutouts || !SheetFormat.Same(plan.Formats,target.Formats) ||
+                sheets.Length!=copy.sheets.Length)
             throw new UserInputException(stale);
         for (int i=0;i<sheets.Length;i++)
         {

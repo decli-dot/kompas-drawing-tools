@@ -15,6 +15,7 @@ internal static partial class Program
     private static void CheckProductionModel(string folder)
     {
         CheckStockPlan(folder);
+        CheckOrderOptions(folder);
         var flat = new CuttingDxf();
         void Rect(double x,double y,double w,double h)
         {

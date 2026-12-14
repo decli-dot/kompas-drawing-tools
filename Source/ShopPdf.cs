@@ -88,7 +88,7 @@ internal static class ShopPdf
         {
             using var p = new Page(large);
             string thickness = row.ModelThickness is double mm ? ProductMaterial.Mm(mm)+" мм" : "н/д";
-            p.Head("Карта гибов",row.ExportMarking + "   " + row.Name,
+            p.Head("Карта гибов",row.ExportMarking + "   " + row.DisplayName,
                 row.FullMaterial.Replace("\n","  /  ") + $"     ·     Толщина модели {thickness}     ·     {row.Quantity} шт.",product,index+1,count);
             p.Text("РАЗВЁРТКА   /   мм",40,178,300,28,14,Blue,true);
             p.Text(result.Dimensions+" мм",360,178,390,28,16,Navy,true,true);
@@ -158,7 +158,7 @@ internal static class ShopPdf
                 }
                 return p.Encode();
             }
-            p.Head("Проверка изделия",ExportFiles.Stem(batch.Product),
+            p.Head("Проверка изделия",ExportFiles.Stem(batch.Product)+(batch.Product.Variant=="" ? "" : " · "+batch.Product.Variant),
                 $"Проверено позиций {batch.Items.Count}     ·     Требуют внимания {lines.Select(t=>t.Row).Distinct().Count()}" +
                     (plan==null ? "" : "     ·     "+plan.Summary),
                 batch.Product,index+1,count);

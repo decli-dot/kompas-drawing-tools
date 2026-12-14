@@ -408,7 +408,7 @@ internal sealed partial class AssemblyPreview : Control
         if (item == null) { CaptionAt("Выберите компонент", Small, Muted, area.Y, area.Height); return; }
         if (Height >= this.Dp(205) + DimensionRowHeight)
         {
-            CaptionAt(item.Name, Strong, Ink, pad, this.Dp(37));
+            CaptionAt(item.DisplayName, Strong, Ink, pad, this.Dp(37));
             CaptionAt(item.Marking, Small, Muted, this.Dp(43), this.Dp(24));
         }
         if (Flat && sheet != null)

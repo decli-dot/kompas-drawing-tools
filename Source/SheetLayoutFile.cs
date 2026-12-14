@@ -56,6 +56,7 @@ internal sealed class SheetLayoutFile
     }
 
     [DataMember] internal int Format=1;
+    [DataMember(EmitDefaultValue=false)] internal SheetFormat[]? Formats;
     [DataMember] internal string Product="",ProductId="";
     [DataMember] internal bool Subset,AutomaticCutouts,ManualCutouts,Manual;
     [DataMember] internal double Gap,Edge=StockPlan.Edge;
@@ -155,7 +156,8 @@ internal sealed class SheetLayoutFile
     // the original layout independently of the current optimizer's ordering.
     internal void BindBase(StockPlan plan,CancellationToken token)
     {
-        if (plan.Gap!=Gap || plan.UseCutouts!=AutomaticCutouts || Edge!=StockPlan.Edge)
+        if (plan.Gap!=Gap || plan.UseCutouts!=AutomaticCutouts || Edge!=StockPlan.Edge ||
+            !SheetFormat.Same(plan.Formats,Formats ?? Array.Empty<SheetFormat>()))
             throw new UserInputException("Изменились параметры раскроя. Откройте файл раскроя заново.");
         var fresh=Positions(plan.Groups,plan).ToLookup(p=>Id(p.Row));
         var items=new ProductionItem[Items.Length];
@@ -261,6 +263,7 @@ internal sealed class SheetLayoutFile
     {
         bool Finite(double n) => !double.IsNaN(n) && !double.IsInfinity(n);
         if (string.IsNullOrWhiteSpace(Product) || string.IsNullOrEmpty(ProductId) ||
+            Formats!=null && !SheetFormat.Valid(Formats) ||
             !(Gap>=0 && Gap<=1000) || Edge!=StockPlan.Edge || AngleStep<.1m || AngleStep>359.9m ||
             Items==null || Items.Length==0 || Original==null || Original.Length==0 || Selected==null ||
             History==null || Cursor<0 || Cursor>History.Length || ActiveSheet<0 || ActiveSheet>=Original.Length ||

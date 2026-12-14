@@ -154,8 +154,7 @@ internal sealed partial class KompasAssembly
                 if (text.Get<string>("Str") != value)
                     throw new UserInputException("Текст обозначения не совпал с исходным.");
 
-                using var api = ComDispatch.FromRunningObject("KOMPAS.Application.5") ??
-                    throw new UserInputException("Недоступен API 5 КОМПАСа.");
+                var api = Legacy();
                 using var legacy = api.Call("TransferInterface", doc, 1, 0) as ComDispatch ??
                     throw new UserInputException("Не удалось получить фрагмент для преобразования текста.");
                 if (!textOnly)
