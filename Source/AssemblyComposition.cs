@@ -47,6 +47,8 @@ internal sealed class ComponentRow
     internal string SectionName = "", Variant = "";
     internal bool NoDrawing, NameFromFile, Rectangle, SourceChanged;
     internal PlateBlank? Plate;
+    internal string? ProfileKey;
+    internal bool FromSolid => Rectangle || ProfileKey != null;
     internal string FlatIssue = "";
     internal string PurchaseIssue => NameFromFile && Name.StartsWith("PLib_", StringComparison.OrdinalIgnoreCase)
         ? "Нет наименования, показано имя файла. Уточните стандарт и типоразмер"
@@ -105,7 +107,7 @@ internal sealed class ComponentRow
     internal (int Chamfers, int Threads) TubeFeatures;
     internal string FeatureProblem = "";
     internal bool RoundPart => CanIges && Kind == ComponentKind.Part && Spec.RoundPipe;
-    internal ExportOptions AvailableOptions => Rectangle && CanDxf ? ExportOptions.Mark | ExportOptions.DebugFragment :
+    internal ExportOptions AvailableOptions => FromSolid && CanDxf ? ExportOptions.Mark | ExportOptions.DebugFragment :
         CanDxf ? ExportOptions.Sheet :
         !RoundPart ? ExportOptions.None :
         (TubeFeatures.Chamfers > 0 ? ExportOptions.RemoveChamfers : 0) |
@@ -135,7 +137,7 @@ internal sealed class ComponentRow
     internal bool IsItem => !Purchased && Section != SpecificationSection.Materials &&
         (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
     internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
-    internal bool CanDxf => Problem.Length == 0 && IsItem && Spec.Sheet && (Sheet || Rectangle);
+    internal bool CanDxf => Problem.Length == 0 && IsItem && Spec.Sheet && (Sheet || FromSolid);
     // Keep the original KOMPAS spelling in keys, snapshots and geometry checks.
     internal string DisplayName => Name.Contains("$d") ?
         Regex.Replace(Name, @"\s*\$d\s*([^;$]+);\s*([^$]+)\$", m=>
@@ -163,6 +165,7 @@ internal sealed class ComponentRow
         Purchased ? PurchaseIssue : Section == SpecificationSection.Materials ? "" : HasBodies ? "Несколько тел" :
         Warning.Length != 0 ? Warning :
         Rectangle ? "Пластина БЧ · прямоугольник проверен" :
+        ProfileKey != null ? "Контур тела · проверены обе стороны" :
         Spec.Sheet && !Sheet ? "Нет развёртки" :
         CanDxf && !Unfold ? "Авторазвёртка" : "";
 
@@ -232,10 +235,12 @@ internal sealed partial class AssemblyComposition
             if (row.Problem.Length > 0) existing.Problem = row.Problem;
             existing.MissingLink |= row.MissingLink;
             existing.Unfold &= row.Unfold;
-            if (existing.Rectangle != row.Rectangle || existing.NoDrawing != row.NoDrawing && (existing.Plate != null || row.Plate != null))
+            if (existing.ProfileKey != row.ProfileKey || existing.Rectangle != row.Rectangle ||
+                existing.NoDrawing != row.NoDrawing && (existing.Plate != null || row.Plate != null))
             {
                 existing.Rectangle = false;
-                existing.FlatIssue = "Не все вхождения подтверждают пластину БЧ. Проверьте тела";
+                existing.ProfileKey = null;
+                existing.FlatIssue = "Вхождения не подтверждают общий контур. Проверьте тела";
             }
             existing.NoDrawing &= row.NoDrawing;
             row = existing;
@@ -296,7 +301,8 @@ internal sealed partial class AssemblyComposition
                 row.BodyId == other.BodyId && row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
-                row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle && row.FlatIssue == other.FlatIssue &&
+                row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
+                row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
                 row.CanDxf == other.CanDxf && row.Unfold == other.Unfold && row.TubeLengthMm == other.TubeLengthMm))
         {
             Flats.Forget();

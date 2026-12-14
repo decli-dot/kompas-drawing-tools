@@ -10,8 +10,65 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckSolidProfiles()
+    {
+        // The back face traverses the same lines and semicircle backwards.
+        SolidProfile Make(bool reverse, double holeX = 15)
+        {
+            var p = new SolidProfile();
+            if (reverse)
+            {
+                p.Circle((holeX, 10), 3);
+                p.Arc((40, 10), 10, (40, 20), (50, 10), (40, 0));
+                p.Line((40, 0), (0, 0));
+                p.Line((0, 0), (0, 20));
+                p.Line((0, 20), (40, 20));
+            }
+            else
+            {
+                p.Line((0, 0), (40, 0));
+                p.Line((40, 20), (0, 20));
+                p.Line((0, 20), (0, 0));
+                p.Arc((40, 10), 10, (40, 0), (50, 10), (40, 20));
+                p.Circle((holeX, 10), 3);
+            }
+            return p;
+        }
+        var front = Make(false);
+        var back = Make(true);
+        double area = 800 + 41 * Math.PI;
+        Check(front.Check(back, area, area, 3, area * 3e-9) == "", "Reversed through cut");
+        Check(front.Check(Make(true, 16), area, area, 3, area * 3e-9) != "", "Shifted hole");
+        Check(front.Check(back, area, area, 3, area * 2e-9) != "" &&
+            front.Check(back, area, area, 3, null) != "", "Missing or inconsistent volume");
+        Check(front.Check(back, area, area + 1, 3, area * 3e-9) != "", "Blind pocket");
+        back.Line((100,100), (130,100));
+        Check(front.Check(back, area, area, 3, area * 3e-9) != "", "Unclosed reverse face");
+
+        var a = Make(false);
+        var b = Make(true);
+        a.Ellipse((30, 10), (35, 10), (30, 13), 3, 5);
+        b.Ellipse((30, 10), (30, 7), (25, 10), 5, 3);
+        double net = area - 15 * Math.PI;
+        Check(a.Check(b, net, net, 2, net * 2e-9) == "", "Reversed elliptical hole");
+        var ellipse = a.Flat.Geometry.Single(c => c.Kind == "SPLINE");
+        Check(ellipse.Weights.Length == 9 && SheetLayout.Sample(ellipse).All(p =>
+            Math.Abs(Math.Pow((p.X-30)/5,2) + Math.Pow((p.Y-10)/3,2) - 1) < 1e-10),
+            "Ellipse must be an exact rational spline");
+        var data = new AssemblyComposition();
+        var root = data.Add(new ComponentRow { Kind=ComponentKind.Product });
+        var row = data.Add(new ComponentRow { Kind=ComponentKind.Part, Material="Лист 2", ProfileKey=a.Key }, root).Item;
+        Check(row.CanDxf && !row.Sheet && row.AvailableOptions == (ExportOptions.Mark | ExportOptions.DebugFragment),
+            "Solid profile should allow marking and FRW without bending options");
+        var changed = row.ForBranch(1);
+        changed.ProfileKey = front.Key;
+        data.Add(changed, root);
+        Check(!row.CanDxf && row.FlatIssue != "", "Conflicting cuts on repeated bodies");
+    }
+
     private static void CheckFabrication(string folder)
     {
+        CheckSolidProfiles();
         foreach (string sign in new[] { "x", "Х", "×", "х", "X" })
         {
             var plate = PlateBlank.Parse($"Пластина@/Лист$d2,5х1500х3000$@/ 40,5{sign}120.5 S = 2,5 мм");
@@ -23,6 +80,8 @@ internal static partial class Program
             Check(PlateBlank.Parse(invalid) == null, "Unsafe plate name " + invalid);
 
         var blank = PlateBlank.Parse("Пластина@/Лист@/120 x 80 S=2")!;
+        Check(blank.Fits(80,120,2) && blank.Fits(120,80,2) && !blank.Fits(80,120,3) &&
+            !blank.Fits(80,119.99,2), "Profile dimensions must match the structural plate data");
         var planes = new List<PlateBlank.Plane>();
         void Pair(int axis, double distance, double area)
         {

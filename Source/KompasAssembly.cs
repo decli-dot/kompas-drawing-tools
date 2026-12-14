@@ -339,7 +339,8 @@ internal sealed partial class KompasAssembly : IDisposable
                     bodyRow.Amount = ReadAmount(body);
                 if (bodyRow.Spec.Pipe || detail && row.Spec.Pipe)
                     SetTubeLength(bodyRow,TubeLength(body, length, bodyRow, bodyRow.Spec.Pipe ? bodyRow.Spec : row.Spec));
-                if (!detail) InspectFlatBody(body, bodyRow, bodyRow.Amount.M3);
+                if (!detail || !row.Sheet && solids is Array { Length: > 1 })
+                    InspectFlatBody(body, bodyRow, bodyRow.Amount.M3);
                 else if (row.Spec.Sheet && !row.Sheet && solids is not Array { Length: > 1 })
                     InspectFlatBody(body, row, bodyRow.Amount.M3);
                 bodies.Add(bodyRow);

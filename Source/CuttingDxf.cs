@@ -18,10 +18,12 @@ internal sealed class CuttingDxf
         internal readonly string Kind;
         internal readonly int Style;
         internal readonly bool Marking;
+        internal readonly double? EllipseArea;
         internal readonly double[] Points, Weights, Knots;
         internal Curve(string kind, int style, double[] points, double[]? weights = null, double[]? knots = null,
-            bool marking = false)
+            bool marking = false, double? ellipseArea = null)
         {
+            EllipseArea = ellipseArea;
             Kind = kind;
             Style = style;
             Marking = marking;
@@ -44,7 +46,7 @@ internal sealed class CuttingDxf
                 p[3]=((p[3]+degrees)%360+360)%360;
                 p[4]=((p[4]+degrees)%360+360)%360;
             }
-            return new Curve(Kind,Style,p,Weights,Knots,Marking);
+            return new Curve(Kind,Style,p,Weights,Knots,Marking,EllipseArea);
         }
     }
 
@@ -155,7 +157,20 @@ internal sealed class CuttingDxf
         Add(new Curve("CIRCLE", Cut, new[] { x, y, radius }), $"{Number(x)}/{Number(y)}/{Number(radius)}");
     }
 
-    internal void Spline(double[] xy, double[] weights, double[] knots, bool label = false, bool marking = false)
+    // Four rational quadratic arcs are an exact affine image of a unit
+    // circle. DXF, FRW, the nester and the viewer share the same NURBS.
+    internal void Ellipse(double x, double y, double ux, double uy, double vx, double vy)
+    {
+        double area = Math.PI * Math.Abs(ux * vy - uy * vx);
+        if (!(area > 0)) throw new UserInputException("Вырожденный эллипс.");
+        double w = Math.Sqrt(.5);
+        var points = new[] { x+ux,y+uy, x+ux+vx,y+uy+vy, x+vx,y+vy, x-ux+vx,y-uy+vy,
+            x-ux,y-uy, x-ux-vx,y-uy-vy, x-vx,y-vy, x+ux-vx,y+uy-vy, x+ux,y+uy };
+        Spline(points, new[] { 1,w,1,w,1,w,1,w,1 }, new[] { 0d,0,0,1,1,2,2,3,3,4,4,4 }, ellipseArea: area);
+    }
+
+    internal void Spline(double[] xy, double[] weights, double[] knots, bool label = false, bool marking = false,
+        double? ellipseArea = null)
     {
         // KOMPAS exposes the order. DXF needs the degree. A clamped spline
         // meets its first and last control points, so both are cut vertices.
@@ -170,7 +185,7 @@ internal sealed class CuttingDxf
             Endpoint(xy[0], xy[1]);
             Endpoint(xy[xy.Length - 2], xy[xy.Length - 1]);
         }
-        Add(new Curve("SPLINE", label || marking ? Thin : Cut, xy, weights, knots, marking),
+        Add(new Curve("SPLINE", label || marking ? Thin : Cut, xy, weights, knots, marking, ellipseArea),
             string.Join("/", xy.Concat(weights).Concat(knots).Select(Number)));
     }
 

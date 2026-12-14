@@ -303,6 +303,7 @@ internal static class FlatArea
     private static double TwiceArea(CuttingDxf.Curve c, (double X,double Y)[] vertices)
     {
         var p = c.Points;
+        if (c.EllipseArea is double ellipse) return 2 * ellipse;
         if (c.Kind == "CIRCLE") return 2*Math.PI*p[2]*p[2];
         if (c.Kind == "ARC")
         {
