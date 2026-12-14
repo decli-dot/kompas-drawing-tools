@@ -28,6 +28,8 @@ dotnet build .\Source\KompasDrawingTools.csproj -c Release
 
 Для проверки выбери сборку с листовыми деталями и трубами. Укажи её путь во втором аргументе после каталога результатов. Во время проверки оставь сборку активной.
 
+Если для материала в сборке нельзя однозначно определить формат листа, для испытаний можно задать `$env:KDT_TEST_SHEET = '1500x3000'` в текущем окне PowerShell. Размеры указаны в миллиметрах. Проверка использует их только для таких материалов и записывает число подстановок в журнал. Модели и пользовательские настройки остаются без изменений. После прогона убери переменную командой `Remove-Item Env:KDT_TEST_SHEET`.
+
 ```powershell
 dotnet build .\Tests\KompasDrawingTools.Checks.csproj -c Release
 .\Tests\bin\Release\net48\KompasDrawingTools.Checks.exe --assembly-cad .\Tests\bin\Release\assembly-check ".\Изделие.a3d"

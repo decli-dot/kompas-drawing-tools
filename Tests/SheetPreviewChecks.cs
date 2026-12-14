@@ -28,6 +28,7 @@ internal static partial class Program
         string recovery=page.RecoveryFolder(data.Product)!;
         string unused=folder.Text=Path.Combine(output,reopen ? "reopened" : edit ? "direct" : "unused");
         var settings=Field<ProductionOptions>("production");
+        if (!reopen) settings.Formats=CadSheetFormats(data);
         settings.UseCutouts=!reopen;
         if (reopen) settings.SheetGap=8;
         var menu=Field<ContextMenuStrip>("commandMenu");
@@ -75,26 +76,30 @@ internal static partial class Program
                     var viewer=controls.OfType<SheetCanvas>().Single();
                     var label=controls.OfType<Label>().Single(l=>l.AccessibleName=="Обозначение и наименование детали");
                     var plan=Field<StockPlan>("lastLayout");
+                    // A newly sized material can insert a sheet before the transfer pair.
+                    // Locate the four blanks on two boards of the same stock, including after a 3+1 save.
+                    int transferTo=edit ? plan.SheetLayouts().First(s=>s.Group.Count==2 && s.Group.Pieces==4).Number-1 : -1;
+                    int transferFrom=transferTo+1;
                     if (reopen)
                     {
                         var saved=plan.Edits!;
                         var path=draft ? Directory.GetFiles(recovery,"*.kdtcut").Single() : project;
                         Check((draft ? saved.Unsaved && saved.FileName==null && saved.RecoveryPath==path : saved.IsSaved) &&
                             saved.CanUndo && saved.CanRedo && saved.Manual &&
-                            saved.ActiveSheet==5 && sheets.SelectedIndex==5 &&
+                            saved.ActiveSheet==transferTo && sheets.SelectedIndex==transferTo &&
                             list.SelectedIndices.Cast<int>().SequenceEqual(SheetLayoutFile.Read(path).Selected) &&
-                            saved.Current(5).Parts.Count==3 && saved.Current(6).Parts.Count==1 &&
+                            saved.Current(transferTo).Parts.Count==3 && saved.Current(transferFrom).Parts.Count==1 &&
                             settings.UseCutouts && settings.SheetGap==3 &&
                             controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Шаг поворота, градусы").Value==30,"Project cursor, sheet, selection and settings");
                         Snap(dialog.Controls[0],"reopened");
                         void Command(string name)=>controls.OfType<Button>().Single(b=>b.Text==name).PerformClick();
                         Command("Повторить");
-                        Check(!saved.IsSaved && !saved.Changed && saved.Current(5).Parts.Count==2,"Redo reset after restart");
+                        Check(!saved.IsSaved && !saved.Changed && saved.Current(transferTo).Parts.Count==2,"Redo reset after restart");
                         Command("Отменить");
                         Command("Отменить");
-                        Check(sheets.SelectedIndex==6 && saved.Current(6).Parts.Count==2,"Undo transfer after restart");
+                        Check(sheets.SelectedIndex==transferFrom && saved.Current(transferFrom).Parts.Count==2,"Undo transfer after restart");
                         Command("Повторить");
-                        Check(saved.IsSaved!=draft && sheets.SelectedIndex==5,"Redo transfer after restart");
+                        Check(saved.IsSaved!=draft && sheets.SelectedIndex==transferTo,"Redo transfer after restart");
                         if (draft)
                         {
                             Check(SheetLayoutFile.Read(path).Selected.SequenceEqual(new[]{2}),"Continue editing recovered plan");
@@ -217,7 +222,7 @@ internal static partial class Program
                         Check(edits.Changed && edits.Current(1)==rotated,"Undo reset and lock");
                         manual.Checked=true;
                         Click("Вернуть автораскрой");
-                        CheckManualGestures(dialog,plan,n=>Snap(dialog.Controls[0],n));
+                        CheckManualGestures(dialog,plan,transferTo,n=>Snap(dialog.Controls[0],n));
                         Click("Вернуть автораскрой");
                         Click("Отменить");
                         list.SelectedIndex=2;
@@ -226,7 +231,7 @@ internal static partial class Program
                             string path=Directory.GetFiles(recovery,"*.kdtcut").Single();
                             var file=SheetLayoutFile.Read(path);
                             Check(!edits.IsSaved && !File.Exists(project) && edits.RecoveryPath==path &&
-                                file.Cursor==file.History.Length-1 && file.ActiveSheet==5,"Autosave undo cursor before closing window");
+                                file.Cursor==file.History.Length-1 && file.ActiveSheet==transferTo,"Autosave undo cursor before closing window");
                         }
                         else
                         {
@@ -251,7 +256,7 @@ internal static partial class Program
                         Snap(dialog.Controls[0],"gap-5");
                         SwitchGap();
                         Check(dialog.ActivePlan==plan && edits.Changed && edits.CanUndo && edits.CanRedo &&
-                            (draft ? dialog.Autosaved : edits.IsSaved) && list.SelectedIndex==2 && sheets.SelectedIndex==5 &&
+                            (draft ? dialog.Autosaved : edits.IsSaved) && list.SelectedIndex==2 && sheets.SelectedIndex==transferTo &&
                             gap.Value==3 && manual.Checked,"Gap switch lost manual edits, selection, save or history");
                         Console.WriteLine("PASS: switch gap 3-5-3 with manual transfer, selection and undo history.");
                         Click("Выгрузить DXF");
@@ -324,7 +329,7 @@ internal static partial class Program
         Preview(()=>Menu("Предпросмотр раскроя · выбрано 1"),true,false);
     }
 
-    private static void CheckManualGestures(SheetLayoutPreview dialog,StockPlan plan,Action<string> snap)
+    private static void CheckManualGestures(SheetLayoutPreview dialog,StockPlan plan,int transferTo,Action<string> snap)
     {
         var controls=Descendants(dialog).ToArray();
         var viewer=controls.OfType<SheetCanvas>().Single();
@@ -388,9 +393,10 @@ internal static partial class Program
         snap("opening");
         Click("Отменить");
 
-        // Both corrugated sheets are full along X. Turn both large blanks
-        // on sheet 6 to make a free strip for one blank from sheet 7.
-        sheets.SelectedIndex=5;
+        // Turn both large blanks to make room for one from the other sheet.
+        int transferFrom=transferTo+1;
+        Check(edits.Compatible(transferFrom,transferTo),"Expected two compatible sheets");
+        sheets.SelectedIndex=transferTo;
         for (int i=0;i<2;i++)
         {
             Shift(i,0,330);
@@ -410,27 +416,27 @@ internal static partial class Program
             Check(Math.Abs(Current().Parts[i].Pivot.X-430-820*i)<3,"Position turned blank");
         }
         var destination=Current();
-        sheets.SelectedIndex=6;
+        sheets.SelectedIndex=transferFrom;
         var source=Current();
         list.SelectedIndex=0;
-        Click("На лист № 6");
-        Check(sheets.SelectedIndex==5,"Choose compatible sheet");
+        Click("На лист № "+(transferTo+1));
+        Check(sheets.SelectedIndex==transferTo,"Choose compatible sheet");
         Mouse("Down",At(460,700));
-        Check(edits.Current(6)==source && edits.Current(5)==destination,"Reject overlapping transfer");
+        Check(edits.Current(transferFrom)==source && edits.Current(transferTo)==destination,"Reject overlapping transfer");
         Mouse("Down",At(460,700),MouseButtons.Right);
-        Check(sheets.SelectedIndex==6 && list.SelectedIndex==0 && Current()==source,"Cancel transfer");
-        Click("На лист № 6");
+        Check(sheets.SelectedIndex==transferFrom && list.SelectedIndex==0 && Current()==source,"Cancel transfer");
+        Click("На лист № "+(transferTo+1));
         Point free=At(2320,700);
         Mouse("Move",free);
         snap("placing");
         Mouse("Down",free);
-        Check(edits.Current(6).Parts.Count==1 && Current().Parts.Count==3 && list.SelectedIndex==2,
+        Check(edits.Current(transferFrom).Parts.Count==1 && Current().Parts.Count==3 && list.SelectedIndex==2,
             "Place on a compatible sheet");
         snap("transferred");
         Click("Отменить");
-        Check(sheets.SelectedIndex==6 && Current()==source && edits.Current(5)==destination,"Undo both sheets");
+        Check(sheets.SelectedIndex==transferFrom && Current()==source && edits.Current(transferTo)==destination,"Undo both sheets");
         Click("Повторить");
-        Check(sheets.SelectedIndex==5 && Current().Parts.Count==3 && list.SelectedIndex==2,"Redo both sheets");
+        Check(sheets.SelectedIndex==transferTo && Current().Parts.Count==3 && list.SelectedIndex==2,"Redo both sheets");
         Console.WriteLine("PASS: Ctrl selection, separate cutout option, RMB turn, transfer and undo.");
     }
 }
