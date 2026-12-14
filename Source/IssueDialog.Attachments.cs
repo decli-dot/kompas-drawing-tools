@@ -78,16 +78,19 @@ internal sealed partial class IssueDialog
         return group;
     }
 
-    internal async Task AddAttachmentsAsync(string[] paths)
+    internal Task AddAttachmentsAsync(string[] paths) => paths.Length==0 ? Task.CompletedTask :
+        AddFilesAsync(current=>ReportAttachment.Add(current,paths));
+
+    private async Task<bool> AddFilesAsync(Func<ReportAttachment[],ReportAttachment[]> read)
     {
-        if (pending != null || readingFiles || paths.Length == 0) return;
+        if (pending != null || readingFiles) return false;
         readingFiles = true;
         RefreshActions();
         string? error = null;
         var current = files;
         try
         {
-            var next = await Task.Run(() => ReportAttachment.Add(current, paths));
+            var next = await Task.Run(() => read(current));
             if (!IsDisposed && !Disposing) SetAttachments(next);
         }
         catch (UserInputException ex) { error = ex.Message; }
@@ -97,9 +100,10 @@ internal sealed partial class IssueDialog
             error = "Не удалось прочитать файл. Проверьте доступ и выберите обычные файлы без папок.";
         }
         finally { readingFiles = false; }
-        if (IsDisposed || Disposing) return;
+        if (IsDisposed || Disposing) return false;
         RefreshActions();
         if (error != null) Notice("Файлы не добавлены. " + error, true);
+        return error==null;
     }
 
     private void RemoveSelected()

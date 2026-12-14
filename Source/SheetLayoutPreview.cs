@@ -218,7 +218,7 @@ internal sealed partial class SheetLayoutPreview : Form
 
     private static string Code(ComponentRow row) => string.IsNullOrWhiteSpace(row.ExportMarking) ?
         "Без обозначения" : row.ExportMarking;
-    private static string PartText(ComponentRow row) => Code(row)+"    "+row.Name;
+    private static string PartText(ComponentRow row) => Code(row)+"    "+row.DisplayName;
 
     private void Step(int delta)
     {
@@ -327,6 +327,6 @@ internal sealed partial class SheetLayoutPreview : Form
         var label=new Rectangle(left,rect.Y+this.Dp(5),Math.Max(1,rect.Width-left-6),this.Dp(22));
         TextRenderer.DrawText(g,Code(row),Strong,label,active ? Accent : Ink,flags);
         label.Offset(0,this.Dp(21));
-        TextRenderer.DrawText(g,row.Name,Small,label,Muted,flags);
+        TextRenderer.DrawText(g,row.DisplayName,Small,label,Muted,flags);
     }
 }

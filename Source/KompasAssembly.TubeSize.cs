@@ -35,7 +35,7 @@ internal sealed partial class KompasAssembly
         if (size is not { } s || row.Spec.OuterDiameter is not double diameter ||
             row.Spec.WallThickness is not double wall)
         {
-            check="Сечение не подтверждено · "+row.Spec.Stock;
+            check="Сечение не подтверждено для готовой детали · прокат "+row.Spec.Stock;
             result.Warnings.Add(check);
         }
         else
@@ -43,7 +43,7 @@ internal sealed partial class KompasAssembly
             string actual=$"Ø{Dimension(s.Diameter)} × {Dimension(s.Wall)}";
             bool fits=Math.Abs(s.Diameter-diameter)<.05 && Math.Abs(s.Wall-wall)<.05;
             check=fits ? actual+" · по материалу" : actual+" · задано "+row.Spec.Stock;
-            if (!fits) result.Warnings.Add("Сечение отличается от материала · "+check);
+            if (!fits) result.Warnings.Add("Сечение отличается от материала · "+check+". Проверьте припуск и обработку.");
             if (row.TubeLengthMm is double length && Math.Abs(length-s.Length)>=.05)
             {
                 string message=$"Длина {Dimension(s.Length)} вместо {Dimension(length)} мм";
@@ -51,8 +51,50 @@ internal sealed partial class KompasAssembly
                 check+="\n"+message;
             }
         }
+        if (!row.TubeLengthMm.HasValue && row.Dimensions == "")
+            result.Warnings.Add("Не задана длина отреза. Габарит готовой детали не подтверждает длину заготовки.");
         result.TubeComparison=$"До · {before} мм\nПосле · {after} мм\n{check}";
         result.Notes.Add(result.TubeComparison);
+    }
+
+    // Only use a rotation-independent comparison after verifying two complete
+    // concentric cylinders and two annular ends. A drilled or bevelled tube
+    // must still take the regular mesh comparison path.
+    private string? SimpleTube(AssemblyComposition data, ComponentRow row, System.Threading.CancellationToken token)
+    {
+        if (row.Kind != ComponentKind.Body || !row.Spec.RoundPipe) return null;
+        string? key = null;
+        try
+        {
+            using var doc = ActiveAssembly();
+            WithCurrentPart(doc, data, row, token, part =>
+            {
+                using var feature = As(part, "IFeature7");
+                using var body = FindBody(doc, feature, row);
+                if (BodyBounds(body) is not { } b ||
+                    RoundSection(body, new[] { b.X, b.Y, b.Z }) is not { } size) return;
+                using var solid = As(body, "IFeature7");
+                var planes = new List<double>();
+                var sides = new List<double>();
+                foreach (var item in Objects(solid.Get<object>("ModelObjects", 6)))
+                {
+                    using var face = As(item, "IFace");
+                    if (face.GetBool("IsPlanar")) planes.Add(Convert.ToDouble(face.Call("GetArea", 1)));
+                    else if (face.GetBool("IsCylinder")) sides.Add(Convert.ToDouble(face.Call("GetArea", 1)));
+                    else return;
+                }
+                double outer = size.Diameter, inner = outer - 2 * size.Wall;
+                double end = Math.PI * (outer * outer - inner * inner) / 4;
+                bool Near(double x, double y) => Math.Abs(x-y) < y * 1e-8;
+                if (planes.Count == 2 && sides.Count == 2 && planes.All(a => Near(a, end)) &&
+                    Near(sides.Max(), Math.PI * outer * size.Length) &&
+                    Near(sides.Min(), Math.PI * inner * size.Length) &&
+                    ReadAmount(body).M3 is double m3 && Near(m3 * 1e9, end * size.Length))
+                    key = FormattableString.Invariant($"tube/{outer:F5}/{inner:F5}/{size.Length:F5}");
+            });
+        }
+        catch (Exception ex) when (ex is COMException or UserInputException or InvalidCastException) { }
+        return key;
     }
 
     // A box alone cannot establish the wall thickness. Measure long, coaxial

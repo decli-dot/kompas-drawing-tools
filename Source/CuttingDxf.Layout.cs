@@ -10,14 +10,19 @@ internal sealed class SheetLayout
     private const double Clearance = 1.5;
     private readonly List<(double X, double Y, double U, double V, bool Cut)> edges = new();
     private double left = double.MaxValue, bottom = double.MaxValue, right = double.MinValue, top = double.MinValue;
-    internal string Dimensions => ProductMaterial.Dimension(right - left) + " × " + ProductMaterial.Dimension(top - bottom);
+    internal double Width => right - left;
+    internal double Height => top - bottom;
+    internal string Dimensions => ProductMaterial.Dimension(Width) + " × " + ProductMaterial.Dimension(Height);
 
-    internal SheetLayout(CuttingDxf flat)
+    internal SheetLayout(CuttingDxf flat) : this(flat, 0) { }
+
+    private SheetLayout(CuttingDxf flat, double rotation)
     {
         if (!flat.Closed) throw new UserInputException("Контур развёртки не замкнут.");
-        foreach (var curve in flat.Geometry)
+        foreach (var source in flat.Geometry)
         {
-            if (curve.Marking) continue;
+            if (source.Marking) continue;
+            var curve = rotation == 0 ? source : source.Transform(rotation);
             bool cut = curve.Style == CuttingDxf.Cut;
             (double X, double Y)? previous = null;
             foreach (var p in Sample(curve))
@@ -151,6 +156,15 @@ internal sealed class SheetLayout
 
     internal string? Place(CuttingDxf flat, IReadOnlyList<CuttingDxf.Curve> letters)
     {
+        string? regular = TryPlace(flat, letters, false);
+        if (regular != null || !flat.Geometry.Any(c => c.Kind == "CIRCLE")) return regular;
+        // A ring with four axial holes can have room only between holes.
+        // Rotate the search frame, never the cut geometry or the bend lines.
+        return new SheetLayout(flat, -45).TryPlace(flat, letters, true);
+    }
+
+    private string? TryPlace(CuttingDxf flat, IReadOnlyList<CuttingDxf.Curve> letters, bool diagonal)
+    {
         var coords = letters.SelectMany(c => c.Points).ToArray();
         var xs = coords.Where((_, i) => i % 2 == 0).ToArray();
         var ys = coords.Where((_, i) => i % 2 == 1).ToArray();
@@ -165,18 +179,22 @@ internal sealed class SheetLayout
             if (location == null) { turn = false; location = horizontal; }
             if (location == null) continue;
             var (x, y) = location.Value;
+            (double X, double Y) ToPart(double u, double v) => diagonal
+                ? ((u - v) / Math.Sqrt(2), (u + v) / Math.Sqrt(2)) : (u, v);
             foreach (var curve in letters)
             {
                 var xy = new double[curve.Points.Length];
                 for (int i = 0; i < xy.Length; i += 2)
                 {
                     double a = curve.Points[i], b = curve.Points[i + 1];
-                    xy[i] = x + scale * (turn ? y1 - b : a - x0);
-                    xy[i + 1] = y + scale * (turn ? a - x0 : b - y0);
+                    (xy[i], xy[i + 1]) = ToPart(x + scale * (turn ? y1 - b : a - x0),
+                        y + scale * (turn ? a - x0 : b - y0));
                 }
                 flat.Spline(xy, curve.Weights, curve.Knots, marking: true);
             }
-            return $"Маркировка · {ProductMaterial.Mm(height)} мм · {(turn ? 90 : 0)}° · X {x:0.##} · Y {y:0.##} мм";
+            flat.DiagonalMark = diagonal;
+            (x, y) = ToPart(x, y);
+            return $"Маркировка · {ProductMaterial.Mm(height)} мм · {(turn ? 90 : 0) + (diagonal ? 45 : 0)}° · X {x:0.##} · Y {y:0.##} мм";
         }
         return null;
     }

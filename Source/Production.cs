@@ -9,7 +9,8 @@ namespace KompasDrawingTools;
 
 internal sealed class ProductionOptions
 {
-    internal SheetEdits? Edits;
+    internal SheetEdits[] Corrections = Array.Empty<SheetEdits>();
+    internal SheetFormat[] Formats = Array.Empty<SheetFormat>();
     internal bool Workbook, Cards, Report, A3;
     internal bool FullWorkbook, Subset, Volume, UseCutouts, SheetDxf;
     internal bool LayoutAutosave = true;
@@ -56,6 +57,7 @@ internal sealed class ProductionItem
 {
     internal readonly ComponentRow Row;
     internal string Geometry = "";
+    internal string? VerifiedTube;
     internal ExportOptions LayoutOptions;
     internal readonly List<string> Issues = new();
     internal ExportResult? Layout;
@@ -68,13 +70,14 @@ internal sealed class ProductionItem
     internal ProductionItem(ComponentRow row)
     {
         Row = row;
-        if (row.Purchased || row.Section == SpecificationSection.Materials) return;
-        if (row.Warning.Length > 0) Issues.Add(row.Warning);
-        if (row.Problem.Length > 0) Issues.Add(row.Problem);
+        if (row.ReportProblem) Issues.Add(row.Problem);
+        if (row.PurchaseIssue != "") Issues.Add(row.PurchaseIssue);
+        if (row.Purchased || row.Section == SpecificationSection.Materials || row.Problem.Length>0) return;
+        if (row.Warning.Length > 0 && row.PurchaseIssue == "") Issues.Add(row.Warning);
         if (!row.IsItem) return;
         if (row.Material.Length == 0) Issues.Add("Не задан материал");
         if (row.ExportMarking.Length == 0) Issues.Add("Нет обозначения");
-        if (row.Spec.Sheet && !row.Sheet) Issues.Add("Нет листовой геометрии для развёртки");
+        if (row.Spec.Sheet && !row.BaseDxf && row.FlatIssue == "") Issues.Add("Нет листовой геометрии для развёртки");
         if (row.CanIges && !Length.HasValue) Issues.Add("Не определена длина трубы");
         if ((row.CanIges || row.CanDxf) && !row.Amount.Kg.HasValue) Issues.Add("Нет массы в модели");
     }
@@ -108,24 +111,46 @@ internal sealed class ProductionBatch
         Plan=StockPlan.Make(Items,source ?? Items.Select(i=>i.Row),options,token);
         Output.StockSummary=Plan.Summary;
         Output.StockDetails=Plan.Details;
-        foreach (var note in Plan.Notes.Where(n=>n.Omitted)) note.Item.Issues.Add(note.Note);
+        foreach (var note in Plan.Notes.Where(n=>n.Omitted && !n.Item.Issues.Contains(n.Note))) note.Item.Issues.Add(note.Note);
     }
 
     internal void CheckDuplicates()
     {
         var known = Items.Where(i => i.Row.IsItem && i.Geometry.Length > 0 && i.Row.ExportMarking.Length > 0).ToArray();
-        void Flag(Func<ProductionItem,string> key, Func<ProductionItem,string> other, string message)
+        foreach (var group in known.GroupBy(i => i.Row.ExportMarking, StringComparer.OrdinalIgnoreCase))
         {
-            foreach (var group in known.GroupBy(key, StringComparer.OrdinalIgnoreCase))
-            {
-                if (group.Select(other).Distinct(StringComparer.OrdinalIgnoreCase).Count() <= 1) continue;
-                foreach (var item in group)
-                    item.Issues.Add(message + " · " + string.Join(", ", group.Where(i => other(i) != other(item))
+            bool measured = group.All(i => i.VerifiedTube != null);
+            string Shape(ProductionItem i) => measured ? i.VerifiedTube! : i.Geometry;
+            if (group.Select(Shape).Distinct().Count() <= 1) continue;
+            foreach (var item in group)
+                item.Issues.Add("Одинаковое обозначение, разная геометрия · " +
+                    string.Join(", ", group.Where(i => Shape(i) != Shape(item))
                         .Select(i => i.Row.Description).Distinct().Take(5)));
+        }
+        var sheets = Items.Where(i => i.Layout?.Preview != null && i.Row.ExportMarking.Length > 0 &&
+            i.Row.Spec.StockKey.Length > 0 && i.Row.Spec.Thickness.HasValue && i.Row.Spec.Grade.Length > 0);
+        foreach (var material in sheets.GroupBy(i => i.Row.Spec.StockKey).Where(g => g.Count() > 1))
+        foreach (var group in material.GroupBy(i => FlatComparison.CutKey(i.Layout!.Preview!)).Where(g => g.Key.Length > 0))
+        foreach (var item in group)
+        {
+            var alike = group.Where(i => (item.Geometry == "" || item.Geometry != i.Geometry) &&
+                !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase))
+                .Select(i => i.Row.Description).Distinct().Take(5).ToArray();
+            if (alike.Length > 0) item.Issues.Add("Совпадает контур реза · проверьте гибы и обработку · " + string.Join(", ", alike));
+        }
+        foreach (var group in known.GroupBy(i => i.Geometry))
+        foreach (var item in group)
+        {
+            var others = group.Where(i => !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase));
+            foreach (var matches in others.GroupBy(i => i.Row.Embodiment != item.Row.Embodiment &&
+                string.Equals(i.Row.FileName, item.Row.FileName, StringComparison.OrdinalIgnoreCase) &&
+                FlatComparison.Mirrored(item.Layout?.Preview, i.Layout?.Preview)))
+            {
+                string reason = matches.Key ? "Зеркальные исполнения · сохраняйте раздельно" :
+                    "Совпадает геометрия при разных обозначениях";
+                item.Issues.Add(reason + " · " + string.Join(", ", matches.Select(i => i.Row.Description).Distinct().Take(5)));
             }
         }
-        Flag(i => i.Row.ExportMarking, i => i.Geometry, "Одинаковое обозначение, разная геометрия");
-        Flag(i => i.Geometry, i => i.Row.ExportMarking, "Совпадает геометрия при разных обозначениях");
     }
 
     internal void WriteDocuments(string target, ProductionOptions options, CancellationToken token, bool summary = false)
@@ -135,7 +160,8 @@ internal sealed class ProductionBatch
         {
             if (Items.Count == 0) Output.Errors.Add("Нет позиций для ведомости");
             else ExportFiles.Write(Output, ProductionOptions.Next(target,
-                options.Subset ? "Ведомость выбранных заготовок" : "Отчёт ПДО", ".xlsx"),
+                !options.Subset ? "Отчёт ПДО" : Items.All(i => i.Row.Section == SpecificationSection.Materials)
+                    ? "Ведомость материала" : "Ведомость выбранных заготовок", ".xlsx"),
                 file => StockWorkbook.Write(file, this, token));
         }
         if (options.SheetDxf && Plan!.Sheets>0) WriteSheetFiles(target,Plan,token);
@@ -154,7 +180,7 @@ internal sealed class ProductionBatch
                     Output.Errors.Add(item.Row.Description + " · неполные данные гибов, карта не создана");
                     continue;
                 }
-                string name = item.Row.ExportMarking + " " + item.Row.Name;
+                string name = item.Row.ExportMarking + " " + item.Row.DisplayName;
                 ExportFiles.Write(Output, ProductionOptions.Next(dir, name, ".pdf"),
                     file => ShopPdf.Card(file, item, Product, options.A3));
             }
@@ -220,7 +246,7 @@ internal sealed partial class KompasAssembly
         {
             token.ThrowIfCancellationRequested();
             var row = pair.Key;
-            var i = new ProductionItem(row) { LayoutOptions=pair.Value };
+            var i = new ProductionItem(row) { LayoutOptions=pair.Value | row.Preparation };
             batch.Items.Add(i);
             if (check) status($"Проверка позиций · {batch.Items.Count} из {choices.Count} · {row.Description}");
             if (!row.IsItem || row.Problem.Length != 0) continue;
@@ -243,7 +269,16 @@ internal sealed partial class KompasAssembly
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add(ex.Message); }
         }
-        if (check) batch.CheckDuplicates();
+        if (check)
+        {
+            foreach (var group in batch.Items.Where(i => i.Row.ExportMarking.Length > 0 && i.Geometry != "")
+                .GroupBy(i => i.Row.ExportMarking, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Select(i => i.Geometry).Distinct().Count() > 1))
+            {
+                foreach (var item in group) item.VerifiedTube = SimpleTube(data, item.Row, token);
+            }
+            batch.CheckDuplicates();
+        }
         int reused=data.Flats.Hits-initialHits;
         status(reused>0 ? $"Повторная сверка состава · использовано готовых развёрток {reused} из {total}" :
             "Повторная сверка состава…");
@@ -279,6 +314,7 @@ internal static class FlatArea
     private static double TwiceArea(CuttingDxf.Curve c, (double X,double Y)[] vertices)
     {
         var p = c.Points;
+        if (c.EllipseArea is double ellipse) return 2 * ellipse;
         if (c.Kind == "CIRCLE") return 2*Math.PI*p[2]*p[2];
         if (c.Kind == "ARC")
         {
@@ -354,13 +390,17 @@ internal static class FlatArea
 
     internal static bool MarkIntersects(CuttingDxf dxf)
     {
-        var mark = dxf.Geometry.Where(c => c.Marking).SelectMany(SheetLayout.Sample).ToList();
+        // Test the text box in the same coordinate frame used to place it.
+        // Its axis-aligned envelope on the part may include a neighbouring hole.
+        IEnumerable<(double X, double Y)> InFrame(CuttingDxf.Curve curve) =>
+            SheetLayout.Sample(dxf.DiagonalMark ? curve.Transform(-45) : curve);
+        var mark = dxf.Geometry.Where(c => c.Marking).SelectMany(InFrame).ToList();
         double left = mark.Min(p => p.X), right = mark.Max(p => p.X);
         double low = mark.Min(p => p.Y), high = mark.Max(p => p.Y);
         foreach (var curve in dxf.Geometry.Where(c => c.Style != CuttingDxf.Thin))
         {
             (double X,double Y)? last = null;
-            foreach (var p in SheetLayout.Sample(curve))
+            foreach (var p in InFrame(curve))
             {
                 if (last is { } a)
                 {

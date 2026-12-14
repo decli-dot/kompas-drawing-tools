@@ -511,12 +511,15 @@ internal sealed partial class AssemblyPage : TabPage
         }
         Column("mark", "Обозначение");
         Column("name", "Наименование");
-        AddCheckColumn("angles", "Углы", "Добавить углы гиба");
+        AddCheckColumn("angles", "Углы", "Стрелки направления и углы гиба, отличные от 90°. Для прямых углов остаются стрелки");
+        AddCheckColumn("rightAngles", "+90°", "Показывать также число 90 на прямых гибах. Включает столбец «Углы»");
         AddCheckColumn("marking", "Маркировка", "Маркировать обозначение");
         AddCheckColumn("frw", "FRW", "Сервисный режим · DXF + FRW");
-        AddCheckColumn("chamfers", "Без фасок", "Удалять фаски при экспорте IGES");
+        AddCheckColumn("chamfers", "Без фасок", "Исключить фаски для IGES или взять контур круглой детали без фасок для DXF");
+        AddCheckColumn("allowance", "Припуски", "Фланцы. По диаметру снаружи +2 мм, в центре −2 мм. При отверстии меньше 40 мм снаружи без припуска. До М10 включительно только оси");
+        AddCheckColumn("maximum", "Макс. S", "DXF по максимальной толщине без ступеней и фасок. Сохраняются сквозные отверстия");
         AddCheckColumn("threads", "Без резьб", "Удалять резьбы при экспорте IGES. Диаметр может измениться.");
-        table.Columns["threads"].Visible = table.Columns["chamfers"].Visible = false;
+        table.Columns["allowance"].Visible = table.Columns["maximum"].Visible = table.Columns["threads"].Visible = table.Columns["chamfers"].Visible = false;
         Column("drawing", "БЧ");
         Column("local", "Кол.");
         Column("qty", "Всего");
@@ -681,25 +684,42 @@ internal sealed partial class AssemblyPage : TabPage
         });
     }
 
-    internal void ReadComposition(string action, string message, Func<CancellationToken, AssemblyComposition> read)
+    internal void ReadComposition(string action, string message, Func<CancellationToken, AssemblyComposition> read,
+        string? folderToSearch = null)
     {
         if (Busy || !ConfirmLayoutChanges(action)) return;
         // Keep the current tree, selections and all layouts until the read succeeds.
-        Run(message, read, data =>
+        Run(message, token =>
         {
-            if (closeAfter || operation!.IsCancellationRequested) Message("Чтение отменено.");
-            else Display(data);
+            var data = read(token);
+            return (data, search: ModelLinkSearch.Find(data, token, folderToSearch));
+        }, result =>
+        {
+            if (closeAfter || operation!.IsCancellationRequested) { Message("Чтение отменено."); return; }
+            searchFolder = folderToSearch;
+            Display(result.data, offerRecovery: false);
+            OfferLinks(result.data, result.search, true);
         }, "Чтение отменено.");
     }
 
-    internal void Display(AssemblyComposition? data)
+    internal void Display(AssemblyComposition? data, bool offerRecovery = true)
     {
         filling = true;
+        if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
         composition = data;
+        history.Clear();
+        coverage="Текущий состав и доступные результаты. Для новой проверки выберите «Производство → Проверить и сообщить об ошибке…».";
         lastLayout = null;
         corrections.Clear();
         selected.Clear();
         optionsByItem.Clear();
+        if (data!=null) foreach (var row in data.Rows)
+            if (row.Flange!=null) row.Dimensions=row.Flange.Dimensions(true);
+        if (data!=null) foreach (var row in data.Rows.Where(r=>r.Blank!=null))
+        {
+            row.PrepareBlank=false;
+            row.Dimensions="";
+        }
         ResetSort();
         collapsed.Clear();
         beforeSearch = null;
@@ -712,6 +732,7 @@ internal sealed partial class AssemblyPage : TabPage
         results.Clear();
         ClearIssues();
         title.Text = data?.Product.Description ?? "Активная сборка";
+        if (data?.Omitted.Length>0) title.Text+=" · Замены · исключено позиций "+data.Omitted.Length;
         if (data != null)
         {
             if (productKey != data.Product.Key || string.IsNullOrWhiteSpace(folder.Text))
@@ -725,7 +746,7 @@ internal sealed partial class AssemblyPage : TabPage
             }
         }
         RebuildRows(data);
-        if (data != null) OfferRecovery(data);
+        if (data != null && offerRecovery) OfferRecovery(data);
         SetBusyState();
     }
 
@@ -734,9 +755,9 @@ internal sealed partial class AssemblyPage : TabPage
         var item = node.Item;
         string size = item.CanDxf && item.Dimensions.Length == 0 ? "…" :
             item.CanIges && item.Dimensions.Length == 0 ? "н/д" : item.Dimensions;
-        int index = table.Rows.Add(selected.Contains(item), item.Marking, item.Name,
-            Checked(item, "angles"), Checked(item, "marking"), Checked(item, "frw"),
-            Checked(item, "chamfers"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
+        int index = table.Rows.Add(selected.Contains(item), item.Marking, item.DisplayName,
+            Checked(item, "angles"), Checked(item, "rightAngles"), Checked(item, "marking"), Checked(item, "frw"),
+            Checked(item, "chamfers"), Checked(item, "allowance"), Checked(item, "maximum"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
             item.CountText(node.InParent, Volume), item.CountText(item.Quantity, Volume), size, item.FullMaterial, InitialStatus(item));
         var row = table.Rows[index];
         row.Tag = node;
@@ -748,6 +769,8 @@ internal sealed partial class AssemblyPage : TabPage
             bool available = Eligible(item, column);
             row.Cells[column].ReadOnly = !available;
             row.Cells[column].ToolTipText = available ? (string)table.Columns[column].Tag : "";
+            if (column=="allowance" && item.Flange!=null)
+                row.Cells[column].ToolTipText=item.Flange.Summary(true)+"\n"+item.Flange.Summary(false);
         }
         if (!item.CanIges && !item.CanDxf) row.Cells[0].ReadOnly = true;
         else
@@ -776,7 +799,7 @@ internal sealed partial class AssemblyPage : TabPage
             }
         }
         row.Cells["result"].ToolTipText = item.Status;
-        if (item.Warning.Length > 0) row.Cells["result"].Style.ForeColor = Warning;
+        if (HasIssue(item)) row.Cells["result"].Style.ForeColor = Warning;
         if (results.TryGetValue(item, out var result)) ShowResult(row, result);
         if (Summary) return;
         foreach (var group in Sections(node))
@@ -801,7 +824,10 @@ internal sealed partial class AssemblyPage : TabPage
         string format = item.CanDxf ? "DXF" : item.CanIges ? "IGES" : "";
         if (review.TryGetValue(item, out var problems) && problems.Count > 0)
             return string.Join("\n", new[] { format, problems[0] }.Where(s => s != ""));
-        return string.Join("\n", new[] { format, item.Status, item.PreviewProblem }.Where(s => s.Length > 0));
+        string status=item.Status;
+        if (item.Flange is FlangeBlank flange && item.CanDxf && item.Warning.Length==0)
+            status=flange.Summary(Checked(item,"allowance"));
+        return string.Join("\n", new[] { format, status, item.PreviewProblem }.Where(s => s.Length > 0));
     }
 
     private void RefreshPreviewStatus(ComponentRow item)
@@ -813,7 +839,7 @@ internal sealed partial class AssemblyPage : TabPage
             else
             {
                 cell.Value = cell.ToolTipText = InitialStatus(item);
-                cell.Style.ForeColor = item.PreviewProblem.Length > 0 || item.Warning.Length > 0 ? Warning : Accent;
+                cell.Style.ForeColor = HasIssue(item) ? Warning : Accent;
             }
         }
         if (table.CurrentRow?.Tag is ComponentNode current && current.Item == item) ShowDetail(false);
@@ -852,7 +878,7 @@ internal sealed partial class AssemblyPage : TabPage
                 var node = Node(row);
                 var item = node.Item;
                 if (onlyIssues.Checked && !HasIssue(item)) continue;
-                string fields = string.Join(" ", item.Name, item.Marking, item.FullMaterial, item.SectionTitle,
+                string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle, item.Dimensions,
                     item.NoDrawing ? "БЧ" : "", item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "");
                 if (!words.All(word => fields.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 matches.Add(row);
@@ -877,7 +903,7 @@ internal sealed partial class AssemblyPage : TabPage
             if (Summary) continue;
             if (row.Visible) hiddenBelow = collapsed.Contains(node) ? node.Depth : int.MaxValue;
             if (node.Children.Count != 0)
-                row.Cells["name"].Value = (filtering ? "" : collapsed.Contains(node) ? "▶  " : "▼  ") + node.Item.Name;
+                row.Cells["name"].Value = (filtering ? "" : collapsed.Contains(node) ? "▶  " : "▼  ") + node.Item.DisplayName;
         }
         table.ResumeLayout();
         if (filtering)
@@ -935,9 +961,17 @@ internal sealed partial class AssemblyPage : TabPage
         var text = new List<string>();
         if (item.PreviewProblem.Length > 0) text.Add(item.PreviewProblem);
         if (review.TryGetValue(item, out var issues)) text.AddRange(issues);
+        if (Checked(item,"angles")) text.Add(Checked(item,"rightAngles") ?
+            "Стрелки и значения всех углов" : "У прямых гибов только стрелки. Для числа 90 включите «+90°».");
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
-        if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
-            text.Add((item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
+        if (item.Flange is FlangeBlank flange) text.Add(flange.Summary(Checked(item,"allowance")));
+        if (item.Blank!=null && item.PrepareBlank) text.Add(item.Blank.Description);
+        if (item.RoundPart && item.TubeFeatures.Chamfers>0)
+            text.Add(Checked(item,"chamfers") ? "IGES без фасок · оригинал сохранит фаски" :
+                "IGES с фасками. Для исключения откройте «Производство → Подготовка заготовок…».");
+        if (item.Plate != null) text.Add("Пластина БЧ · " + item.Plate.Description);
+        else if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
+            text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
         if (item.Warning.Length > 0) text.Add(item.Warning);
         if (item.CanIges || item.CanDxf)
             text.Add(ExportFiles.Stem(item) + (item.CanDxf ? ".dxf" : ".igs"));
@@ -952,12 +986,15 @@ internal sealed partial class AssemblyPage : TabPage
         }
         text.Add(item.TypeName + "  ·  " + (Summary ? item.Description : node.Path));
         if (item.TubeFeatures.Threads > 0 || item.TubeFeatures.Chamfers > 0)
-            text.Add($"Фасок {item.TubeFeatures.Chamfers} · Резьб {item.TubeFeatures.Threads}");
+            text.Add($"Операций фаски {item.TubeFeatures.Chamfers} · Резьб {item.TubeFeatures.Threads}");
         if (item.FullMaterial.Length != 0 && item.FullMaterial != item.Name) text.Add(MaterialText(item));
-        if (item.CanDxf) text.Add(item.Unfold ? "DXF 1:1 по развёртке модели" :
+        if (item.CanDxf) text.Add(item.FromSolid ? "DXF 1:1 по проверенному контуру тела. Проверьте сторону маркировки." :
+            item.Unfold ? "DXF 1:1 по развёртке модели" :
             "DXF 1:1 по наибольшей плоской грани. Проверьте сторону детали.");
         if (!item.FileName.Contains("|")) text.Add(item.FileName);
-        if (item.Problem.Length > 0) text.Add(item.Problem);
+        if (item.ReportProblem) text.Add(item.Problem);
+        if (item.MissingLink) text.Add("Выберите «Производство → Восстановить связи…».");
+        if (item.Variant.Length>0) text.Add(item.Variant);
         detail.Text = string.Join("   ·   ", text.Distinct());
         if (dialog) ContentDialog.Inform(this, "Сведения о позиции", item.Description + "\r\n\r\n" + string.Join("\r\n", text.Distinct()));
     }
@@ -1038,14 +1075,14 @@ internal sealed partial class AssemblyPage : TabPage
             foreach (var row in Occurrences(component)) ShowResult(row, result);
             foreach (var note in result.Warnings) warnings.Add((component, note));
             foreach (var error in result.Errors) errors.Add((component, error));
-            string auto = choices[index].Dxf && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
+            string auto = choices[index].Dxf && !component.FromSolid && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
             string warning = component.Warning.Length > 0 ? "\r\nВнимание! " + component.Warning : "";
             log.Add(component.Description + " · " + component.Quantity + " шт." + auto + warning + "\r\n" + result.Details);
             Message($"Выгрузка файлов · {index + 1} из {choices.Length} · {component.Description}");
         }
         var settings = CurrentOptions(data);
         var order = production.ForOrder(!all, Volume);
-        order.Edits=corrections.FirstOrDefault(e=>e.Matches(choices.Select(c=>c.Row),order));
+        order.Corrections=corrections.ToArray();
         bool track = production.Versions && (all || changed != null);
         Run("Проверка состава перед выгрузкой…", token =>
         {
@@ -1053,6 +1090,13 @@ internal sealed partial class AssemblyPage : TabPage
             int index = 0, files = 0;
             bool ok = true;
             void Status(string value) => Post(() => Message(value));
+            bool KeepThreads(ExportChoice choice) => (bool)Invoke(new Func<bool>(() =>
+                !closeAfter && !token.IsCancellationRequested && ContentDialog.Ask(this,
+                    "Сохранить резьбу в IGES?", choice.Row.Description +
+                    "\r\n\r\nПосле упрощения перекрыт сквозной проход. Файл не создан. " +
+                    "Повторить выгрузку этой детали с сохранением резьбы? " +
+                    (choice.Options.HasFlag(ExportOptions.RemoveChamfers) ? "Удаление фасок останется включённым. " : "") +
+                    "При отмене деталь будет пропущена.", "Повторить с резьбой")));
             var flats = new Dictionary<ComponentRow,ExportResult>();
             session.Export(data, choices, target, token, (choice, result) =>
             {
@@ -1065,9 +1109,19 @@ internal sealed partial class AssemblyPage : TabPage
                 files += result.Files.Count;
                 ok &= result.Errors.Count == 0;
                 int current = index++;
-                Post(() => Progress(current, result));
-            }, order);
-            var requested = all ? settings : choices.ToDictionary(c => c.Row, c => c.Options);
+                bool retried = choices[current].Options != choice.Options;
+                if (retried) settings[choice.Row] = choice.Options;
+                Post(() =>
+                {
+                    if (retried)
+                    {
+                        optionsByItem[choice.Row] = choice.Options;
+                        SyncChecks("threads", choice.Row);
+                    }
+                    Progress(current, result);
+                });
+            }, order, KeepThreads);
+            var requested = all ? settings : choices.ToDictionary(c => c.Row, c => settings[c.Row]);
             var docs = session.InspectProduct(data, requested, order.Report, true, token, Status, flats, order.Cards);
             Status("Расчёт раскроя листов и труб…");
             docs.WriteDocuments(target, order, token, true);
@@ -1090,6 +1144,17 @@ internal sealed partial class AssemblyPage : TabPage
             if (result.Plan!=null)
                 foreach (var note in result.Plan.Notes) warnings.Add((note.Item.Row,note.Note));
             CompleteFiles(result.extra, result.files);
+            int missed = result.Plan?.Missed ?? 0;
+            if (missed > 0 || errors.Count > 0)
+            {
+                var summary = $"Создано файлов деталей {result.files} · ошибок {errors.Count} · вне раскроя {missed} шт.";
+                var details = errors.Select(e => e.Item.Description + " · " + e.Text)
+                    .Concat(result.Plan?.Notes.Where(n => n.Omitted).Select(n =>
+                        n.Item.Row.Description + " · " + n.Item.Row.Quantity + " шт. · " + n.Note) ?? Array.Empty<string>());
+                string notice = summary + "\r\n\r\n" + string.Join("\r\n", details.Distinct());
+                log.Insert(0, notice);
+                if (!closeAfter && Visible) ContentDialog.Inform(this, "Комплект неполный", notice);
+            }
         });
     }
 
@@ -1180,18 +1245,21 @@ internal sealed partial class AssemblyPage : TabPage
     }
 
     private void Run<T>(string message, Func<CancellationToken, T> work, Action<T> show,
-        string cancelled = "Остановлено. Готовые файлы оставлены в папке.")
+        string cancelled = "Остановлено. Готовые файлы оставлены в папке.", Action? after=null)
     {
+        var watch=System.Diagnostics.Stopwatch.StartNew();
         measuring?.Cancel();
         var request = operation = new CancellationTokenSource();
         SetBusyState();
         Message(message);
-        void Finish(Action display)
+        void Finish(Action display,Exception? failure=null)
         {
+            watch.Stop();
             try { display(); }
-            catch (Exception ex) { Message(ex.Message, true); }
+            catch (Exception ex) { failure=ex; Message(ex.Message, true); }
             finally
             {
+                RecordOperation(message,watch.Elapsed,failure);
                 operation = null;
                 request.Dispose();
                 SetBusyState();
@@ -1201,6 +1269,8 @@ internal sealed partial class AssemblyPage : TabPage
                 if (sortBy == "result") SortTree();
                 if (closeAfter && !Measuring) FindForm()?.Close();
                 else MeasureMissingSheets();
+                if (after!=null && !closeAfter && failure is not OperationCanceledException)
+                    Post(()=>{ if(!IsDisposed && !Busy && !closeAfter) after(); });
             }
         }
         var worker = new Thread(() =>
@@ -1211,11 +1281,11 @@ internal sealed partial class AssemblyPage : TabPage
                 lock (preview.DocumentGate) result = work(request.Token);
                 Post(() => Finish(() => show(result)));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                Post(() => Finish(() => Message(cancelled)));
+                Post(() => Finish(() => Message(cancelled),ex));
             }
-            catch (Exception ex) { Post(() => Finish(() => Message(ex.Message, true))); }
+            catch (Exception ex) { Post(() => Finish(() => Message(ex.Message, true),ex)); }
         }) { IsBackground = true, Name = "КОМПАС — состав изделия" };
         worker.SetApartmentState(ApartmentState.STA);
         worker.Start();

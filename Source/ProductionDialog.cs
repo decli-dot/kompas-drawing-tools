@@ -8,14 +8,31 @@ using static KompasDrawingTools.InterfaceStyle;
 
 namespace KompasDrawingTools;
 
-internal static class ProductionDialog
+internal static partial class ProductionDialog
 {
     internal static Form Window(string title,int width,int height) => new()
     {
         Text=title, Font=Body, Icon=AppIcon, ClientSize=new Size(width,height), BackColor=Surface, ForeColor=Ink,
-        FormBorderStyle=FormBorderStyle.FixedDialog, AutoScaleDimensions=new SizeF(96,96), AutoScaleMode=AutoScaleMode.Dpi,
+        FormBorderStyle=FormBorderStyle.FixedDialog, AutoScaleMode=AutoScaleMode.None,
         StartPosition=FormStartPosition.CenterParent, ShowInTaskbar=false, MaximizeBox=false, MinimizeBox=false
     };
+
+    // Scale the whole layout once. Scaling the empty form in Window() before
+    // adding its children leaves all SetBounds coordinates at 96 dpi.
+    private static Form ScaleWindow(Form form)
+    {
+        using var screen=Graphics.FromHwnd(IntPtr.Zero);
+        float scale=screen.DpiX/96f;
+        if (scale!=1)
+        {
+            foreach (var table in form.Controls.OfType<DataGridView>())
+                foreach (DataGridViewColumn column in table.Columns)
+                    if (column.AutoSizeMode!=DataGridViewAutoSizeColumnMode.Fill)
+                        column.Width=(int)Math.Round(column.Width*scale);
+            form.Scale(new SizeF(scale,scale));
+        }
+        return form;
+    }
 
     private static Label Caption(Form form,string text,int y,Font font, int height = 28)
     {
@@ -89,7 +106,7 @@ internal static class ProductionDialog
         Caption(form,"По краям листа оставляем по 5 мм. Для труб длиннее 6 м берём хлысты 12 м.",529,Small,24);
         form.CancelButton=Button(form,"Отмена",357,104,DialogResult.Cancel);
         form.AcceptButton=Button(form,"Применить",471,130,DialogResult.OK,true);
-        if(form.ShowDialog(owner)!=DialogResult.OK)return;
+        if(ScaleWindow(form).ShowDialog(owner)!=DialogResult.OK)return;
         options.Levels=levels.Select(c=>c.SelectedIndex).ToArray();
         options.FullWorkbook=full.Checked;options.Workbook=stock.Checked;options.Cards=cards.Checked;options.Report=report.Checked;
         options.SheetGap=(double)gap.Value;options.Kerf=(double)kerf.Value;
@@ -97,6 +114,25 @@ internal static class ProductionDialog
         options.SheetDxf=sheetDxf.Checked;
         options.LayoutAutosave=autosave.Checked;
         options.Versions=version.Checked;options.A3=size.SelectedIndex==1;
+    }
+
+    internal static string? ChooseDrawing(Control owner, string code, string[] paths)
+    {
+        using var form = Window("Сверка спецификаций", 680, 320);
+        Caption(form, code, 14, Section, 32);
+        Caption(form, "Найдено несколько чертежей. Выберите файл для сверки со сборкой.", 48, Body);
+        var list = new ListBox { IntegralHeight = false, HorizontalScrollbar = true,
+            AccessibleName = "Чертежи для сверки", Font = Body, BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Subtle, ForeColor = Ink };
+        list.SetBounds(22, 86, 636, 152);
+        form.Controls.Add(list);
+        list.Items.AddRange(paths);
+        form.CancelButton = Button(form, "Пропустить", 358, 140, DialogResult.Cancel);
+        var accept = Button(form, "Сверить", 508, 150, DialogResult.OK, true);
+        form.AcceptButton = accept;
+        accept.Enabled = false;
+        list.SelectedIndexChanged += (_, _) => accept.Enabled = list.SelectedIndex >= 0;
+        return ScaleWindow(form).ShowDialog(owner) == DialogResult.OK ? list.SelectedItem as string : null;
     }
 
     internal static string? Recovery(Control owner,string product,FileInfo[] files)
@@ -138,7 +174,7 @@ internal static class ProductionDialog
             if (copies.Count==0) form.DialogResult=DialogResult.Cancel;
             else list.SelectedIndex=Math.Min(i,copies.Count-1);
         };
-        return form.ShowDialog(owner)==DialogResult.OK && list.SelectedIndex>=0 ? copies[list.SelectedIndex].FullName : null;
+        return ScaleWindow(form).ShowDialog(owner)==DialogResult.OK && list.SelectedIndex>=0 ? copies[list.SelectedIndex].FullName : null;
     }
 
     internal static DialogResult Compare(Control owner, AssemblyVersion before,List<AssemblyVersion.Change> changes,int available)
@@ -179,6 +215,6 @@ internal static class ProductionDialog
         form.CancelButton=Button(form,"Закрыть",327,112,DialogResult.Cancel);
         Button(form,"Выгрузить всё",449,146,DialogResult.OK);
         Button(form,"Выгрузить только изменения",605,262,DialogResult.Yes,true).Enabled=available>0;
-        return form.ShowDialog(owner);
+        return ScaleWindow(form).ShowDialog(owner);
     }
 }

@@ -210,7 +210,7 @@ internal static partial class Program
             Check(info.Contains("До ·") && info.Contains("После ·"),"Missing IGES size comparison");
             Check(info.Contains("по материалу") || info.Contains("Сечение отличается") ||
                 info.Contains("Сечение не подтверждено"),"Missing material check for a round pipe");
-            Check(info.Contains("Исключено фасок") == chamfer && info.Contains("Исключено резьб") == thread &&
+            Check(info.Contains("Исключено операций фаски") == chamfer && info.Contains("Исключено резьб") == thread &&
                 File.Exists(Directory.GetFiles(path.Text, "*.igs").Single()), "Unexpected tube export");
             Check(hash == Hash() && intact(), "Modified inputs or leaked model");
             if (mask == 3)

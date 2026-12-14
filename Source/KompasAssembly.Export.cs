@@ -9,14 +9,16 @@ namespace KompasDrawingTools;
 [Flags]
 internal enum ExportOptions
 {
-    None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, Sheet = BendAngles | DebugFragment | Mark,
-    RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads
+    None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, RightAngles = 64,
+    Sheet = BendAngles | RightAngles | DebugFragment | Mark,
+    RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads, MaxThickness = 32, Allowance = 128
 }
 
 internal sealed partial class KompasAssembly
 {
     internal void Export(AssemblyComposition snapshot, IReadOnlyList<ExportChoice> choices, string folder,
-        CancellationToken token, Action<ExportChoice, ExportResult> completed, ProductionOptions? folders = null)
+        CancellationToken token, Action<ExportChoice, ExportResult> completed, ProductionOptions? folders = null,
+        Func<ExportChoice,bool>? confirmKeepThreads = null)
     {
         using var original = ActiveAssembly();
         snapshot.CheckCurrent(Read(token));
@@ -27,16 +29,36 @@ internal sealed partial class KompasAssembly
             token.ThrowIfCancellationRequested();
             if (!original.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Выгрузка остановлена.");
             var result = new ExportResult();
+            var effective = choice;
             try
             {
                 var row = choice.Row;
                 string dir = folders?.Folder(folder, row) ?? folder;
                 Directory.CreateDirectory(dir);
                 string destination = ExportFiles.AvailableBase(dir, row);
-                ExportComponent(docs, original, choice, destination, result);
+                try { ExportComponent(docs, original, choice, destination, result); }
+                catch (BlockedPassageException) when (choice.Iges && !choice.Dxf &&
+                    choice.Options.HasFlag(ExportOptions.RemoveThreads) && result.Files.Count == 0 && confirmKeepThreads != null)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!confirmKeepThreads(choice)) throw;
+                    token.ThrowIfCancellationRequested();
+                    if (!original.GetBool("Active"))
+                        throw new UserInputException("Активная сборка сменилась. Повтор отменён.");
+                    // Discard measurements of the blocked body. A fresh copy must
+                    // pass the same checks, including the remaining chamfer option.
+                    var retry = new ExportChoice(row, true, false, choice.Options & ~ExportOptions.RemoveThreads);
+                    result = new ExportResult();
+                    ExportComponent(docs, original, retry, ExportFiles.AvailableBase(dir, row), result);
+                    if (result.Files.Count != 0 && result.Errors.Count == 0)
+                    {
+                        effective = retry;
+                        result.Warnings.Add("Резьба сохранена при повторной выгрузке IGES. Её удаление перекрывало проход.");
+                    }
+                }
             }
-            catch (Exception ex) { result.Errors.Add(ex.Message); }
-            completed(choice, result);
+            catch (Exception ex) when (ex is not OperationCanceledException) { result.Errors.Add(ex.Message); }
+            completed(effective, result);
         }
     }
 
@@ -172,8 +194,17 @@ internal sealed partial class KompasAssembly
                     {
                         if (scratch == null || !owned || !row.RoundPart || doc.GetBool("ReadOnly"))
                             throw new UserInputException("Для исключения операций нужна временная копия детали.");
-                        if (destination == null) result.Changes = TubeMesh(doc);
+                        var before = TubeMesh(doc);
                         SimplifyTube(model, selected, choice, result);
+                        var after = TubeMesh(doc);
+                        before.CheckPassage(after, options);
+                        if (destination == null)
+                        {
+                            result.Changes = before;
+                            result.Solid = after;
+                            before.HighlightDifference(after);
+                            return;
+                        }
                     }
                     else if (row.RoundPart)
                     {
@@ -184,16 +215,44 @@ internal sealed partial class KompasAssembly
                     {
                         using var rebuilt = model.RequireObject("TopPart");
                         result.Solid = row.RoundPart && scratch != null ? TubeMesh(doc) : SolidMesh(rebuilt, row);
-                        result.Changes?.HighlightDifference(result.Solid);
                         return;
                     }
                     ExportFiles.Write(result, destination + ".igs", path => WriteIges(doc, path));
                 }
                 if (choice.Dxf)
                 {
-                    var flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
+                    CuttingDxf flat;
+                    if (row.FromSolid)
+                    {
+                        // A single-body M3D is represented by its part row. For
+                        // assemblies use the particular body verified by FindBody.
+                        var check = row.ForBranch(1);
+                        CuttingDxf? verified = null;
+                        if (body != null) verified = InspectFlatBody(selected, body, check, ReadAmount(body).M3);
+                        else
+                        {
+                            int count = 0;
+                            foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
+                            {
+                                using var solid = As(obj, "IBody7");
+                                if (!solid.GetBool("IsSolid")) continue;
+                                count++;
+                                verified = InspectFlatBody(selected, solid, check, ReadAmount(solid).M3);
+                            }
+                            if (count != 1) throw new UserInputException("Изменилось число тел. Обновите состав.");
+                        }
+                        if (verified == null || row.Blank?.Key != check.Blank?.Key ||
+                            check.Blank!=null && (!row.PrepareBlank || (options&check.Blank.Flag)==0) ||
+                            row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
+                            throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
+                        flat = check.Flange?.Build(options.HasFlag(ExportOptions.Allowance),result.Notes) ?? verified;
+                        if (details) result.Solid = SolidMesh(selected, row);
+                        if (check.Flange==null) result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
+                            "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм"));
+                    }
+                    else flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
                     var layout = new SheetLayout(flat);
-                    result.Dimensions = layout.Dimensions;
+                    result.Dimensions = row.Plate?.Size ?? layout.Dimensions;
                     if (options.HasFlag(ExportOptions.Mark))
                     {
                         if (string.IsNullOrWhiteSpace(row.ExportMarking))
@@ -269,7 +328,9 @@ internal sealed partial class KompasAssembly
             using var properties = As(application, "IPropertyMng");
             using var material = properties.Call("GetProperty", host, 9d) as ComDispatch ??
                 throw new UserInputException("Нет свойства «Материал».");
-            if (!body.GetBool("IsSolid") || ReadBody(body, row, material).Key != row.Key)
+            // ReadBody has only the source properties. InspectFlatBody verifies
+            // the measured thickness and profile again before writing the DXF.
+            if (!body.GetBool("IsSolid") || ReadBody(body, row, material).SourceKey != row.SourceKey)
                 throw new UserInputException("Свойства тела изменились. Обновите состав.");
             return body.Retain();
         }
@@ -300,7 +361,7 @@ internal sealed partial class KompasAssembly
 
     // After RebuildDocument some hidden M3D faces have no display tessellation.
     // Use the same solids converter on both sides of the tube comparison.
-    private static PreviewMesh TubeMesh(ComDispatch doc)
+    private PreviewMesh TubeMesh(ComDispatch doc)
     {
         string file = Path.Combine(Path.GetTempPath(), "KDT-" + Guid.NewGuid().ToString("N") + ".stl");
         try
@@ -344,12 +405,11 @@ internal sealed partial class KompasAssembly
         finally { File.Delete(file); }
     }
 
-    private static void WriteIges(ComDispatch doc, string path, bool mesh = false)
+    private void WriteIges(ComDispatch doc, string path, bool mesh = false)
     {
         // IKompasDocument.SaveAs("*.igs") can produce a native ZIP with an
         // IGES extension. API5 actually transfers the 3D model to C3D Converter.
-        using var api = ComDispatch.FromRunningObject("KOMPAS.Application.5") ??
-            throw new UserInputException("Недоступен API 5 КОМПАСа.");
+        var api = Legacy();
         using var model = api.Call("TransferInterface", doc, 1, 0) as ComDispatch ??
             throw new UserInputException("Нет доступа к модели для IGES.");
         using var options = model.Call("AdditionFormatParam") as ComDispatch ??

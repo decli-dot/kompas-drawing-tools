@@ -1,0 +1,294 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+
+namespace KompasDrawingTools;
+
+// The stock format lives in the material. The last field of the structural
+// body's compound name gives the finished dimensions, in authoring order.
+internal sealed class PlateBlank
+{
+    internal readonly double Length, Width, Thickness;
+    private PlateBlank(double l, double w, double t) => (Length, Width, Thickness) = (l, w, t);
+    internal string Size => ProductMaterial.Mm(Length) + " × " + ProductMaterial.Mm(Width);
+    internal string Description => Size + " мм, S = " + ProductMaterial.Mm(Thickness) + " мм";
+
+    internal static PlateBlank? Parse(string name)
+    {
+        const string number = @"([0-9]+(?:[.,][0-9]+)?)";
+        int start = name.LastIndexOf("@/", StringComparison.Ordinal);
+        if (start < 0) return null;
+        var m = Regex.Match(name.Substring(start + 2),
+            @"^\s*" + number + @"\s*[xх×]\s*" + number + @"\s*S\s*=\s*" + number + @"\s*(?:мм)?\s*$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!m.Success) return null;
+        var v = new double[3];
+        for (int i = 0; i < v.Length; i++)
+            if (!double.TryParse(m.Groups[i+1].Value.Replace(',', '.'), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out v[i]) || !(v[i] > 0 && v[i] < double.PositiveInfinity)) return null;
+        return new PlateBlank(v[0], v[1], v[2]);
+    }
+
+    internal bool Fits(double x, double y, double depth) =>
+        Math.Abs(Thickness - depth) <= .0001 &&
+        (Math.Abs(x - Length) < .001 && Math.Abs(y - Width) < .001 ||
+         Math.Abs(y - Length) < .001 && Math.Abs(x - Width) < .001);
+
+    internal CuttingDxf Outline()
+    {
+        var flat = new CuttingDxf();
+        flat.Line(0, 0, Length, 0);
+        flat.Line(Length, 0, Length, Width);
+        flat.Line(Length, Width, 0, Width);
+        flat.Line(0, Width, 0, 0);
+        if (!flat.Closed) throw new UserInputException("Контур пластины не замкнут.");
+        return flat;
+    }
+
+    internal readonly struct Plane
+    {
+        internal readonly double Area;
+        private readonly double[] m;
+        internal Plane(double area, double[] matrix) => (Area, m) = (area, matrix);
+        internal (double X,double Y,double Z) Project(double x, double y, double z)
+        {
+            x -= m[12]; y -= m[13]; z -= m[14];
+            return (x*m[0]+y*m[1]+z*m[2], x*m[4]+y*m[5]+z*m[6], x*m[8]+y*m[9]+z*m[10]);
+        }
+        internal double Alignment(Plane p) => Math.Abs(m[8]*p.m[8] + m[9]*p.m[9] + m[10]*p.m[10]);
+        internal double Distance(Plane p) => Math.Abs(Offset(p));
+        internal double Offset(Plane p) => m[8]*(p.m[12]-m[12]) +
+            m[9]*(p.m[13]-m[13]) + m[10]*(p.m[14]-m[14]);
+    }
+
+    // Six mutually orthogonal planes in opposite pairs, with matching areas
+    // and volume. A slot, drilled hole, bevel or extra face invalidates this
+    // shortcut even when its bounding box still matches the caption.
+    internal bool Matches(IReadOnlyList<Plane> planes, int faces, double? m3)
+    {
+        if (faces != 6 || planes.Count != 6 || m3 == null) return false;
+        double volume = Length * Width * Thickness;
+        if (!(Math.Abs(m3.Value * 1e9 - volume) < volume * 1e-8)) return false;
+        var dimensions = new List<double>();
+        for (int i = 0; i < planes.Count; i++)
+        {
+            int opposite = -1;
+            for (int j = 0; j < planes.Count; j++)
+            {
+                if (i == j) continue;
+                double dot = planes[i].Alignment(planes[j]);
+                if (dot < 1e-8) continue;
+                if (Math.Abs(1 - dot) > 1e-8 || opposite >= 0) return false;
+                opposite = j;
+            }
+            if (opposite < 0) return false;
+            double d = planes[i].Distance(planes[opposite]);
+            if (!(Math.Abs(planes[i].Area * d - volume) < volume * 1e-8)) return false;
+            if (opposite > i) dimensions.Add(d);
+        }
+        var expected = new[] { Length, Width, Thickness }.OrderBy(x => x);
+        return dimensions.Count == 3 && dimensions.OrderBy(x => x)
+            .Zip(expected, (a,b) => Math.Abs(a-b) < .001).All(ok => ok);
+    }
+}
+
+internal sealed partial class KompasAssembly
+{
+    private CuttingDxf? InspectFlatBody(ComDispatch part, ComDispatch body, ComponentRow row, double? m3)
+    {
+        bool candidate=row.Spec.FlatCandidate;
+        if (!row.IsItem || row.Problem!="" ||
+            !candidate && (!row.Spec.Sheet || row.Sheet && !row.Spec.MeasuredSheet && !row.FlangePart)) return null;
+        row.ProfileKey = null;
+        row.Blank = null;
+        row.Flange = null;
+        row.Rectangle = false;
+        var planes = new List<PlateBlank.Plane>();
+        var caps = new List<ComDispatch>();
+        var walls = new List<ComDispatch>();
+        CuttingDxf? Reject(string reason)
+        {
+            // A generic material does not itself imply a manufacturing defect.
+            if (!candidate) row.FlatIssue = reason;
+            return null;
+        }
+        try
+        {
+            using var solid = As(body, "IFeature7");
+            int faces = 0;
+            bool cone = false, other = false;
+            foreach (var item in Objects(solid.Get<object>("ModelObjects", 6)))
+            {
+                using var face = As(item, "IFace");
+                faces++;
+                if (face.GetBool("IsPlanar"))
+                {
+                    using var surface = face.RequireObject("MathSurface");
+                    planes.Add(new PlateBlank.Plane(Convert.ToDouble(face.Call("GetArea", 1)), Matrix(surface)));
+                    caps.Add(face.Retain());
+                }
+                else if (face.GetBool("IsCone")) cone = true;
+                // ksExtrusionSurface. A trimmed extrusion is returned as a
+                // curve-bounded surface, so inspect the underlying type.
+                else if (face.GetBool("IsCylinder") || face.GetInt("BaseSurface3DType") == 8)
+                    walls.Add(face.RequireObject("MathSurface"));
+                else other = true;
+            }
+            if (planes.Count < 2) return Reject("Нет двух плоских граней для контура реза");
+            int a = Enumerable.Range(0, planes.Count).OrderByDescending(i => planes[i].Area).First();
+            var main = planes[a];
+            var parallel = Enumerable.Range(0, planes.Count).Where(i => i != a &&
+                main.Alignment(planes[i]) > 1 - 1e-8).ToArray();
+            if (parallel.Length == 0) return Reject("Не найдена пара параллельных граней");
+            if (row.FlangePart)
+            {
+                if (other) return Reject("Фланец содержит неподдерживаемые поверхности. Проверьте заготовку");
+                var flange=ReadFlange(part,solid,main,planes,caps,m3);
+                row.ModelThickness=flange.Depth;
+                if (row.Spec.Thickness is not double stockDepth || Math.Abs(stockDepth-flange.Depth)>.0001)
+                    return Reject($"Проверьте толщину листа для фланца. По модели {ProductMaterial.Mm(flange.Depth)} мм");
+                row.Flange=flange;
+                row.ProfileKey=flange.Key;
+                row.FlatIssue="";
+                row.Dimensions=flange.Dimensions(true);
+                return flange.Build(false);
+            }
+            if (!candidate && !row.Spec.MeasuredSheet && (cone || parallel.Length>1) && !other && row.Plate==null &&
+                ReadRoundBlank(solid,main,planes,m3) is RoundBlank blank)
+            {
+                row.ModelThickness=blank.Depth;
+                if (row.Spec.Thickness is not double thickness)
+                    return Reject("Не задана толщина листа в материале");
+                if (Math.Abs(thickness-blank.Depth)>.0001)
+                    return Reject($"Материал {ProductMaterial.Mm(thickness)} мм, модель {ProductMaterial.Mm(blank.Depth)} мм");
+                row.Blank=blank;
+                row.FlatIssue="";
+                return blank.Profile.Flat;
+            }
+            if (parallel.Length > 1)
+                return Reject("Несколько уровней поверхности. Проверьте ступень или несквозную выборку" +
+                    (cone ? " и конические грани" : ""));
+            if (cone) return Reject("Коническая поверхность. Проверьте фаску или зенковку");
+            if (other) return Reject("Криволинейная поверхность без подтверждённого направления выдавливания");
+
+            int b = parallel[0];
+            var opposite = planes[b];
+            double depth = Math.Round(main.Distance(opposite), 6);
+            if (!(depth > 0)) return Reject("Не определена толщина тела");
+            if (planes.Any(p => main.Alignment(p) > 1e-8 && main.Alignment(p) <= 1 - 1e-8))
+                return Reject("Наклонная боковая грань. Проверьте скос или фаску");
+            if (walls.Any(s => !ThroughWall(s, main, depth)))
+                return Reject("Боковая поверхность не проходит перпендикулярно через всю толщину");
+            if (Math.Abs(main.Area - opposite.Area) > main.Area * 1e-7)
+                return Reject("Различаются площади противоположных граней. Проверьте вырезы");
+            if (!candidate)
+            {
+                row.ModelThickness = depth;
+                if (row.Spec.Thickness is not double stock)
+                    return Reject("Не задана толщина листа в материале");
+                if (Math.Abs(depth - stock) > .0001)
+                    return Reject($"Материал {ProductMaterial.Mm(stock)} мм, модель {ProductMaterial.Mm(depth)} мм");
+            }
+            if (row.Plate != null && Math.Abs(row.Plate.Thickness - depth) <= .0001 &&
+                row.Plate.Matches(planes, faces, m3))
+            {
+                row.FlatIssue = "";
+                row.Rectangle = true;
+                return row.Plate.Outline();
+            }
+            var front = ReadProfile(caps[a], main);
+            var back = ReadProfile(caps[b], main);
+            string issue = front.Check(back, main.Area, opposite.Area, depth, m3);
+            if (issue != "") return Reject(issue);
+            var layout = new SheetLayout(front.Flat);
+            if (row.Plate != null && !row.Plate.Fits(layout.Width, layout.Height, depth))
+                return Reject("Размеры контура расходятся с записью БЧ " + row.Plate.Description);
+            if (candidate || row.Spec.MeasuredSheet)
+            {
+                if (depth>=Math.Min(layout.Width,layout.Height)-.0001)
+                    return Reject("Толщина не меньше поперечного габарита детали");
+                row.ConfirmFlatMaterial(depth);
+            }
+            row.Dimensions = row.Plate?.Size ?? layout.Dimensions;
+            row.ProfileKey = front.Key;
+            row.FlatIssue = "";
+            return front.Flat;
+        }
+        catch (UserInputException ex) { return Reject(ex.Message); }
+        catch (Exception ex) when (ex is COMException or InvalidCastException or OverflowException)
+        {
+            return Reject("КОМПАС не вернул корректные данные для проверки контура");
+        }
+        finally
+        {
+            foreach (var cap in caps) cap.Dispose();
+            foreach (var wall in walls) wall.Dispose();
+        }
+    }
+
+    // Cylinder placement can be the identity even on a rotated part. Use
+    // the actual endpoints of a generator in the face's trimmed UV domain.
+    private static bool ThroughWall(ComDispatch surface, PlateBlank.Plane plane, double depth)
+    {
+        double u = (surface.Get<double>("ParamUMin") + surface.Get<double>("ParamUMax")) / 2;
+        var a = ProjectPoint(surface, plane, "GetPoint", u, surface.Get<double>("ParamVMin"));
+        var b = ProjectPoint(surface, plane, "GetPoint", u, surface.Get<double>("ParamVMax"));
+        return Math.Abs(a.X-b.X) < .00001 && Math.Abs(a.Y-b.Y) < .00001 &&
+            Math.Abs(Math.Abs(a.Z-b.Z) - depth) < .00001 && Math.Min(Math.Abs(a.Z),Math.Abs(b.Z)) < .00001;
+    }
+
+    private static (double X,double Y,double Z) ProjectPoint(ComDispatch geometry, PlateBlank.Plane plane,
+        string method, double? u = null, double? v = null)
+    {
+        using var x = new ComDispatch.OutDouble();
+        using var y = new ComDispatch.OutDouble();
+        using var z = new ComDispatch.OutDouble();
+        object? ok = v.HasValue ? geometry.Call(method, u, v, x, y, z) :
+            u.HasValue ? geometry.Call(method, u, x, y, z) : geometry.Call(method, x, y, z);
+        if (!Convert.ToBoolean(ok)) throw new UserInputException("Не удалось определить точку контура");
+        return plane.Project(x.Value, y.Value, z.Value);
+    }
+
+    private SolidProfile ReadProfile(ComDispatch face, PlateBlank.Plane plane, bool rimOnly=false)
+    {
+        var profile = new SolidProfile();
+        foreach (var item in Objects(face.Get<object>("LimitingEdges")))
+        {
+            using var edge = As(item, "IEdge");
+            using var curve = edge.RequireObject("MathCurve");
+            double lo = curve.Get<double>("ParamMin"), hi = curve.Get<double>("ParamMax");
+            (double X,double Y) Point(double t)
+            {
+                var p = ProjectPoint(curve, plane, "GetPoint", lo + (hi-lo)*t);
+                return (p.X, p.Y);
+            }
+            if (edge.GetBool("IsStraight"))
+            {
+                profile.Line(Point(0), Point(1));
+                continue;
+            }
+            bool circle = edge.GetBool("IsCircle"), arc = edge.GetBool("IsArc");
+            if (!circle && !arc && !(edge.GetBool("IsEllipse") && curve.GetBool("Closed")))
+                throw new UserInputException("Контур содержит неподдерживаемую кривую. Проверьте профиль заготовки");
+            var c = ProjectPoint(curve, plane, "GetCentre");
+            var center = (c.X,c.Y);
+            if (rimOnly && circle) continue;
+            if (circle) profile.Circle(center, curve.Get<double>("Radius"));
+            else if (arc) profile.Arc(center, curve.Get<double>("Radius"), Point(0), Point(.5), Point(1));
+            else
+            {
+                using var first = new ComDispatch.OutDouble();
+                using var second = new ComDispatch.OutDouble();
+                using var angle = new ComDispatch.OutDouble();
+                if (!Convert.ToBoolean(curve.Call("GetEllipseParam", first, second, angle)) ||
+                    !(Math.Abs(Math.Abs(angle.Value)-360) < .00001))
+                    throw new UserInputException("Не удалось определить размеры эллипса");
+                profile.Ellipse(center, Point(0), Point(.25), first.Value, second.Value);
+            }
+        }
+        return profile;
+    }
+}

@@ -159,7 +159,8 @@ internal sealed partial class MainForm : Form
 
     private void ShowAbout()
     {
-        using var dialog = new AboutDialog(tabs.SelectedTab != drawingPage);
+        var page=tabs.SelectedTab as AssemblyPage;
+        using var dialog = new AboutDialog(page!=null,page is { Busy:false } ? page.Analyze : null);
         dialog.ShowDialog(this);
     }
 

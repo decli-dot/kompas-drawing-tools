@@ -10,13 +10,15 @@ internal sealed partial class KompasDrawing
     // owner open through verification and all compensating operations.
     private sealed class DrawingBackup : IDisposable
     {
+        private readonly ComDispatch owner;
         private readonly ITypeLib library;
         private readonly DrawingResult report;
         private readonly List<ComDispatch> copies = new();
         private ComDispatch? scratch;
 
-        internal DrawingBackup(ITypeLib library, DrawingResult report)
+        internal DrawingBackup(ComDispatch owner, ITypeLib library, DrawingResult report)
         {
+            this.owner = owner;
             this.library = library;
             this.report = report;
         }
@@ -27,7 +29,7 @@ internal sealed partial class KompasDrawing
             // active. Only take focus from our own scratch, never from a
             // third document the user may have switched to meanwhile.
             if (scratch == null || original.GetBool("Active")) return;
-            using var app = ConnectApplication();
+            using var app = owner.RequireObject("Application");
             using var current = app.GetObject("ActiveDocument");
             if (current != null && current.IsSameObject(scratch))
                 original.Set("Active", true);
@@ -47,7 +49,7 @@ internal sealed partial class KompasDrawing
 
         private ComDispatch AllocateText(int? cellId)
         {
-            scratch ??= CreateHiddenDrawing();
+            scratch ??= CreateHiddenDrawing(owner);
             ComDispatch destination;
             if (cellId.HasValue)
             {

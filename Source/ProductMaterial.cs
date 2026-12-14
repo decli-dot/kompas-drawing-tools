@@ -14,6 +14,14 @@ internal sealed class ProductMaterial
     private static readonly Regex Standard = new(@"\s*\b(?:ГОСТ|ТУ|ОСТ|DIN|EN)\b.*$", RegexOptions.IgnoreCase);
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
+    // A material like МБС-1 has no stock section. Its digits are part of
+    // the designation, never a source for sheet thickness or dimensions.
+    private static readonly Regex Section = new(
+        @"^(?:Круг|Пруток|Профиль|Швеллер|Уголок|Балка|Двутавр|Квадрат|Шестигранник|Проволока|Полоса|Лента|Шнур|Трубка|Шланг|Канат|Трос|Рельс|Арматура)(?!\p{L})",
+        RegexOptions.IgnoreCase);
+    internal bool FlatCandidate { get; }
+    internal bool MeasuredSheet { get; }
+    internal bool CheckBody => Sheet || Pipe || FlatCandidate;
     internal bool Sheet { get; }
     internal bool Pipe { get; }
     internal bool RoundPipe { get; }
@@ -54,13 +62,34 @@ internal sealed class ProductMaterial
         return null;
     }
 
+    private ProductMaterial(string raw,double depth)
+    {
+        string token=Regex.Replace(raw.Replace("$d"," ").Replace("$","").Replace(';',' '),@"\s+"," ").Trim();
+        string shortName=Standard.Replace(token,"").Trim();
+        Grade=shortName.Length>0 ? shortName : token;
+        MeasuredSheet=Sheet=true;
+        Thickness=depth;
+        StockKey="КОНТУР|"+token.ToUpperInvariant()+"|"+depth.ToString("R",CultureInfo.InvariantCulture);
+    }
+
+    internal ProductMaterial Measured(string material,double depth)
+    {
+        if (!FlatCandidate || !(depth>0 && depth<double.PositiveInfinity))
+            throw new UserInputException("Не подтверждён материал плоской детали.");
+        return new ProductMaterial(material,depth);
+    }
+
     internal ProductMaterial(string material)
     {
         // KOMPAS stores a fraction as $d<stock and standard>;<grade and standard>$.
         // In plain material designations the grade can precede the dimensions.
         string raw = Regex.Replace(material.Replace("$d", " ").Replace("$", ""), @"\s+", " ").Trim();
         var prefix = Prefix.Match(raw);
-        if (!prefix.Success) return;
+        if (!prefix.Success)
+        {
+            FlatCandidate = raw.Length>0 && !Section.IsMatch(raw);
+            return;
+        }
         Sheet = prefix.Value.Equals("Лист", StringComparison.OrdinalIgnoreCase);
         Pipe = !Sheet;
         string body = raw.Substring(prefix.Length).Trim();

@@ -13,6 +13,9 @@ internal sealed partial class KompasAssembly
         internal readonly double[] Axis;
         internal readonly bool Inward;
         internal readonly string Angle;
+        private readonly double degrees;
+        internal BendLocation OtherSide(double[] axis) => new(axis,!Inward,degrees,InnerRadius,From,To);
+        internal string Label(bool rightAngles) => !rightAngles && Angle=="90" ? "" : Angle;
         internal readonly double? InnerRadius;
         internal readonly Vector3 From, To;
         internal string Direction => Inward ? "вовнутрь" : "наружу";
@@ -21,6 +24,7 @@ internal sealed partial class KompasAssembly
         {
             Axis = axis;
             Inward = inward;
+            this.degrees = degrees;
             Angle = ProductMaterial.Mm(degrees);
             InnerRadius = radius > 0 ? radius : null;
             From = from;
@@ -96,31 +100,37 @@ internal sealed partial class KompasAssembly
         return (-sign * dy / length, sign * dx / length);
     }
 
-    private void AddBendLabel(ComDispatch docs, ComDispatch previous, BendLocation bend, CuttingDxf flat, ExportResult result)
+    private void AddBendLabel(ComDispatch docs, ComDispatch previous, BendLocation bend, CuttingDxf flat,
+        ExportResult result, bool rightAngles)
     {
-        var key = (bend.Inward, bend.Angle);
+        string number = bend.Label(rightAngles);
+        var key = (bend.Inward, number);
         if (!labels.TryGetValue(key, out var curves))
         {
-            curves = LoadLabel(docs, previous, bend.Inward, bend.Angle);
+            curves = LoadLabel(docs, previous, bend.Inward, number);
             labels.Add(key, curves);
         }
         var p = bend.Axis;
-        double midX = (p[0] + p[2]) / 2, midY = (p[1] + p[3]) / 2;
+        if (BendOrigin(flat,p,curves) is not { } origin)
+        {
+            result.Warnings.Add($"Гиб {bend.Direction} {bend.Angle}° · нет свободного места для стрелок. Проверьте карту гибов.");
+            return;
+        }
         var (cos, sin) = BendBaseline(p[2] - p[0], p[3] - p[1]);
         foreach (var curve in curves)
         {
             var xy = new double[curve.Points.Length];
             for (int i = 0; i < xy.Length; i += 2)
             {
-                double x = curve.Points[i], y = curve.Points[i + 1];
-                xy[i] = midX + x * cos - y * sin;
-                xy[i + 1] = midY + x * sin + y * cos;
+                double x = curve.Points[i]*origin.Scale, y = curve.Points[i + 1]*origin.Scale;
+                xy[i] = origin.X + x * cos - y * sin;
+                xy[i + 1] = origin.Y + x * sin + y * cos;
             }
             if (curve.Kind == "LINE") flat.Bend(xy[0], xy[1], xy[2], xy[3], arrow: true);
             else flat.Spline(xy, curve.Weights, curve.Knots, label: true);
         }
         string direction = bend.Inward ? "вовнутрь" : "наружу";
-        result.Notes.Add($"Гиб {direction} {bend.Angle}° · X {midX:0.##} · Y {midY:0.##} мм");
+        result.Notes.Add($"Гиб {direction} {bend.Angle}° · X {origin.X:0.##} · Y {origin.Y:0.##} мм");
     }
 
     private List<CuttingDxf.Curve> LoadLabel(ComDispatch docs, ComDispatch previous, bool inward, string value,
@@ -148,14 +158,13 @@ internal sealed partial class KompasAssembly
                 using var drawingText = texts.RequireObject("Item", 0);
                 using var text = As(drawingText, "IText");
                 // Replace preserves the item's height, slant and typeface.
-                if (value != "90" && (!Convert.ToBoolean(text.Call("Replace", "90", value, true, false, false)) ||
+                if (value.Length!=0 && value != "90" && (!Convert.ToBoolean(text.Call("Replace", "90", value, true, false, false)) ||
                     !Convert.ToBoolean(drawingText.Call("Update"))))
                     throw new UserInputException("Не удалось подставить текст в образец обозначения.");
-                if (text.Get<string>("Str") != value)
+                if (value.Length!=0 && text.Get<string>("Str") != value)
                     throw new UserInputException("Текст обозначения не совпал с исходным.");
 
-                using var api = ComDispatch.FromRunningObject("KOMPAS.Application.5") ??
-                    throw new UserInputException("Недоступен API 5 КОМПАСа.");
+                var api = Legacy();
                 using var legacy = api.Call("TransferInterface", doc, 1, 0) as ComDispatch ??
                     throw new UserInputException("Не удалось получить фрагмент для преобразования текста.");
                 if (!textOnly)
@@ -164,7 +173,7 @@ internal sealed partial class KompasAssembly
                     using var arrows = macros.RequireObject("Item", 0);
                     CommitCurves(legacy, legacy.Call("ksDecomposeObj", arrows.GetInt("Reference"), 0, .001, false));
                 }
-                CommitCurves(legacy, legacy.Call("ksConvertTextToCurve", drawingText.GetInt("Reference")));
+                if (value.Length!=0) CommitCurves(legacy, legacy.Call("ksConvertTextToCurve", drawingText.GetInt("Reference")));
 
                 var curves = new List<CuttingDxf.Curve>();
                 using var lines = container.RequireObject("LineSegments");
@@ -176,6 +185,7 @@ internal sealed partial class KompasAssembly
                     curves.Add(new CuttingDxf.Curve("LINE", CuttingDxf.Thin, new[] { line.Get<double>("X1"),
                         line.Get<double>("Y1"), line.Get<double>("X2"), line.Get<double>("Y2") }));
                 }
+                if (value.Length==0) return curves;
                 using var contours = container.RequireObject("DrawingContours");
                 int letters = contours.GetInt("Count");
                 if (letters == 0) throw new UserInputException("КОМПАС не вернул контуры цифр.");

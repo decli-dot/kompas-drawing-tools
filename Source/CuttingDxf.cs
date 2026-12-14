@@ -17,14 +17,17 @@ internal sealed class CuttingDxf
     {
         internal readonly string Kind;
         internal readonly int Style;
-        internal readonly bool Marking;
+        internal readonly bool Marking, Centre;
+        internal readonly double? EllipseArea;
         internal readonly double[] Points, Weights, Knots;
         internal Curve(string kind, int style, double[] points, double[]? weights = null, double[]? knots = null,
-            bool marking = false)
+            bool marking = false, double? ellipseArea = null, bool centre = false)
         {
+            EllipseArea = ellipseArea;
             Kind = kind;
             Style = style;
             Marking = marking;
+            Centre = centre;
             Points = points;
             Weights = weights ?? Array.Empty<double>();
             Knots = knots ?? Array.Empty<double>();
@@ -44,11 +47,12 @@ internal sealed class CuttingDxf
                 p[3]=((p[3]+degrees)%360+360)%360;
                 p[4]=((p[4]+degrees)%360+360)%360;
             }
-            return new Curve(Kind,Style,p,Weights,Knots,Marking);
+            return new Curve(Kind,Style,p,Weights,Knots,Marking,EllipseArea,Centre);
         }
     }
 
     // One snapshot supplies the DXF and its optional native diagnostic fragment.
+    internal bool DiagonalMark { get; set; }
     private readonly List<Curve> geometry = new();
     internal IReadOnlyList<Curve> Geometry => geometry;
     private readonly List<(int Code, string Value)> entities = new();
@@ -59,6 +63,9 @@ internal sealed class CuttingDxf
     internal bool HasSplines { get; private set; }
     internal bool Closed => endpoints.Values.All(count => count == 2);
     // KOMPAS v23 dwgdxfExp maps styles 1 and 8 to these exact DXF linetypes.
+    // DXF group 370 is in hundredths of a millimetre. The production
+    // specification applies to entities and their layers, not the local CAD profile.
+    private const string CutWeight = "70", DetailWeight = "35";
     private const string Basic = "K5LT_BASIC", ThinLine = "K5LT_THIN", DashTwoDots = "K5LT_CHAIN_LINE_WITH_2_POINTS";
 
     private static string Number(double value)
@@ -83,11 +90,11 @@ internal sealed class CuttingDxf
         entities.Add((5, (handle++).ToString("X")));
         entities.Add((330, "A")); // *Model_Space
         entities.Add((100, "AcDbEntity"));
-        entities.Add((8, style == Fold ? "BEND" : curve.Marking ? "MARKING" : style == Thin ? "BEND_ANGLES" : "0"));
+        entities.Add((8, style == Fold ? "BEND" : curve.Centre ? "HOLE_CENTERS" : curve.Marking ? "MARKING" : style == Thin ? "BEND_ANGLES" : "0"));
         entities.Add((6, style == Fold ? DashTwoDots : style == Thin ? ThinLine : Basic));
         entities.Add((62, style == Cut ? "150" : "7"));
         if (style == Cut) entities.Add((420, "33023")); // KOMPAS basic line, RGB 0,128,255
-        entities.Add((370, style == Cut ? "70" : "35"));
+        entities.Add((370, style == Cut ? CutWeight : DetailWeight));
         entities.Add((100, name switch { "LINE" => "AcDbLine", "SPLINE" => "AcDbSpline", _ => "AcDbCircle" }));
         var p = curve.Points;
         if (name == "SPLINE") { WriteSpline(p, curve.Weights, curve.Knots); return; }
@@ -146,13 +153,34 @@ internal sealed class CuttingDxf
             a.CompareTo(b) < 0 ? $"{a}/{b}" : $"{b}/{a}");
     }
 
+    internal void HoleCentre(double x,double y,double arm)
+    {
+        void Axis(double dx,double dy) => Add(new Curve("LINE",Thin,new[]{x-dx,y-dy,x+dx,y+dy},centre:true),
+            $"centre/{Number(x)}/{Number(y)}/{Number(dx)}");
+        Axis(arm,0);
+        Axis(0,arm);
+    }
+
     internal void Circle(double x, double y, double radius)
     {
         if (!(radius > 0)) throw new UserInputException("Некорректный радиус окружности.");
         Add(new Curve("CIRCLE", Cut, new[] { x, y, radius }), $"{Number(x)}/{Number(y)}/{Number(radius)}");
     }
 
-    internal void Spline(double[] xy, double[] weights, double[] knots, bool label = false, bool marking = false)
+    // Four rational quadratic arcs are an exact affine image of a unit
+    // circle. DXF, FRW, the nester and the viewer share the same NURBS.
+    internal void Ellipse(double x, double y, double ux, double uy, double vx, double vy)
+    {
+        double area = Math.PI * Math.Abs(ux * vy - uy * vx);
+        if (!(area > 0)) throw new UserInputException("Вырожденный эллипс.");
+        double w = Math.Sqrt(.5);
+        var points = new[] { x+ux,y+uy, x+ux+vx,y+uy+vy, x+vx,y+vy, x-ux+vx,y-uy+vy,
+            x-ux,y-uy, x-ux-vx,y-uy-vy, x-vx,y-vy, x+ux-vx,y+uy-vy, x+ux,y+uy };
+        Spline(points, new[] { 1,w,1,w,1,w,1,w,1 }, new[] { 0d,0,0,1,1,2,2,3,3,4,4,4 }, ellipseArea: area);
+    }
+
+    internal void Spline(double[] xy, double[] weights, double[] knots, bool label = false, bool marking = false,
+        double? ellipseArea = null)
     {
         // KOMPAS exposes the order. DXF needs the degree. A clamped spline
         // meets its first and last control points, so both are cut vertices.
@@ -167,7 +195,7 @@ internal sealed class CuttingDxf
             Endpoint(xy[0], xy[1]);
             Endpoint(xy[xy.Length - 2], xy[xy.Length - 1]);
         }
-        Add(new Curve("SPLINE", label || marking ? Thin : Cut, xy, weights, knots, marking),
+        Add(new Curve("SPLINE", label || marking ? Thin : Cut, xy, weights, knots, marking, ellipseArea),
             string.Join("/", xy.Concat(weights).Concat(knots).Select(Number)));
     }
 
@@ -232,7 +260,8 @@ internal sealed class CuttingDxf
             flat.CheckContours();
         }
         int next=checked(handle+instances.Sum(p=>p.Flat.geometry.Count));
-        bool angles=instances.Any(p=>p.Flat.geometry.Any(c=>c.Style==Thin && !c.Marking));
+        bool angles=instances.Any(p=>p.Flat.geometry.Any(c=>c.Style==Thin && !c.Marking && !c.Centre));
+        bool centres=instances.Any(p=>p.Flat.geometry.Any(c=>c.Centre));
         bool marking=instances.Any(p=>p.Flat.geometry.Any(c=>c.Marking));
         using var output = new StreamWriter(path, false, Encoding.ASCII);
         void Pair(int code, string value)
@@ -275,13 +304,13 @@ internal sealed class CuttingDxf
             Pair(100, "AcDbBlockEnd");
         }
         Pair(0, "SECTION"); Pair(2, "TABLES");
-        Table("LTYPE", "2", angles || marking ? "6" : "5");
+        Table("LTYPE", "2", angles || marking || centres ? "6" : "5");
         foreach (var entry in new[] { ("3", "ByBlock"), ("4", "ByLayer"), ("5", "Continuous"), ("10", Basic) })
         {
             Record("LTYPE", entry.Item1, "2", "AcDbLinetypeTableRecord", entry.Item2);
             Pair(70, "0"); Pair(3, ""); Pair(72, "65"); Pair(73, "0"); Pair(40, "0");
         }
-        if (angles || marking)
+        if (angles || marking || centres)
         {
             Record("LTYPE", "12", "2", "AcDbLinetypeTableRecord", ThinLine);
             Pair(70, "0"); Pair(3, ""); Pair(72, "65"); Pair(73, "0"); Pair(40, "0");
@@ -293,20 +322,25 @@ internal sealed class CuttingDxf
             Pair(49, segment); Pair(74, "0");
         }
         Pair(0, "ENDTAB");
-        Table("LAYER", "1", (2 + (angles ? 1 : 0) + (marking ? 1 : 0)).ToString(CultureInfo.InvariantCulture));
+        Table("LAYER", "1", (2 + (centres ? 1 : 0) + (angles ? 1 : 0) + (marking ? 1 : 0)).ToString(CultureInfo.InvariantCulture));
         Record("LAYER", "6", "1", "AcDbLayerTableRecord", "0");
-        Pair(70, "0"); Pair(62, "7"); Pair(6, Basic); Pair(370, "70");
+        Pair(70, "0"); Pair(62, "7"); Pair(6, Basic); Pair(370, CutWeight);
         Record("LAYER", "7", "1", "AcDbLayerTableRecord", "BEND");
-        Pair(70, "0"); Pair(62, "7"); Pair(6, DashTwoDots); Pair(370, "35");
+        Pair(70, "0"); Pair(62, "7"); Pair(6, DashTwoDots); Pair(370, DetailWeight);
         if (angles)
         {
             Record("LAYER", "8", "1", "AcDbLayerTableRecord", "BEND_ANGLES");
-            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, "35");
+            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
+        }
+        if (centres)
+        {
+            Record("LAYER", "14", "1", "AcDbLayerTableRecord", "HOLE_CENTERS");
+            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
         }
         if (marking)
         {
             Record("LAYER", "13", "1", "AcDbLayerTableRecord", "MARKING");
-            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, "35");
+            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
         }
         Pair(0, "ENDTAB");
         Table("BLOCK_RECORD", "9", "2");

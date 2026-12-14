@@ -131,6 +131,9 @@ internal sealed class ComDispatch : IDisposable
         throw new UserInputException("В установленной библиотеке API КОМПАСа отсутствует " + interfaceName + ".");
     }
 
+    // Collection-valued VARIANT properties may return VT_EMPTY for an empty set.
+    internal object? GetOptional(string name, params object?[] arguments) => Invoke(name, PropertyGet, arguments);
+
     internal T Get<T>(string name, params object?[] arguments) =>
         (T)(Invoke(name, PropertyGet, arguments) ?? throw new COMException("КОМПАС вернул пустое свойство " + name + "."));
 
