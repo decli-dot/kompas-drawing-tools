@@ -110,8 +110,8 @@ internal sealed partial class AssemblyPreview : Control
 
     internal void SetItem(AssemblyComposition? source, ComponentRow? component, ExportOptions options = ExportOptions.None)
     {
-        options &= ExportOptions.BendAngles | ExportOptions.Mark | ExportOptions.Tube;
-        if (item == component && source == tree)
+        options &= ExportOptions.BendAngles | ExportOptions.RightAngles | ExportOptions.Mark | ExportOptions.Tube | ExportOptions.MaxThickness | ExportOptions.Allowance;
+        if (item == component && source == tree && !(component?.Blank!=null && sheetOptions!=options))
         {
             if (sheetOptions != options)
             {
@@ -408,7 +408,7 @@ internal sealed partial class AssemblyPreview : Control
         if (item == null) { CaptionAt("Выберите компонент", Small, Muted, area.Y, area.Height); return; }
         if (Height >= this.Dp(205) + DimensionRowHeight)
         {
-            CaptionAt(item.Name, Strong, Ink, pad, this.Dp(37));
+            CaptionAt(item.DisplayName, Strong, Ink, pad, this.Dp(37));
             CaptionAt(item.Marking, Small, Muted, this.Dp(43), this.Dp(24));
         }
         if (Flat && sheet != null)

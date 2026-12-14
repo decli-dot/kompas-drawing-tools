@@ -23,6 +23,18 @@ internal sealed class ReportAttachment
         Bytes = bytes;
     }
 
+    internal static ReportAttachment[] WithAnalysis(ReportAttachment[] current,string report)
+    {
+        const string name="KOMPAS-Analysis.txt";
+        if (current.Any(f=>string.Equals(f.Name,name,StringComparison.OrdinalIgnoreCase)))
+            throw new UserInputException("Уберите предыдущий файл анализа из вложений и повторите добавление.");
+        if (string.IsNullOrWhiteSpace(report) || Encoding.UTF8.GetByteCount(report)+3L+
+            current.Sum(f=>(long)f.Bytes.Length)>Limit)
+            throw new UserInputException("Проверьте текст анализа и общий размер вложений до 10 МБ.");
+        var file=new ReportAttachment(name,Encoding.UTF8.GetBytes("\uFEFF"+report));
+        return current.Concat(new[]{file}).ToArray();
+    }
+
     // The relay strips non-ASCII characters from MIME attachment names.
     internal static bool NeedsZip(ReportAttachment[] files) =>
         files.Any(file => file.Name.Any(c => c > 127));

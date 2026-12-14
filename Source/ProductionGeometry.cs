@@ -6,9 +6,49 @@ using System.Security.Cryptography;
 
 namespace KompasDrawingTools;
 
+internal sealed class BlockedPassageException : UserInputException
+{
+    internal BlockedPassageException(ExportOptions options) : base(
+        "IGES заблокирован. После упрощения перекрыт сквозной проход. Снимите «" +
+        (options.HasFlag(ExportOptions.RemoveThreads) ? "Без резьб" : "Без фасок") + "» или выгрузите исходную деталь.") { }
+}
+
 internal sealed partial class PreviewMesh
 {
     internal HashSet<int>? ChangedTriangles;
+
+    // Rebuild can cap a bore without changing either the bounding box or the
+    // number of solids. An STL polygon need not have vertices at the extrema
+    // of both diameters. Test every principal line through the original centre
+    // and require each open line to stay open, even on a short sleeve.
+    internal void CheckPassage(PreviewMesh rebuilt, ExportOptions options)
+    {
+        var min = Points.Aggregate(Vector3.Min);
+        var max = Points.Aggregate(Vector3.Max);
+        var center = (min + max) / 2;
+        foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ })
+        {
+            if (Blocked(this) || !Blocked(rebuilt)) continue;
+            throw new BlockedPassageException(options);
+
+            bool Blocked(PreviewMesh mesh)
+            {
+                double Side(Vector3 a, Vector3 b) => Vector3.Dot(Vector3.Cross(a, b), axis);
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = mesh.Points[mesh.Indices[i]] - center;
+                    var b = mesh.Points[mesh.Indices[i + 1]] - center;
+                    var c = mesh.Points[mesh.Indices[i + 2]] - center;
+                    double ab = Side(a,b), bc = Side(b,c), ca = Side(c,a);
+                    const double eps = 1e-6;
+                    if (Math.Abs(ab + bc + ca) <= eps) continue;
+                    if (Math.Min(ab, Math.Min(bc, ca)) >= -eps ||
+                        Math.Max(ab, Math.Max(bc, ca)) <= eps) return true;
+                }
+                return false;
+            }
+        }
+    }
 
     // Compare only in local component coordinates, independent of the order in
     // which KOMPAS enumerates faces and vertices. Units are micrometres.
@@ -62,5 +102,76 @@ internal sealed partial class PreviewMesh
         ChangedTriangles = new HashSet<int>();
         for (int i = 0; i < Indices.Count; i += 3)
             if (!final.Contains(Convert.ToBase64String(TriangleKey(i, Vector3.Zero)))) ChangedTriangles.Add(i);
+    }
+}
+
+// A reflected flat pattern is significant even when both source meshes are
+// identical. Compare cuts and fold axes only. Do not infer handedness from
+// labels, unsupported splines or an already symmetric outline.
+internal static class FlatComparison
+{
+    // Manufacturing duplicates concern only the laser cut. Bends, text and
+    // centrelines can differ. Never merge parts or identify a mirror as a rotation.
+    internal static string CutKey(CuttingDxf flat)
+    {
+        var cut = flat.Geometry.Where(c => c.Style == CuttingDxf.Cut).ToArray();
+        if (cut.Length == 0) return "";
+        string? best = null;
+        for (int angle = 0; angle < 360; angle += 90)
+        {
+            var rotated = angle == 0 ? cut : cut.Select(c => c.Transform(angle)).ToArray();
+            string key = string.Join("|", Signature(rotated, 1, 1));
+            if (best == null || string.CompareOrdinal(key, best) < 0) best = key;
+        }
+        return best!;
+    }
+
+    internal static bool Mirrored(CuttingDxf? a, CuttingDxf? b)
+    {
+        if (a == null || b == null) return false;
+        var left = Edges(a);
+        var right = Edges(b);
+        if (left.Length == 0 || left.Length != right.Length ||
+            left.Concat(right).Any(e => e.Kind is not ("LINE" or "CIRCLE" or "ARC"))) return false;
+        var original = Signature(left, 1, 1);
+        bool Same(int x, int y) => original.SequenceEqual(Signature(right, x, y));
+        return !Same(1, 1) && !Same(-1, -1) && (Same(-1, 1) || Same(1, -1));
+    }
+
+    private static CuttingDxf.Curve[] Edges(CuttingDxf flat) => flat.Geometry
+        .Where(c => !c.Marking && c.Style is CuttingDxf.Cut or CuttingDxf.Fold).ToArray();
+
+    private static string[] Signature(CuttingDxf.Curve[] edges, int sx, int sy)
+    {
+        double Min(int i, int sign) => edges.Min(c => sign * (c.Kind != "LINE" ? c.Points[i] :
+            sign > 0 ? Math.Min(c.Points[i], c.Points[i+2]) : Math.Max(c.Points[i], c.Points[i+2])));
+        double x0 = Min(0, sx), y0 = Min(1, sy);
+        long Q(double x) => (long)Math.Round(x * 1000);
+        (long,long) Point(double x, double y) => (Q(sx*x-x0), Q(sy*y-y0));
+        long Angle(double degrees) => (Q((sx < 0 ? 180 : 0) + sx * sy * degrees) % 360000 + 360000) % 360000;
+        string Key(CuttingDxf.Curve curve)
+        {
+            var p = curve.Points;
+            var a = Point(p[0], p[1]);
+            if (curve.Kind == "LINE")
+            {
+                var b = Point(p[2], p[3]);
+                if (a.CompareTo(b) > 0) (a,b) = (b,a);
+                return $"{curve.Style}/{a}/{b}";
+            }
+            if (curve.Kind == "SPLINE")
+            {
+                string Values(double[] values) => string.Join(",", values.Select(v =>
+                    v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+                var control = Enumerable.Range(0, p.Length / 2).Select(i => Point(p[2*i], p[2*i+1]));
+                return $"S/{string.Join(";", control)}/{Values(curve.Weights)}/{Values(curve.Knots)}";
+            }
+            string circle = $"{a}/{Q(p[2])}";
+            if (curve.Kind == "CIRCLE") return circle;
+            var start = Angle(p[3]);
+            var end = Angle(p[4]);
+            return sx * sy > 0 ? $"{circle}/{start}/{end}" : $"{circle}/{end}/{start}";
+        }
+        return edges.Select(Key).OrderBy(k => k, StringComparer.Ordinal).ToArray();
     }
 }

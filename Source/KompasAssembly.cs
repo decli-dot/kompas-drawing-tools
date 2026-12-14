@@ -17,6 +17,32 @@ internal sealed partial class KompasAssembly : IDisposable
     private readonly ITypeLib library;
     private readonly Dictionary<string, Guid> ids = new();
 
+    private ComDispatch? legacy;
+
+    // The API5 object must belong to the same KOMPAS process as its API7 documents.
+    // Integration tests can supply a dedicated, empty instance.
+    internal KompasAssembly(ComDispatch api5)
+    {
+        application = api5.Call("ksGetApplication7") as ComDispatch ??
+            throw new UserInputException("Недоступен API 7 КОМПАСа.");
+        try { library = application.GetTypeLibrary(); legacy = api5.Retain(); }
+        catch { application.Dispose(); throw; }
+    }
+
+    private ComDispatch Legacy()
+    {
+        if (legacy==null)
+        {
+            using var api = ComDispatch.FromRunningObject("KOMPAS.Application.5") ??
+                throw new UserInputException("Недоступен API 5 КОМПАСа.");
+            using var associated=api.Call("ksGetApplication7") as ComDispatch;
+            if (associated==null || !application.IsSameObject(associated))
+                throw new UserInputException("API 5 и API 7 подключены к разным экземплярам КОМПАСа. Откройте сборку в одном экземпляре.");
+            legacy=api.Retain();
+        }
+        return legacy;
+    }
+
     internal KompasAssembly(bool launch = false)
     {
         try { application = KompasDrawing.ConnectApplication(); }
@@ -86,6 +112,20 @@ internal sealed partial class KompasAssembly : IDisposable
         using var length = ProfileLengthProperty(properties, doc);
         Visit(top, null, composition, new[] { material, section, format }, length, Array.Empty<int>(), token);
         if (!doc.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Обновите состав.");
+        // Warn as soon as the tree is displayed. The exporter still checks the
+        // live source again just before each file is written.
+        using var docs = application.RequireObject("Documents");
+        var modified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int count = docs.GetInt("Count");
+        for (int i = 0; i < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            using var current = docs.GetObject("Item", i);
+            if (current != null && current.GetBool("Changed")) modified.Add(current.Get<string>("PathName"));
+        }
+        foreach (var row in composition.Rows)
+            row.SourceChanged = (row.BaseDxf || row.CanIges || row.Kind is ComponentKind.Part or ComponentKind.Body) && modified.Contains(row.FileName);
+        composition.ExplainMissingLinks();
         return composition;
     }
 
@@ -108,13 +148,17 @@ internal sealed partial class KompasAssembly : IDisposable
         if (row.Purchased) return;
         if (row.Kind != ComponentKind.Body) row.Material = ReadProperty(keeper, fields[0]);
         if (row.Section == SpecificationSection.Materials) row.Amount = ReadAmount(source);
-        // Profile bodies made in an assembly carry the stock and L in their
-        // compound name. A part or an arbitrary solid marked БЧ is not enough.
-        if (row.Kind == ComponentKind.Body && row.Section == SpecificationSection.Parts &&
-            row.FileName.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase) &&
-            System.Text.RegularExpressions.Regex.IsMatch(row.BodyName, @"@/.+@/\s*L\s*=",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            row.NoDrawing = ReadProperty(keeper, fields[2]).Equals("БЧ", StringComparison.OrdinalIgnoreCase);
+        if (row.Kind != ComponentKind.Body || row.Section != SpecificationSection.Parts ||
+            !row.FileName.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase)) return;
+        var plate = row.Spec.Sheet ? PlateBlank.Parse(row.BodyName) : null;
+        if (plate == null && !System.Text.RegularExpressions.Regex.IsMatch(row.BodyName, @"@/.+@/\s*L\s*=",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return;
+        row.NoDrawing = ReadProperty(keeper, fields[2]).Equals("БЧ", StringComparison.OrdinalIgnoreCase);
+        if (row.NoDrawing && plate != null)
+        {
+            row.Plate = plate;
+            row.Dimensions = plate.Size;
+        }
     }
 
     private MaterialAmount ReadAmount(ComDispatch source)
@@ -205,11 +249,12 @@ internal sealed partial class KompasAssembly : IDisposable
             // ksVMBaseMarking | ksVMEmbodimentNumber | ksVMAdditionalNumber.
             // The remaining flag (8) is the document code.
             var number = (versions.Call("GetCurrentEmbodimentMarking", 1 | 2 | 4, false) as string)?.Trim();
+            if (number!=null) number=ExportFiles.CleanMarking(number);
             if (!string.IsNullOrEmpty(number) && number != marking &&
                 marking.StartsWith(number, StringComparison.Ordinal))
             {
                 var code = (versions.Call("GetCurrentEmbodimentMarking", 8, false) as string)?.Trim();
-                if (marking.Substring(number!.Length).Trim() == code) return number;
+                if (code!=null && marking.Substring(number!.Length).Trim()==ExportFiles.CleanMarking(code)) return number;
             }
         }
         catch (COMException) { }
@@ -245,9 +290,17 @@ internal sealed partial class KompasAssembly : IDisposable
         };
         ReadFields(part, row, fields);
         if (!row.Purchased) row.ModelNumber = ModelNumber(versions, row.Marking);
-        if (row.Name.Length == 0 && File.Exists(source)) row.Name = Path.GetFileNameWithoutExtension(source);
+        if (row.Name.Length == 0 && File.Exists(source))
+        {
+            row.Name = Path.GetFileNameWithoutExtension(source);
+            row.NameFromFile = true;
+        }
         if (local) row.Problem = "Локальный компонент";
-        else if (parent != null && !File.Exists(source)) row.Problem = "Нет файла модели";
+        else if (parent != null && !File.Exists(source))
+        {
+            row.MissingLink=true;
+            row.Problem="Нет файла модели";
+        }
         else if (part.GetInt("LoadState") != 0) row.Problem = "Загрузите полностью";
         else if (!feature.GetBool("Valid")) row.Problem = "Ошибка в модели";
         else if (parent != null && !string.Equals(Path.GetExtension(source), detail ? ".m3d" : ".a3d",
@@ -283,15 +336,27 @@ internal sealed partial class KompasAssembly : IDisposable
                 if (!body.GetBool("IsSolid")) continue;
                 var bodyRow = ReadBody(body, row, fields[0]);
                 if (!detail || solids is Array { Length: > 1 }) ReadFields(body, bodyRow, fields);
-                if (bodyRow.Spec.Pipe || bodyRow.Spec.Sheet || detail && (row.Spec.Pipe || row.Spec.Sheet))
+                bool multiple=solids is Array { Length: > 1 };
+                if (detail && !multiple && row.Material.Length==0) row.Material=bodyRow.Material;
+                if (bodyRow.Spec.CheckBody || detail && row.Spec.CheckBody)
                     bodyRow.Amount = ReadAmount(body);
                 if (bodyRow.Spec.Pipe || detail && row.Spec.Pipe)
                     SetTubeLength(bodyRow,TubeLength(body, length, bodyRow, bodyRow.Spec.Pipe ? bodyRow.Spec : row.Spec));
+                // Query the resulting body, not the number of modelling operations.
+                // One sheet operation can create several bends. An empty VARIANT means none.
+                if (row.Sheet)
+                {
+                    using var features=As(body,"IFeature7");
+                    bodyRow.HasBends=Objects(features.GetOptional("ModelObjects",540)).Any();
+                    if (!multiple) row.HasBends=bodyRow.HasBends;
+                }
+                if (!detail || multiple && (!row.Sheet || bodyRow.Spec.FlatCandidate || bodyRow.FlangePart))
+                    InspectFlatBody(part, body, bodyRow, bodyRow.Amount.M3);
+                else if (!multiple && (row.Spec.Sheet && !row.Sheet || row.Spec.FlatCandidate || row.FlangePart))
+                    InspectFlatBody(part, body, row, bodyRow.Amount.M3);
                 bodies.Add(bodyRow);
             }
         }
-        if (detail && bodies.Count == 1 && row.Material.Length == 0)
-            row.Material = bodies[0].Material;
         if (detail && bodies.Count == 1 && (row.Spec.Pipe || row.Spec.Sheet))
         {
             row.Amount = ReadAmount(part);
@@ -417,6 +482,7 @@ internal sealed partial class KompasAssembly : IDisposable
 
     public void Dispose()
     {
+        legacy?.Dispose();
         Marshal.ReleaseComObject(library);
         application.Dispose();
     }

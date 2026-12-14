@@ -34,7 +34,7 @@ internal static partial class Program
                 return item;
             }
             var frame=Part("ТСТ.001",stock,1,180,true);
-            frame.LayoutOptions=ExportOptions.BendAngles|ExportOptions.Mark|ExportOptions.DebugFragment;
+            frame.LayoutOptions=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark|ExportOptions.DebugFragment;
             var pair=Part("ТСТ.002","Лист 3х110х110;Ст3",2,30,false);
             Part("ТСТ.003",stock,1,28,false); // outside selection
             return (tree,frame,pair,StockPlan.Make(new[]{frame,pair},tree.Rows,options,default));
@@ -121,7 +121,7 @@ internal static partial class Program
             var b=Fixture();
             var choices=file.Resolve(b.Tree);
             Check(file.Subset && file.Gap==3.2 && !file.AutomaticCutouts && choices.Count==2 &&
-                choices[b.Frame.Row]==(ExportOptions.BendAngles|ExportOptions.Mark),"Restore sheet options for the original selection");
+                choices[b.Frame.Row]==(ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark),"Restore sheet options for the original selection");
             SheetEdits.Open(b.Plan,file,path,default);
             var resumed=b.Plan.Edits!;
             Check(resumed.CheckSavedFile() && edits.CheckSavedFile(),"Verify saved and reopened file revisions");

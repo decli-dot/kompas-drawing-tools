@@ -21,7 +21,7 @@ internal sealed class SheetLayoutFile
     internal const string Extension=".kdtcut";
     internal const string Filter="Раскрой листов (*.kdtcut)|*.kdtcut";
     private const int MaxBytes=16*1024*1024;
-    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.Mark;
+    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark|ExportOptions.Allowance|ExportOptions.MaxThickness|ExportOptions.RemoveChamfers;
 
     [DataContract]
     internal sealed class Item
@@ -56,6 +56,7 @@ internal sealed class SheetLayoutFile
     }
 
     [DataMember] internal int Format=1;
+    [DataMember(EmitDefaultValue=false)] internal SheetFormat[]? Formats;
     [DataMember] internal string Product="",ProductId="";
     [DataMember] internal bool Subset,AutomaticCutouts,ManualCutouts,Manual;
     [DataMember] internal double Gap,Edge=StockPlan.Edge;
@@ -126,20 +127,25 @@ internal sealed class SheetLayoutFile
         if (ProductId!=Id(data.Product))
             throw new UserInputException("Раскрой относится к другой сборке или исполнению. Откройте "+Product+".");
         var choices=new Dictionary<ComponentRow,ExportOptions>();
-        var rows=data.Rows.Where(r=>r.CanDxf).ToLookup(Id);
+        var rows=data.Rows.Where(r=>r.BaseDxf).ToLookup(Id);
         foreach (var entry in Items)
         {
             var matches=rows[entry.Id];
             if (matches.Count()!=1)
                 throw new UserInputException(entry.Label+" · деталь не найдена в сборке или её нельзя определить однозначно.");
             var row=matches.Single();
+            if (!row.CanDxf) throw new UserInputException(entry.Label+" · "+row.BlankHint);
+            if (((ExportOptions)entry.Options & (ExportOptions.MaxThickness|ExportOptions.RemoveChamfers))!=row.Preparation)
+                throw new UserInputException(entry.Label+" · изменился способ подготовки заготовки.");
             if (entry.Quantity!=row.Quantity)
                 throw new UserInputException(entry.Label+$" · количество изменилось с {entry.Quantity} до {row.Quantity} шт.");
             if (entry.Material!=row.Material || entry.Thickness!=row.ModelThickness)
                 throw new UserInputException(entry.Label+" · изменился материал, толщина или формат листа.");
             if (entry.Unfold!=row.Unfold)
                 throw new UserInputException(entry.Label+" · изменился способ получения развёртки.");
-            choices.Add(row,(ExportOptions)entry.Options);
+            if (((ExportOptions)entry.Options & ExportOptions.Allowance)!=0 && row.Flange==null)
+                throw new UserInputException(entry.Label+" · не подтверждена заготовка фланца.");
+            choices.Add(row,(ExportOptions)entry.Options & row.AvailableOptions);
         }
         if (!Subset)
         {
@@ -155,7 +161,8 @@ internal sealed class SheetLayoutFile
     // the original layout independently of the current optimizer's ordering.
     internal void BindBase(StockPlan plan,CancellationToken token)
     {
-        if (plan.Gap!=Gap || plan.UseCutouts!=AutomaticCutouts || Edge!=StockPlan.Edge)
+        if (plan.Gap!=Gap || plan.UseCutouts!=AutomaticCutouts || Edge!=StockPlan.Edge ||
+            !SheetFormat.Same(plan.Formats,Formats ?? Array.Empty<SheetFormat>()))
             throw new UserInputException("Изменились параметры раскроя. Откройте файл раскроя заново.");
         var fresh=Positions(plan.Groups,plan).ToLookup(p=>Id(p.Row));
         var items=new ProductionItem[Items.Length];
@@ -261,6 +268,7 @@ internal sealed class SheetLayoutFile
     {
         bool Finite(double n) => !double.IsNaN(n) && !double.IsInfinity(n);
         if (string.IsNullOrWhiteSpace(Product) || string.IsNullOrEmpty(ProductId) ||
+            Formats!=null && !SheetFormat.Valid(Formats) ||
             !(Gap>=0 && Gap<=1000) || Edge!=StockPlan.Edge || AngleStep<.1m || AngleStep>359.9m ||
             Items==null || Items.Length==0 || Original==null || Original.Length==0 || Selected==null ||
             History==null || Cursor<0 || Cursor>History.Length || ActiveSheet<0 || ActiveSheet>=Original.Length ||

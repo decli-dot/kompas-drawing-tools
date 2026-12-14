@@ -17,7 +17,14 @@ internal sealed class KompasLegacyDrawing : IDisposable
     internal KompasLegacyDrawing(ComDispatch drawing)
     {
         root = Connect();
-        try { legacy = TransferDocument(root, drawing); }
+        try
+        {
+            using var owner = drawing.RequireObject("Application");
+            using var api7 = root.Call("ksGetApplication7") as ComDispatch;
+            if (api7 == null || !owner.IsSameObject(api7))
+                throw new UserInputException("Для записи через API 5 нужен тот же экземпляр КОМПАСа, в котором открыт чертёж.");
+            legacy = TransferDocument(root, drawing);
+        }
         catch
         {
             root.Dispose();

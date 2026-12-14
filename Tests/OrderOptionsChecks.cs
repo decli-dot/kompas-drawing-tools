@@ -1,0 +1,97 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using KompasDrawingTools;
+
+internal static partial class Program
+{
+    private static void CheckOrderOptions(string folder)
+    {
+        CheckModelLinks(folder);
+        var tree=new AssemblyComposition();
+        var root=tree.Add(new ComponentRow { Kind=ComponentKind.Product,Marking="Т.000",Name="Заказ" });
+        var assembly=tree.Add(new ComponentRow { Kind=ComponentKind.Assembly,Marking="Т.010",Quantity=2 },root);
+        var plain=tree.Add(new ComponentRow { Kind=ComponentKind.Part,Marking="Т.001",Quantity=2 },root);
+        ComponentRow Shared(int n)=>new() { Kind=ComponentKind.Part,Marking="Т.002",Name="Лист",
+            Sheet=true,Material="Лист 2 ГОСТ 19903-2015;Ст3",Quantity=n };
+        tree.Add(Shared(4),assembly);
+        var sheet=tree.Add(Shared(3),root).Item;
+        var pairs=SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Доп. замена на поз. 7"),
+            (1,"Т.001","Доп. замена на поз. 7"),(7,"Т.010 СБ","")});
+        Check(pairs.Count==1 && pairs[0].Replacement==assembly.Item,"Repeated specification entries");
+        Check(SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Другой текст")}).Count==0,"Unrelated notes");
+        Reject(()=>SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Замена на поз. 9")}));
+        Reject(()=>SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Замена на поз. 1")}));
+        var selected=tree.ExceptBranches(new[]{assembly.Item.Key});
+        selected.CheckCurrent(tree);
+        Check(selected.Rows.Single(r=>r.Marking=="Т.002").Quantity==3 && sheet.Quantity==7 &&
+            selected.Rows.Any(r=>r.Marking=="Т.001") && selected.ExceptBranches(Array.Empty<string>())==tree,
+            "A common component must survive in the other branch");
+        Check(tree.ExceptBranches(new[]{plain.Item.Key}).Rows.Single(r=>r.Marking=="Т.002").Quantity==7,
+            "Alternative changed an unrelated quantity");
+        var options=new ProductionOptions();
+        using(var dialog=ProductionDialog.Formats(tree.Rows,options))
+        {
+            dialog.Opacity=0;
+            dialog.Show();
+            var scope=dialog.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Материал листа");
+            var preset=dialog.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Формат листа");
+            preset.SelectedIndex=3;
+            scope.SelectedIndex=1;
+            preset.SelectedIndex=preset.Items.Count-1;
+            var w=dialog.Controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Ширина, мм");
+            var l=dialog.Controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Длина, мм");
+            w.Value=10;
+            dialog.AcceptButton!.PerformClick();
+            Check(options.Formats.Length==0 && dialog.Visible,"Invalid width committed");
+            w.Value=2000;l.Value=1000;
+            dialog.AcceptButton.PerformClick();
+        }
+        var spec=sheet.Spec.StockKey;
+        Check(SheetFormat.Find(options.Formats,spec)?.Width==1000 &&
+            SheetFormat.Find(options.Formats,spec)?.Length==2000 && SheetFormat.Find(options.Formats,"other")?.Width==1500,
+            "Custom material choice and common format");
+        Check(!SheetFormat.Valid(new[]{new SheetFormat("",1,3)}) &&
+              !SheetFormat.Valid(new[]{new SheetFormat("",2000,double.NaN)}) &&
+              !SheetFormat.Valid(options.Formats.Concat(options.Formats).ToArray()),"Invalid formats");
+        var flat=new CuttingDxf();
+        flat.Line(0,0,120,0);flat.Line(120,0,120,40);flat.Line(120,40,0,40);flat.Line(0,40,0,0);
+        ProductionItem Item(ComponentRow row)
+        {
+            var item=new ProductionItem(row);
+            item.SetLayout(new ExportResult { Preview=flat });
+            return item;
+        }
+        var known=Shared(1);
+        known.Marking="Т.003";
+        known.Material="Лист 2х750х1200 ГОСТ 19903-2015;Ст3";
+        var mixed=StockPlan.Make(new[]{Item(sheet),Item(known)},tree.Rows,options,default);
+        Check(mixed.Groups.Count==2 && mixed.Groups.Any(g=>g.Width==750) && mixed.Groups.Any(g=>g.Width==1000),
+            "Model dimensions must take precedence");
+        var items=new[]{Item(sheet)};
+        var plan=StockPlan.Make(items,tree.Rows,options,default);
+        var edits=new SheetEdits(plan);
+        Check(plan.Sheets==1 && plan.Missed==0 && edits.Matches(items,options) &&
+            !edits.Matches(items,new ProductionOptions()) &&
+            plan.WithGap(5,Array.Empty<SheetEdits>(),default).Groups.Single().Width==1000,
+            "Edits must stay with their format across gap changes");
+        string path=Path.Combine(folder,"sheet-size.kdtcut");
+        edits.Save(path,tree.Product);
+        var project=SheetLayoutFile.Read(path);
+        Check(SheetFormat.Same(project.Formats!,options.Formats),"Project did not preserve sheet sizes");
+        var fresh=StockPlan.Make(new[]{Item(sheet)},tree.Rows,new ProductionOptions { Formats=project.Formats! },default);
+        SheetEdits.Open(fresh,project,path,default,false);
+        var blocked=new ComponentRow { Kind=ComponentKind.Body, Name="Труба $d 30х30x3 ГОСТ 8639;10 ГОСТ 13663 $",
+            Material="Труба 30х30х3;10", TubeLengthMm=125, Problem="Ошибка в модели",Quantity=2 };
+        tree.Add(blocked,root);
+        tree.Add(new ComponentRow { Kind=ComponentKind.Part,Marking="Т.005",FileName=@"Z:\А\Муфта.m3d",
+            MissingLink=true,Problem="Нет файла модели" },root);
+        tree.ExplainMissingLinks();
+        var issue=StockPlan.Make(new[]{new ProductionItem(blocked)},tree.Rows,options,default);
+        Check(issue.Missed==2 && issue.Notes.Single().Note.Contains("Т.005") &&
+            !issue.Details.Contains("Не определены сечение") && !ExportFiles.Stem(blocked).Contains("$") &&
+            !ExportFiles.Stem(blocked).Contains("_  _") && blocked.Name.Contains("$d"),"Link diagnostics and raw identity");
+        Console.WriteLine("PASS: sheet format choices, stock priority, layout persistence, alternatives and link diagnostics.");
+    }
+}
