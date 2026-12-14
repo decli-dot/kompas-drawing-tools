@@ -21,7 +21,7 @@ internal sealed class SheetLayoutFile
     internal const string Extension=".kdtcut";
     internal const string Filter="Раскрой листов (*.kdtcut)|*.kdtcut";
     private const int MaxBytes=16*1024*1024;
-    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.Mark;
+    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.Mark|ExportOptions.MaxThickness|ExportOptions.RemoveChamfers;
 
     [DataContract]
     internal sealed class Item
@@ -127,13 +127,16 @@ internal sealed class SheetLayoutFile
         if (ProductId!=Id(data.Product))
             throw new UserInputException("Раскрой относится к другой сборке или исполнению. Откройте "+Product+".");
         var choices=new Dictionary<ComponentRow,ExportOptions>();
-        var rows=data.Rows.Where(r=>r.CanDxf).ToLookup(Id);
+        var rows=data.Rows.Where(r=>r.BaseDxf).ToLookup(Id);
         foreach (var entry in Items)
         {
             var matches=rows[entry.Id];
             if (matches.Count()!=1)
                 throw new UserInputException(entry.Label+" · деталь не найдена в сборке или её нельзя определить однозначно.");
             var row=matches.Single();
+            if (!row.CanDxf) throw new UserInputException(entry.Label+" · "+row.BlankHint);
+            if (((ExportOptions)entry.Options & (ExportOptions.MaxThickness|ExportOptions.RemoveChamfers))!=row.Preparation)
+                throw new UserInputException(entry.Label+" · изменился способ подготовки заготовки.");
             if (entry.Quantity!=row.Quantity)
                 throw new UserInputException(entry.Label+$" · количество изменилось с {entry.Quantity} до {row.Quantity} шт.");
             if (entry.Material!=row.Material || entry.Thickness!=row.ModelThickness)

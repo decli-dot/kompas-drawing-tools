@@ -48,7 +48,11 @@ internal sealed class ComponentRow
     internal bool NoDrawing, NameFromFile, Rectangle, SourceChanged;
     internal PlateBlank? Plate;
     internal string? ProfileKey;
-    internal bool FromSolid => Rectangle || ProfileKey != null;
+    internal RoundBlank? Blank;
+    internal bool PrepareBlank;
+    internal bool FromSolid => Rectangle || ProfileKey != null || Blank!=null && PrepareBlank;
+    internal string BlankHint => Blank==null ? "" : "Для развёртки включите «"+Blank.Option+"». "+Blank.Description;
+    internal ExportOptions Preparation => Blank!=null && PrepareBlank ? Blank.Flag : ExportOptions.None;
     internal string FlatIssue = "";
     internal string PurchaseIssue => NameFromFile && Name.StartsWith("PLib_", StringComparison.OrdinalIgnoreCase)
         ? "Нет наименования, показано имя файла. Уточните стандарт и типоразмер"
@@ -107,7 +111,9 @@ internal sealed class ComponentRow
     internal (int Chamfers, int Threads) TubeFeatures;
     internal string FeatureProblem = "";
     internal bool RoundPart => CanIges && Kind == ComponentKind.Part && Spec.RoundPipe;
-    internal ExportOptions AvailableOptions => FromSolid && CanDxf ? ExportOptions.Mark | ExportOptions.DebugFragment :
+    internal ExportOptions AvailableOptions => Blank!=null && BaseDxf ?
+        Blank.Flag | ExportOptions.Mark | ExportOptions.DebugFragment :
+        FromSolid && CanDxf ? ExportOptions.Mark | ExportOptions.DebugFragment :
         CanDxf ? ExportOptions.Sheet :
         !RoundPart ? ExportOptions.None :
         (TubeFeatures.Chamfers > 0 ? ExportOptions.RemoveChamfers : 0) |
@@ -124,6 +130,7 @@ internal sealed class ComponentRow
                 return "В названии «нерж», в материале "+Spec.Grade+". Уточните марку.";
             if (Spec.Thickness is double t && ModelThickness is double actual && Math.Abs(t - actual) > 0.0001)
                 return $"Материал {ProductMaterial.Mm(t)} мм, модель {ProductMaterial.Mm(actual)} мм";
+            if (Blank!=null && !PrepareBlank) return BlankHint;
             if (FlatIssue != "") return FlatIssue;
             if (CanDxf && Spec.Thickness == null) return "Не определена толщина листа";
             if (CanIges && Spec.Stock == "Труба") return "Не определён размер трубы";
@@ -137,7 +144,9 @@ internal sealed class ComponentRow
     internal bool IsItem => !Purchased && Section != SpecificationSection.Materials &&
         (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
     internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
-    internal bool CanDxf => Problem.Length == 0 && IsItem && Spec.Sheet && (Sheet || FromSolid);
+    internal bool BaseDxf => Problem.Length == 0 && IsItem && Spec.Sheet &&
+        (Sheet || Rectangle || ProfileKey!=null || Blank!=null);
+    internal bool CanDxf => BaseDxf && (Blank==null || PrepareBlank);
     // Keep the original KOMPAS spelling in keys, snapshots and geometry checks.
     internal string DisplayName => Name.Contains("$d") ?
         Regex.Replace(Name, @"\s*\$d\s*([^;$]+);\s*([^$]+)\$", m=>
@@ -164,6 +173,7 @@ internal sealed class ComponentRow
     internal string Status => ReportProblem ? Problem :
         Purchased ? PurchaseIssue : Section == SpecificationSection.Materials ? "" : HasBodies ? "Несколько тел" :
         Warning.Length != 0 ? Warning :
+        Blank!=null && PrepareBlank ? Blank.Description :
         Rectangle ? "Пластина БЧ · прямоугольник проверен" :
         ProfileKey != null ? "Контур тела · проверены обе стороны" :
         Spec.Sheet && !Sheet ? "Нет развёртки" :
@@ -235,9 +245,11 @@ internal sealed partial class AssemblyComposition
             if (row.Problem.Length > 0) existing.Problem = row.Problem;
             existing.MissingLink |= row.MissingLink;
             existing.Unfold &= row.Unfold;
-            if (existing.ProfileKey != row.ProfileKey || existing.Rectangle != row.Rectangle ||
+            if (existing.Blank?.Key != row.Blank?.Key || existing.ProfileKey != row.ProfileKey || existing.Rectangle != row.Rectangle ||
                 existing.NoDrawing != row.NoDrawing && (existing.Plate != null || row.Plate != null))
             {
+                existing.Blank = null;
+                existing.PrepareBlank = false;
                 existing.Rectangle = false;
                 existing.ProfileKey = null;
                 existing.FlatIssue = "Вхождения не подтверждают общий контур. Проверьте тела";
@@ -303,7 +315,7 @@ internal sealed partial class AssemblyComposition
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
                 row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
-                row.CanDxf == other.CanDxf && row.Unfold == other.Unfold && row.TubeLengthMm == other.TubeLengthMm))
+                row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold && row.TubeLengthMm == other.TubeLengthMm))
         {
             Flats.Forget();
             throw new UserInputException("Сборка или её компоненты изменились. Обновите состав и проверьте выбор.");
@@ -318,7 +330,7 @@ internal sealed class ExportChoice
         Row = row;
         Iges = iges && row.CanIges;
         Dxf = dxf && row.CanDxf;
-        Options = Selected ? options & row.AvailableOptions : ExportOptions.None;
+        Options = Selected ? (options | row.Preparation) & row.AvailableOptions : ExportOptions.None;
     }
 
     internal ComponentRow Row { get; }

@@ -124,7 +124,7 @@ internal sealed partial class KompasAssembly : IDisposable
             if (current != null && current.GetBool("Changed")) modified.Add(current.Get<string>("PathName"));
         }
         foreach (var row in composition.Rows)
-            row.SourceChanged = (row.CanDxf || row.CanIges) && modified.Contains(row.FileName);
+            row.SourceChanged = (row.BaseDxf || row.CanIges || row.Kind is ComponentKind.Part or ComponentKind.Body) && modified.Contains(row.FileName);
         composition.ExplainMissingLinks();
         return composition;
     }

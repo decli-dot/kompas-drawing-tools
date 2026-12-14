@@ -59,8 +59,9 @@ internal sealed class PlateBlank
             return (x*m[0]+y*m[1]+z*m[2], x*m[4]+y*m[5]+z*m[6], x*m[8]+y*m[9]+z*m[10]);
         }
         internal double Alignment(Plane p) => Math.Abs(m[8]*p.m[8] + m[9]*p.m[9] + m[10]*p.m[10]);
-        internal double Distance(Plane p) => Math.Abs(m[8]*(p.m[12]-m[12]) +
-            m[9]*(p.m[13]-m[13]) + m[10]*(p.m[14]-m[14]));
+        internal double Distance(Plane p) => Math.Abs(Offset(p));
+        internal double Offset(Plane p) => m[8]*(p.m[12]-m[12]) +
+            m[9]*(p.m[13]-m[13]) + m[10]*(p.m[14]-m[14]);
     }
 
     // Six mutually orthogonal planes in opposite pairs, with matching areas
@@ -100,6 +101,7 @@ internal sealed partial class KompasAssembly
     {
         if (!row.IsItem || row.Sheet || !row.Spec.Sheet || row.Problem != "") return null;
         row.ProfileKey = null;
+        row.Blank = null;
         row.Rectangle = false;
         var planes = new List<PlateBlank.Plane>();
         var caps = new List<ComDispatch>();
@@ -137,6 +139,18 @@ internal sealed partial class KompasAssembly
             var parallel = Enumerable.Range(0, planes.Count).Where(i => i != a &&
                 main.Alignment(planes[i]) > 1 - 1e-8).ToArray();
             if (parallel.Length == 0) return Reject("Не найдена пара параллельных граней");
+            if ((cone || parallel.Length>1) && !other && row.Plate==null &&
+                ReadRoundBlank(solid,main,planes,m3) is RoundBlank blank)
+            {
+                row.ModelThickness=blank.Depth;
+                if (row.Spec.Thickness is not double thickness)
+                    return Reject("Не задана толщина листа в материале");
+                if (Math.Abs(thickness-blank.Depth)>.0001)
+                    return Reject($"Материал {ProductMaterial.Mm(thickness)} мм, модель {ProductMaterial.Mm(blank.Depth)} мм");
+                row.Blank=blank;
+                row.FlatIssue="";
+                return blank.Profile.Flat;
+            }
             if (parallel.Length > 1)
                 return Reject("Несколько уровней поверхности. Проверьте ступень или несквозную выборку" +
                     (cone ? " и конические грани" : ""));

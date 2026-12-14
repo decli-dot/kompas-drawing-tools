@@ -10,7 +10,7 @@ namespace KompasDrawingTools;
 internal enum ExportOptions
 {
     None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, Sheet = BendAngles | DebugFragment | Mark,
-    RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads
+    RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads, MaxThickness = 32
 }
 
 internal sealed partial class KompasAssembly
@@ -219,12 +219,14 @@ internal sealed partial class KompasAssembly
                             }
                             if (count != 1) throw new UserInputException("Изменилось число тел. Обновите состав.");
                         }
-                        if (verified == null || row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
+                        if (verified == null || row.Blank?.Key != check.Blank?.Key ||
+                            check.Blank!=null && (!row.PrepareBlank || (options&check.Blank.Flag)==0) ||
+                            row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
                             throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
                         flat = verified;
                         if (details) result.Solid = SolidMesh(selected, row);
-                        result.Notes.Add(row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
-                            "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм");
+                        result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
+                            "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм"));
                     }
                     else flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
                     var layout = new SheetLayout(flat);

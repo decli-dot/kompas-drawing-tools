@@ -69,6 +69,7 @@ internal static partial class Program
     private static void CheckFabrication(string folder)
     {
         CheckSolidProfiles();
+        CheckBlankAndAnalysis(folder);
         foreach (string sign in new[] { "x", "Х", "×", "х", "X" })
         {
             var plate = PlateBlank.Parse($"Пластина@/Лист$d2,5х1500х3000$@/ 40,5{sign}120.5 S = 2,5 мм");
