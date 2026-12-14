@@ -251,6 +251,16 @@ internal static partial class Program
             grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[0].Value is not true), "Initial export selection");
         repeated[1].Cells[0].Value = true;
         Check(repeated[0].Cells[0].Value is true, "Repeated selection did not propagate");
+        repeated[0].Cells["angles"].Value=true;
+        Check(repeated[1].Cells["angles"].Value is true && repeated[1].Cells["rightAngles"].Value is false,
+            "Right angle text is optional");
+        repeated[1].Cells["rightAngles"].Value=true;
+        Check(repeated[0].Cells["rightAngles"].Value is true,"Synchronize 90-degree labels");
+        repeated[0].Cells["angles"].Value=false;
+        Check(repeated[1].Cells["rightAngles"].Value is false,"Clearing arrows clears 90-degree text");
+        repeated[1].Cells["rightAngles"].Value=true;
+        Check(repeated[0].Cells["angles"].Value is true,"Selecting 90 degrees also enables arrows");
+        repeated[0].Cells["angles"].Value=false;
         repeated[0].Cells["marking"].Value = true;
         Check(repeated[1].Cells["marking"].Value is true && repeated[0].Cells["angles"].Value is false &&
             grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is not ComponentNode n || !n.Item.CanDxf)
@@ -364,7 +374,7 @@ internal static partial class Program
         var showColumns = Descendants(page).OfType<CheckBox>().Single(c => c.Text == "Параметры выгрузки");
         grid.CurrentCell = firstTube.Cells["threads"];
         showColumns.Checked = false;
-        Check(new[]{"angles","marking","frw","chamfers","threads"}.All(c=>!grid.Columns[c].Visible) &&
+        Check(new[]{"angles","rightAngles","marking","frw","chamfers","threads","maximum"}.All(c=>!grid.Columns[c].Visible) &&
             grid.Columns["select"].Visible && grid.CurrentRow==firstTube && grid.CurrentCell.OwningColumn.Name=="name",
             "Collapse only the optional columns and keep the current component");
         modes.SelectedIndex=1;
@@ -975,7 +985,7 @@ internal static partial class Program
                 if (source != reference)
                 {
                     Check(!records.Contains("TEXT") && !records.Contains("MTEXT") &&
-                        (bends == 0 ? labels == 0 : !requireBendLabels || labels > 8 * bends), "Missing bend arrows or text splines");
+                        (bends == 0 ? labels == 0 : !requireBendLabels || labels >= 8 * bends), "Missing bend arrows");
                 }
                 if (native) target = source;
                 else Check(Convert.ToInt32(converter.Call("Convert", source, target, 0, false)) == 1 && File.Exists(target),

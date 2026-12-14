@@ -99,7 +99,9 @@ internal sealed partial class KompasAssembly
 {
     private CuttingDxf? InspectFlatBody(ComDispatch body, ComponentRow row, double? m3)
     {
-        if (!row.IsItem || row.Sheet || !row.Spec.Sheet || row.Problem != "") return null;
+        bool candidate=row.Spec.FlatCandidate;
+        if (!row.IsItem || row.Problem!="" ||
+            !candidate && (!row.Spec.Sheet || row.Sheet && !row.Spec.MeasuredSheet)) return null;
         row.ProfileKey = null;
         row.Blank = null;
         row.Rectangle = false;
@@ -108,7 +110,8 @@ internal sealed partial class KompasAssembly
         var walls = new List<ComDispatch>();
         CuttingDxf? Reject(string reason)
         {
-            row.FlatIssue = reason;
+            // A generic material does not itself imply a manufacturing defect.
+            if (!candidate) row.FlatIssue = reason;
             return null;
         }
         try
@@ -139,7 +142,7 @@ internal sealed partial class KompasAssembly
             var parallel = Enumerable.Range(0, planes.Count).Where(i => i != a &&
                 main.Alignment(planes[i]) > 1 - 1e-8).ToArray();
             if (parallel.Length == 0) return Reject("Не найдена пара параллельных граней");
-            if ((cone || parallel.Length>1) && !other && row.Plate==null &&
+            if (!candidate && !row.Spec.MeasuredSheet && (cone || parallel.Length>1) && !other && row.Plate==null &&
                 ReadRoundBlank(solid,main,planes,m3) is RoundBlank blank)
             {
                 row.ModelThickness=blank.Depth;
@@ -167,11 +170,14 @@ internal sealed partial class KompasAssembly
                 return Reject("Боковая поверхность не проходит перпендикулярно через всю толщину");
             if (Math.Abs(main.Area - opposite.Area) > main.Area * 1e-7)
                 return Reject("Различаются площади противоположных граней. Проверьте вырезы");
-            row.ModelThickness = depth;
-            if (row.Spec.Thickness is not double stock)
-                return Reject("Не задана толщина листа в материале");
-            if (Math.Abs(depth - stock) > .0001)
-                return Reject($"Материал {ProductMaterial.Mm(stock)} мм, модель {ProductMaterial.Mm(depth)} мм");
+            if (!candidate)
+            {
+                row.ModelThickness = depth;
+                if (row.Spec.Thickness is not double stock)
+                    return Reject("Не задана толщина листа в материале");
+                if (Math.Abs(depth - stock) > .0001)
+                    return Reject($"Материал {ProductMaterial.Mm(stock)} мм, модель {ProductMaterial.Mm(depth)} мм");
+            }
             if (row.Plate != null && Math.Abs(row.Plate.Thickness - depth) <= .0001 &&
                 row.Plate.Matches(planes, faces, m3))
             {
@@ -186,6 +192,12 @@ internal sealed partial class KompasAssembly
             var layout = new SheetLayout(front.Flat);
             if (row.Plate != null && !row.Plate.Fits(layout.Width, layout.Height, depth))
                 return Reject("Размеры контура расходятся с записью БЧ " + row.Plate.Description);
+            if (candidate || row.Spec.MeasuredSheet)
+            {
+                if (depth>=Math.Min(layout.Width,layout.Height)-.0001)
+                    return Reject("Толщина не меньше поперечного габарита детали");
+                row.ConfirmFlatMaterial(depth);
+            }
             row.Dimensions = row.Plate?.Size ?? layout.Dimensions;
             row.ProfileKey = front.Key;
             row.FlatIssue = "";

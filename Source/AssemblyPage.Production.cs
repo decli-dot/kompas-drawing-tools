@@ -207,6 +207,7 @@ internal sealed partial class AssemblyPage
             {
                 if (file.Subset) selected.Add(pair.Key);
                 SetCheck(pair.Key,"angles",(pair.Value&ExportOptions.BendAngles)!=0);
+                SetCheck(pair.Key,"rightAngles",(pair.Value&ExportOptions.RightAngles)!=0);
                 SetCheck(pair.Key,"marking",(pair.Value&ExportOptions.Mark)!=0);
             }
             SyncChecks("select");

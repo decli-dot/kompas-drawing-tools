@@ -69,6 +69,7 @@ internal static partial class Program
     private static void CheckFabrication(string folder)
     {
         CheckSolidProfiles();
+        CheckBendSide();
         CheckBlankAndAnalysis(folder);
         foreach (string sign in new[] { "x", "Х", "×", "х", "X" })
         {

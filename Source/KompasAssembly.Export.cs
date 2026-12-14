@@ -9,7 +9,8 @@ namespace KompasDrawingTools;
 [Flags]
 internal enum ExportOptions
 {
-    None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, Sheet = BendAngles | DebugFragment | Mark,
+    None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, RightAngles = 64,
+    Sheet = BendAngles | RightAngles | DebugFragment | Mark,
     RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads, MaxThickness = 32
 }
 

@@ -335,19 +335,19 @@ internal sealed partial class KompasAssembly : IDisposable
                 if (!body.GetBool("IsSolid")) continue;
                 var bodyRow = ReadBody(body, row, fields[0]);
                 if (!detail || solids is Array { Length: > 1 }) ReadFields(body, bodyRow, fields);
-                if (bodyRow.Spec.Pipe || bodyRow.Spec.Sheet || detail && (row.Spec.Pipe || row.Spec.Sheet))
+                bool multiple=solids is Array { Length: > 1 };
+                if (detail && !multiple && row.Material.Length==0) row.Material=bodyRow.Material;
+                if (bodyRow.Spec.CheckBody || detail && row.Spec.CheckBody)
                     bodyRow.Amount = ReadAmount(body);
                 if (bodyRow.Spec.Pipe || detail && row.Spec.Pipe)
                     SetTubeLength(bodyRow,TubeLength(body, length, bodyRow, bodyRow.Spec.Pipe ? bodyRow.Spec : row.Spec));
-                if (!detail || !row.Sheet && solids is Array { Length: > 1 })
+                if (!detail || multiple && (!row.Sheet || bodyRow.Spec.FlatCandidate))
                     InspectFlatBody(body, bodyRow, bodyRow.Amount.M3);
-                else if (row.Spec.Sheet && !row.Sheet && solids is not Array { Length: > 1 })
+                else if (!multiple && (row.Spec.Sheet && !row.Sheet || row.Spec.FlatCandidate))
                     InspectFlatBody(body, row, bodyRow.Amount.M3);
                 bodies.Add(bodyRow);
             }
         }
-        if (detail && bodies.Count == 1 && row.Material.Length == 0)
-            row.Material = bodies[0].Material;
         if (detail && bodies.Count == 1 && (row.Spec.Pipe || row.Spec.Sheet))
         {
             row.Amount = ReadAmount(part);

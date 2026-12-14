@@ -98,7 +98,11 @@ internal sealed class StockPlan
         return plan;
     }
 
-    internal static string Material(ComponentRow row) => Regex.Replace(row.FullMaterial,@"\s+"," ").Trim();
+    internal static string Material(ComponentRow row)
+    {
+        string material=Regex.Replace(row.FullMaterial,@"\s+"," ").Trim();
+        return row.Spec.MeasuredSheet ? material+" · S "+ProductMaterial.Mm(row.Spec.Thickness!.Value)+" мм" : material;
+    }
 
     internal static StockPlan Make(IReadOnlyList<ProductionItem> items, IEnumerable<ComponentRow> source,
         ProductionOptions options, CancellationToken token)
