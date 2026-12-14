@@ -280,6 +280,18 @@ internal static partial class Program
         VerifyDrawingCopy(source, expected.Template!, part || scenario == "fits" || scenario == "classes", false);
     }
 
+    private static void WithTestDrawing(ComDispatch docs, string file, Action<ComDispatch> inspect)
+    {
+        using var doc = (ComDispatch?)docs.Call("Open", file, true, false) ??
+            throw new InvalidOperationException("Could not open the test CDW.");
+        try
+        {
+            Check(doc.Get<string>("PathName") == file && doc.GetBool("Active"), "Refusing to touch a different file");
+            inspect(doc);
+        }
+        finally { if (doc.Get<string>("PathName") == file) doc.Call("Close", 0); }
+    }
+
     private static void VerifyDrawingCopy(string source, DemandTemplate expected, bool showDimensions, bool export,
         Action<double[]>? verifyFrame = null)
     {
@@ -295,18 +307,9 @@ internal static partial class Program
         File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
         Console.WriteLine("Test copy: " + file);
 
-        void WithCopy(Action<ComDispatch> inspect)
-        {
-            using var doc = (ComDispatch?)docs.Call("Open", file, true, false) ??
-                throw new InvalidOperationException("Could not open the test CDW.");
-            Check(doc.Get<string>("PathName") == file && doc.GetBool("Active"), "Refusing to touch a different file");
-            try { inspect(doc); }
-            finally { if (doc.Get<string>("PathName") == file) doc.Call("Close", 0); }
-        }
-
         try
         {
-            WithCopy(doc =>
+            WithTestDrawing(docs, file, doc =>
             {
                 using var drawing = KompasDrawing.Connect();
                 Check(drawing.PathName == file, "A different drawing is active");
@@ -315,7 +318,7 @@ internal static partial class Program
                 Check(doc.Get<string>("PathName") == file && doc.GetBool("Active"), "Save target changed");
                 doc.Call("Save");
             });
-            WithCopy(doc =>
+            WithTestDrawing(docs, file, doc =>
             {
                 using var drawing = doc.QueryInterface(ComDispatch.FindInterface(app.GetTypeLibrary(), "IDrawingDocument"));
                 using var tt = drawing.RequireObject("TechnicalDemand");
