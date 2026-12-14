@@ -11,7 +11,7 @@ internal enum ExportOptions
 {
     None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, RightAngles = 64,
     Sheet = BendAngles | RightAngles | DebugFragment | Mark,
-    RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads, MaxThickness = 32
+    RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads, MaxThickness = 32, Allowance = 128
 }
 
 internal sealed partial class KompasAssembly
@@ -207,7 +207,7 @@ internal sealed partial class KompasAssembly
                         // assemblies use the particular body verified by FindBody.
                         var check = row.ForBranch(1);
                         CuttingDxf? verified = null;
-                        if (body != null) verified = InspectFlatBody(body, check, ReadAmount(body).M3);
+                        if (body != null) verified = InspectFlatBody(selected, body, check, ReadAmount(body).M3);
                         else
                         {
                             int count = 0;
@@ -216,7 +216,7 @@ internal sealed partial class KompasAssembly
                                 using var solid = As(obj, "IBody7");
                                 if (!solid.GetBool("IsSolid")) continue;
                                 count++;
-                                verified = InspectFlatBody(solid, check, ReadAmount(solid).M3);
+                                verified = InspectFlatBody(selected, solid, check, ReadAmount(solid).M3);
                             }
                             if (count != 1) throw new UserInputException("Изменилось число тел. Обновите состав.");
                         }
@@ -224,9 +224,9 @@ internal sealed partial class KompasAssembly
                             check.Blank!=null && (!row.PrepareBlank || (options&check.Blank.Flag)==0) ||
                             row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
                             throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
-                        flat = verified;
+                        flat = check.Flange?.Build(options.HasFlag(ExportOptions.Allowance),result.Notes) ?? verified;
                         if (details) result.Solid = SolidMesh(selected, row);
-                        result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
+                        if (check.Flange==null) result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
                             "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм"));
                     }
                     else flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);

@@ -110,7 +110,7 @@ internal sealed partial class AssemblyPreview : Control
 
     internal void SetItem(AssemblyComposition? source, ComponentRow? component, ExportOptions options = ExportOptions.None)
     {
-        options &= ExportOptions.BendAngles | ExportOptions.RightAngles | ExportOptions.Mark | ExportOptions.Tube | ExportOptions.MaxThickness;
+        options &= ExportOptions.BendAngles | ExportOptions.RightAngles | ExportOptions.Mark | ExportOptions.Tube | ExportOptions.MaxThickness | ExportOptions.Allowance;
         if (item == component && source == tree && !(component?.Blank!=null && sheetOptions!=options))
         {
             if (sheetOptions != options)

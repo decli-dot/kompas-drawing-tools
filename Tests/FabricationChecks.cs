@@ -70,6 +70,7 @@ internal static partial class Program
     {
         CheckSolidProfiles();
         CheckBendSide();
+        CheckFlanges(folder);
         CheckBlankAndAnalysis(folder);
         foreach (string sign in new[] { "x", "Х", "×", "х", "X" })
         {
