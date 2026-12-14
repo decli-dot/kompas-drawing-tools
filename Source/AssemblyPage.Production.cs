@@ -286,7 +286,7 @@ internal sealed partial class AssemblyPage
             if (options.Count == 0) { Message(previewLayout ? "Нет листовых деталей для предпросмотра." :
                 "В выборе нет подходящих заготовок.", true); return; }
         }
-        parameters.Edits=corrections.FirstOrDefault(e=>e.Matches(options.Keys,parameters));
+        parameters.Corrections=corrections.ToArray();
         Run(check ? "Проверка изделия…" : previewLayout ? "Подготовка развёрток…" : "Подготовка документов…", token =>
         {
             using var session = new KompasAssembly();

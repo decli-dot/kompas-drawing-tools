@@ -69,10 +69,11 @@ internal static partial class Program
         var mixed=StockPlan.Make(new[]{Item(sheet),Item(known)},tree.Rows,options,default);
         Check(mixed.Groups.Count==2 && mixed.Groups.Any(g=>g.Width==750) && mixed.Groups.Any(g=>g.Width==1000),
             "Model dimensions must take precedence");
-        var plan=StockPlan.Make(new[]{Item(sheet)},tree.Rows,options,default);
+        var items=new[]{Item(sheet)};
+        var plan=StockPlan.Make(items,tree.Rows,options,default);
         var edits=new SheetEdits(plan);
-        Check(plan.Sheets==1 && plan.Missed==0 && edits.Matches(tree.Rows,options) &&
-            !edits.Matches(tree.Rows,new ProductionOptions()) &&
+        Check(plan.Sheets==1 && plan.Missed==0 && edits.Matches(items,options) &&
+            !edits.Matches(items,new ProductionOptions()) &&
             plan.WithGap(5,Array.Empty<SheetEdits>(),default).Groups.Single().Width==1000,
             "Edits must stay with their format across gap changes");
         string path=Path.Combine(folder,"sheet-size.kdtcut");

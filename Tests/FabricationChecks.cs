@@ -112,8 +112,53 @@ internal static partial class Program
         finally { Directory.Delete(root, true); }
     }
 
+    private static void CheckTubePassage()
+    {
+        // With 4k+2 segments the polygon reaches the extrema of only one
+        // diameter. Model a complete tube and a solid cylinder after rebuild.
+        PreviewMesh Mesh(int segments,int axis,float length,float bore)
+        {
+            var mesh=new PreviewMesh();
+            foreach (float radius in bore>0 ? new[]{44.5f,bore} : new[]{44.5f})
+            foreach (float z in new[]{0f,length})
+            for (int i=0;i<segments;i++)
+            {
+                double a=2*Math.PI*i/segments;
+                float x=(float)(radius*Math.Cos(a)), y=(float)(radius*Math.Sin(a));
+                mesh.Points.Add(axis==0 ? new Vector3(z,x,y) : axis==1 ? new Vector3(y,z,x) : new Vector3(x,y,z));
+            }
+            for (int i=0;i<segments;i++)
+            {
+                int j=(i+1)%segments;
+                void Strip(int a,int b) => mesh.Indices.AddRange(new[]{a+i,a+j,b+j,a+i,b+j,b+i});
+                Strip(0,segments);
+                if (bore>0)
+                {
+                    Strip(3*segments,2*segments);
+                    Strip(2*segments,0);
+                    Strip(segments,3*segments);
+                }
+                else if (i>0 && j>0)
+                    mesh.Indices.AddRange(new[]{0,j,i,segments,segments+i,segments+j});
+            }
+            return mesh;
+        }
+        foreach (int segments in new[]{48,50,64,82,90,96})
+        for (int axis=0;axis<3;axis++)
+        foreach (int length in new[]{20,200})
+        {
+            var source=Mesh(segments,axis,length,41);
+            source.CheckPassage(Mesh(segments+2,axis,length,40),ExportOptions.RemoveChamfers);
+            try { source.CheckPassage(Mesh(segments,axis,length,0),ExportOptions.RemoveThreads); }
+            catch (BlockedPassageException) { continue; }
+            throw new InvalidOperationException($"Capped tube accepted: segments={segments}, axis={axis}, length={length}");
+        }
+        Console.WriteLine("PASS: open and capped tube meshes across six tessellations, three axes and two lengths.");
+    }
+
     private static void CheckFabrication(string folder)
     {
+        CheckTubePassage();
         CheckSolidProfiles();
         CheckBendSide();
         CheckFlanges(folder);

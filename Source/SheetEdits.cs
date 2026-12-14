@@ -13,7 +13,13 @@ internal sealed partial class SheetEdits
     private readonly StockPlan plan;
     private readonly StockGroup[] groups;
     private readonly (StockGroup Group,Board Original)[] sheets;
-    private readonly HashSet<ComponentRow> rows;
+    // Keep a separate history per cutting profile. Marking and bend labels
+    // can be regenerated without changing any placement.
+    private const ExportOptions ShapeOptions = ExportOptions.Allowance | ExportOptions.MaxThickness | ExportOptions.RemoveChamfers;
+    private readonly HashSet<(ComponentRow Row, ExportOptions Shape)> rows;
+
+    private static IEnumerable<(ComponentRow Row, ExportOptions Shape)> Blanks(IEnumerable<ProductionItem> items) =>
+        items.Where(i=>i.Row.CanDxf).Select(i=>(i.Row,i.LayoutOptions & ShapeOptions));
 
     // Keep the original sheet id apart from the visible number. Removing
     // an empty sheet renumbers subsequent sheets, undo restores their ids.
@@ -43,15 +49,14 @@ internal sealed partial class SheetEdits
         AllowCutouts=plan.UseCutouts;
         groups=plan.Groups.ToArray();
         sheets=groups.SelectMany(g=>g.Boards.Select(b=>(g,b))).ToArray();
-        rows=new HashSet<ComponentRow>(sheets.SelectMany(s=>s.Original.Parts).Select(p=>p.Shape.Item.Row)
-            .Concat(plan.Notes.Where(n=>n.Omitted && n.Item.Row.CanDxf).Select(n=>n.Item.Row)));
+        rows=new HashSet<(ComponentRow,ExportOptions)>(Blanks(SheetLayoutFile.Positions(groups,plan)));
         history.Add(new Change { State=sheets.Select((s,i)=>(i,s.Original)).ToArray() });
     }
 
-    internal bool Matches(IEnumerable<ComponentRow> items,ProductionOptions options) =>
+    internal bool Matches(IEnumerable<ProductionItem> items,ProductionOptions options) =>
         plan.Gap==options.SheetGap && plan.UseCutouts==options.UseCutouts &&
         SheetFormat.Same(plan.Formats,options.Formats) &&
-        rows.SetEquals(items.Where(r=>r.CanDxf));
+        rows.SetEquals(Blanks(items));
 
     internal bool SameJob(SheetEdits other) => plan.Gap==other.plan.Gap &&
         plan.UseCutouts==other.plan.UseCutouts && SheetFormat.Same(plan.Formats,other.plan.Formats) &&
@@ -185,8 +190,7 @@ internal sealed partial class SheetEdits
         project?.BindBase(target,token);
         var copy=new SheetEdits(target);
         const string stale="Изменился исходный раскрой. Обновите состав и повторите ручную правку.";
-        if (plan.Gap!=target.Gap || plan.UseCutouts!=target.UseCutouts || !SheetFormat.Same(plan.Formats,target.Formats) ||
-                sheets.Length!=copy.sheets.Length)
+        if (!SameJob(copy) || sheets.Length!=copy.sheets.Length)
             throw new UserInputException(stale);
         for (int i=0;i<sheets.Length;i++)
         {

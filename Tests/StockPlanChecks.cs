@@ -196,9 +196,9 @@ internal static partial class Program
         var work=Plan(roomy,tiles);
         var edits=work.Edits=new SheetEdits(work);
         var original=edits.Current(0);
-        Check(work.Nested==2 && edits.Matches(new[]{tiles.Row,roomy.Row},options) &&
-            !edits.Matches(new[]{roomy.Row},options) &&
-            !edits.Matches(new[]{tiles.Row,roomy.Row},new ProductionOptions { UseCutouts=true,SheetGap=4 }),
+        Check(work.Nested==2 && edits.Matches(new[]{tiles,roomy},options) &&
+            !edits.Matches(new[]{roomy},options) &&
+            !edits.Matches(new[]{tiles,roomy},new ProductionOptions { UseCutouts=true,SheetGap=4 }),
             "Edits belong only to the same selection and clearance");
         Check(edits.Move(0,0,120,95,0,out _) && edits.Move(0,0,0,0,37.5,out _),"Rotate a frame and its contents");
         var rotated=edits.Current(0);

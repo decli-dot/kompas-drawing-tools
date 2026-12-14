@@ -1082,7 +1082,7 @@ internal sealed partial class AssemblyPage : TabPage
         }
         var settings = CurrentOptions(data);
         var order = production.ForOrder(!all, Volume);
-        order.Edits=corrections.FirstOrDefault(e=>e.Matches(choices.Select(c=>c.Row),order));
+        order.Corrections=corrections.ToArray();
         bool track = production.Versions && (all || changed != null);
         Run("Проверка состава перед выгрузкой…", token =>
         {

@@ -201,9 +201,13 @@ internal sealed class ComponentRow
     // solid bodies are scoped to their parent, even when their names match.
     // Material quantities are per occurrence. A shared caption does not imply
     // that two stock bodies have equal lengths, mass or volume.
-    internal string Key => string.Join("\0", Kind, FileName, Embodiment, Marking, Name, Standard, Section, Material, BodyName)
-        + (Section == SpecificationSection.Materials
-            ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}") : "");
+    internal string SourceKey => string.Join("\0", Kind, FileName, Embodiment, Marking, Name, Standard, Section, Material, BodyName);
+
+    // Equal planar contours can come from different thicknesses of the same
+    // material. Include the measured stock before aggregating occurrences.
+    internal string Key => SourceKey + (Section == SpecificationSection.Materials
+        ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}")
+        : Spec.MeasuredSheet ? "\0" + Spec.StockKey : "");
 }
 
 // Occurrences under one parent form a branch. Different branches can point

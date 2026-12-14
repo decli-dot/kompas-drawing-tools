@@ -89,9 +89,9 @@ internal sealed class StockPlan
     {
         var options=new ProductionOptions
         {
-            SheetGap=gap, Kerf=Kerf, Formats=Formats, UseCutouts=UseCutouts, Subset=Subset, Volume=Volume
+            SheetGap=gap, Kerf=Kerf, Formats=Formats, UseCutouts=UseCutouts, Subset=Subset, Volume=Volume,
+            Corrections=corrections.ToArray()
         };
-        options.Edits=corrections.FirstOrDefault(e=>e.Matches(input.Select(i=>i.Row),options));
         var plan=Make(input,sourceRows,options,token);
         if (plan.Sheets==0 || plan.Missed>Missed)
             throw new UserInputException("При этом зазоре не все заготовки помещаются на листы. Прежний раскрой сохранён.");
@@ -200,7 +200,9 @@ internal sealed class StockPlan
             else PipeNester.Arrange(group,plan.Kerf,token);
             if (group.Count>0) plan.Groups.Add(group);
         }
-        options.Edits?.ApplyTo(plan,token);
+        // Match the actual blank options supplied to nesting for every path
+        // (preview, gap change, report and export).
+        options.Corrections.FirstOrDefault(e=>e.Matches(plan.input,options))?.ApplyTo(plan,token);
         return plan;
     }
 }
