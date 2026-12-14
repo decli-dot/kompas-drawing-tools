@@ -17,16 +17,17 @@ internal sealed class CuttingDxf
     {
         internal readonly string Kind;
         internal readonly int Style;
-        internal readonly bool Marking;
+        internal readonly bool Marking, Centre;
         internal readonly double? EllipseArea;
         internal readonly double[] Points, Weights, Knots;
         internal Curve(string kind, int style, double[] points, double[]? weights = null, double[]? knots = null,
-            bool marking = false, double? ellipseArea = null)
+            bool marking = false, double? ellipseArea = null, bool centre = false)
         {
             EllipseArea = ellipseArea;
             Kind = kind;
             Style = style;
             Marking = marking;
+            Centre = centre;
             Points = points;
             Weights = weights ?? Array.Empty<double>();
             Knots = knots ?? Array.Empty<double>();
@@ -46,7 +47,7 @@ internal sealed class CuttingDxf
                 p[3]=((p[3]+degrees)%360+360)%360;
                 p[4]=((p[4]+degrees)%360+360)%360;
             }
-            return new Curve(Kind,Style,p,Weights,Knots,Marking,EllipseArea);
+            return new Curve(Kind,Style,p,Weights,Knots,Marking,EllipseArea,Centre);
         }
     }
 
@@ -88,7 +89,7 @@ internal sealed class CuttingDxf
         entities.Add((5, (handle++).ToString("X")));
         entities.Add((330, "A")); // *Model_Space
         entities.Add((100, "AcDbEntity"));
-        entities.Add((8, style == Fold ? "BEND" : curve.Marking ? "MARKING" : style == Thin ? "BEND_ANGLES" : "0"));
+        entities.Add((8, style == Fold ? "BEND" : curve.Centre ? "HOLE_CENTERS" : curve.Marking ? "MARKING" : style == Thin ? "BEND_ANGLES" : "0"));
         entities.Add((6, style == Fold ? DashTwoDots : style == Thin ? ThinLine : Basic));
         entities.Add((62, style == Cut ? "150" : "7"));
         if (style == Cut) entities.Add((420, "33023")); // KOMPAS basic line, RGB 0,128,255
@@ -149,6 +150,14 @@ internal sealed class CuttingDxf
         if (a == b) throw new UserInputException("Нулевая длина линии гиба.");
         Add(new Curve("LINE", arrow ? Thin : Fold, new[] { x1, y1, x2, y2 }),
             a.CompareTo(b) < 0 ? $"{a}/{b}" : $"{b}/{a}");
+    }
+
+    internal void HoleCentre(double x,double y,double arm)
+    {
+        void Axis(double dx,double dy) => Add(new Curve("LINE",Thin,new[]{x-dx,y-dy,x+dx,y+dy},centre:true),
+            $"centre/{Number(x)}/{Number(y)}/{Number(dx)}");
+        Axis(arm,0);
+        Axis(0,arm);
     }
 
     internal void Circle(double x, double y, double radius)
@@ -250,7 +259,8 @@ internal sealed class CuttingDxf
             flat.CheckContours();
         }
         int next=checked(handle+instances.Sum(p=>p.Flat.geometry.Count));
-        bool angles=instances.Any(p=>p.Flat.geometry.Any(c=>c.Style==Thin && !c.Marking));
+        bool angles=instances.Any(p=>p.Flat.geometry.Any(c=>c.Style==Thin && !c.Marking && !c.Centre));
+        bool centres=instances.Any(p=>p.Flat.geometry.Any(c=>c.Centre));
         bool marking=instances.Any(p=>p.Flat.geometry.Any(c=>c.Marking));
         using var output = new StreamWriter(path, false, Encoding.ASCII);
         void Pair(int code, string value)
@@ -293,13 +303,13 @@ internal sealed class CuttingDxf
             Pair(100, "AcDbBlockEnd");
         }
         Pair(0, "SECTION"); Pair(2, "TABLES");
-        Table("LTYPE", "2", angles || marking ? "6" : "5");
+        Table("LTYPE", "2", angles || marking || centres ? "6" : "5");
         foreach (var entry in new[] { ("3", "ByBlock"), ("4", "ByLayer"), ("5", "Continuous"), ("10", Basic) })
         {
             Record("LTYPE", entry.Item1, "2", "AcDbLinetypeTableRecord", entry.Item2);
             Pair(70, "0"); Pair(3, ""); Pair(72, "65"); Pair(73, "0"); Pair(40, "0");
         }
-        if (angles || marking)
+        if (angles || marking || centres)
         {
             Record("LTYPE", "12", "2", "AcDbLinetypeTableRecord", ThinLine);
             Pair(70, "0"); Pair(3, ""); Pair(72, "65"); Pair(73, "0"); Pair(40, "0");
@@ -311,7 +321,7 @@ internal sealed class CuttingDxf
             Pair(49, segment); Pair(74, "0");
         }
         Pair(0, "ENDTAB");
-        Table("LAYER", "1", (2 + (angles ? 1 : 0) + (marking ? 1 : 0)).ToString(CultureInfo.InvariantCulture));
+        Table("LAYER", "1", (2 + (centres ? 1 : 0) + (angles ? 1 : 0) + (marking ? 1 : 0)).ToString(CultureInfo.InvariantCulture));
         Record("LAYER", "6", "1", "AcDbLayerTableRecord", "0");
         Pair(70, "0"); Pair(62, "7"); Pair(6, Basic); Pair(370, CutWeight);
         Record("LAYER", "7", "1", "AcDbLayerTableRecord", "BEND");
@@ -319,6 +329,11 @@ internal sealed class CuttingDxf
         if (angles)
         {
             Record("LAYER", "8", "1", "AcDbLayerTableRecord", "BEND_ANGLES");
+            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
+        }
+        if (centres)
+        {
+            Record("LAYER", "14", "1", "AcDbLayerTableRecord", "HOLE_CENTERS");
             Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
         }
         if (marking)

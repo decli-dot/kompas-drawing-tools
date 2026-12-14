@@ -166,7 +166,7 @@ internal sealed partial class AssemblyPreview
             for (int j = 0; j < count; j++)
             for (int i = 0; i < n; i += 2) (p[i], p[i+1]) = (p[i+1], -p[i]);
             if (c.Kind == "ARC") { p[3] -= count * 90; p[4] -= count * 90; }
-            return new CuttingDxf.Curve(c.Kind, c.Style, p, c.Weights, c.Knots, c.Marking);
+            return new CuttingDxf.Curve(c.Kind, c.Style, p, c.Weights, c.Knots, c.Marking, c.EllipseArea, c.Centre);
         }
 
         internal void SetDatum(double[]? edge)

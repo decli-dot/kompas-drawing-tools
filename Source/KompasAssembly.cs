@@ -249,11 +249,12 @@ internal sealed partial class KompasAssembly : IDisposable
             // ksVMBaseMarking | ksVMEmbodimentNumber | ksVMAdditionalNumber.
             // The remaining flag (8) is the document code.
             var number = (versions.Call("GetCurrentEmbodimentMarking", 1 | 2 | 4, false) as string)?.Trim();
+            if (number!=null) number=ExportFiles.CleanMarking(number);
             if (!string.IsNullOrEmpty(number) && number != marking &&
                 marking.StartsWith(number, StringComparison.Ordinal))
             {
                 var code = (versions.Call("GetCurrentEmbodimentMarking", 8, false) as string)?.Trim();
-                if (marking.Substring(number!.Length).Trim() == code) return number;
+                if (code!=null && marking.Substring(number!.Length).Trim()==ExportFiles.CleanMarking(code)) return number;
             }
         }
         catch (COMException) { }
@@ -341,10 +342,18 @@ internal sealed partial class KompasAssembly : IDisposable
                     bodyRow.Amount = ReadAmount(body);
                 if (bodyRow.Spec.Pipe || detail && row.Spec.Pipe)
                     SetTubeLength(bodyRow,TubeLength(body, length, bodyRow, bodyRow.Spec.Pipe ? bodyRow.Spec : row.Spec));
-                if (!detail || multiple && (!row.Sheet || bodyRow.Spec.FlatCandidate))
-                    InspectFlatBody(body, bodyRow, bodyRow.Amount.M3);
-                else if (!multiple && (row.Spec.Sheet && !row.Sheet || row.Spec.FlatCandidate))
-                    InspectFlatBody(body, row, bodyRow.Amount.M3);
+                // Query the resulting body, not the number of modelling operations.
+                // One sheet operation can create several bends. An empty VARIANT means none.
+                if (row.Sheet)
+                {
+                    using var features=As(body,"IFeature7");
+                    bodyRow.HasBends=Objects(features.GetOptional("ModelObjects",540)).Any();
+                    if (!multiple) row.HasBends=bodyRow.HasBends;
+                }
+                if (!detail || multiple && (!row.Sheet || bodyRow.Spec.FlatCandidate || bodyRow.FlangePart))
+                    InspectFlatBody(part, body, bodyRow, bodyRow.Amount.M3);
+                else if (!multiple && (row.Spec.Sheet && !row.Sheet || row.Spec.FlatCandidate || row.FlangePart))
+                    InspectFlatBody(part, body, row, bodyRow.Amount.M3);
                 bodies.Add(bodyRow);
             }
         }

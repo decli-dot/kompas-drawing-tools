@@ -88,6 +88,7 @@ internal sealed class AssemblyAnalysis
             var flags=options(row);
             var modes=new List<string>();
             if (flags.HasFlag(ExportOptions.RemoveChamfers)) modes.Add("без фасок");
+            if (row.Flange!=null) modes.Add(flags.HasFlag(ExportOptions.Allowance) ? "с припусками" : "без припусков");
             if (flags.HasFlag(ExportOptions.MaxThickness)) modes.Add("макс. S");
             if (flags.HasFlag(ExportOptions.RemoveThreads)) modes.Add("без резьб");
             if (flags.HasFlag(ExportOptions.Mark)) modes.Add("маркировка");

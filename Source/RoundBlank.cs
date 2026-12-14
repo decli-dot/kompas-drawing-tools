@@ -45,7 +45,7 @@ internal sealed class RoundBlank
 
     // Slice at every change of radius. The sum of signed frusta must match
     // the original B-rep volume BEFORE any machining allowance is restored.
-    internal static RoundBlank? Analyze(IReadOnlyList<Wall> walls, double[] planes, double? m3)
+    internal static RoundBlank? Analyze(IReadOnlyList<Wall> walls, double[] planes, double? m3, bool allowPlain=false)
     {
         if (m3 is not > 0 || planes.Length < 2 || walls.Count == 0 || walls.Count > 512 ||
             planes.Any(z => !Finite(z)) || walls.Any(w => !Finite(w.X) || !Finite(w.Y) ||
@@ -54,7 +54,7 @@ internal sealed class RoundBlank
         var levels=planes.Distinct().OrderBy(z=>z).ToArray();
         double depth=levels.Last()-levels.First();
         int cones=walls.Count(w=>w.Cone);
-        if (depth<=Eps || (cones==0 && levels.Length==2)) return null;
+        if (depth<=Eps || (!allowPlain && cones==0 && levels.Length==2)) return null;
         var cuts=walls.SelectMany(w=>new[]{w.A,w.B}).Concat(levels).Distinct().OrderBy(z=>z).ToArray();
         if (cuts.First()!=levels.First() || cuts.Last()!=levels.Last()) return null;
         var axis=walls.OrderByDescending(w=>Math.Max(w.R,w.S)).First();

@@ -97,13 +97,14 @@ internal sealed class PlateBlank
 
 internal sealed partial class KompasAssembly
 {
-    private CuttingDxf? InspectFlatBody(ComDispatch body, ComponentRow row, double? m3)
+    private CuttingDxf? InspectFlatBody(ComDispatch part, ComDispatch body, ComponentRow row, double? m3)
     {
         bool candidate=row.Spec.FlatCandidate;
         if (!row.IsItem || row.Problem!="" ||
-            !candidate && (!row.Spec.Sheet || row.Sheet && !row.Spec.MeasuredSheet)) return null;
+            !candidate && (!row.Spec.Sheet || row.Sheet && !row.Spec.MeasuredSheet && !row.FlangePart)) return null;
         row.ProfileKey = null;
         row.Blank = null;
+        row.Flange = null;
         row.Rectangle = false;
         var planes = new List<PlateBlank.Plane>();
         var caps = new List<ComDispatch>();
@@ -142,6 +143,19 @@ internal sealed partial class KompasAssembly
             var parallel = Enumerable.Range(0, planes.Count).Where(i => i != a &&
                 main.Alignment(planes[i]) > 1 - 1e-8).ToArray();
             if (parallel.Length == 0) return Reject("Не найдена пара параллельных граней");
+            if (row.FlangePart)
+            {
+                if (other) return Reject("Фланец содержит неподдерживаемые поверхности. Проверьте заготовку");
+                var flange=ReadFlange(part,solid,main,planes,caps,m3);
+                row.ModelThickness=flange.Depth;
+                if (row.Spec.Thickness is not double stockDepth || Math.Abs(stockDepth-flange.Depth)>.0001)
+                    return Reject($"Проверьте толщину листа для фланца. По модели {ProductMaterial.Mm(flange.Depth)} мм");
+                row.Flange=flange;
+                row.ProfileKey=flange.Key;
+                row.FlatIssue="";
+                row.Dimensions=flange.Dimensions(true);
+                return flange.Build(false);
+            }
             if (!candidate && !row.Spec.MeasuredSheet && (cone || parallel.Length>1) && !other && row.Plate==null &&
                 ReadRoundBlank(solid,main,planes,m3) is RoundBlank blank)
             {
@@ -238,7 +252,7 @@ internal sealed partial class KompasAssembly
         return plane.Project(x.Value, y.Value, z.Value);
     }
 
-    private SolidProfile ReadProfile(ComDispatch face, PlateBlank.Plane plane)
+    private SolidProfile ReadProfile(ComDispatch face, PlateBlank.Plane plane, bool rimOnly=false)
     {
         var profile = new SolidProfile();
         foreach (var item in Objects(face.Get<object>("LimitingEdges")))
@@ -261,6 +275,7 @@ internal sealed partial class KompasAssembly
                 throw new UserInputException("Контур содержит неподдерживаемую кривую. Проверьте профиль заготовки");
             var c = ProjectPoint(curve, plane, "GetCentre");
             var center = (c.X,c.Y);
+            if (rimOnly && circle) continue;
             if (circle) profile.Circle(center, curve.Get<double>("Radius"));
             else if (arc) profile.Arc(center, curve.Get<double>("Radius"), Point(0), Point(.5), Point(1));
             else

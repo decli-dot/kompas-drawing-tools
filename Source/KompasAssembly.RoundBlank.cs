@@ -9,16 +9,41 @@ internal sealed partial class KompasAssembly
     // KOMPAS returns trimmed cylinders and cones with two complete circular
     // boundary edges. Reject partial arcs, seams and oblique axes.
     private RoundBlank? ReadRoundBlank(ComDispatch solid, PlateBlank.Plane main,
-        List<PlateBlank.Plane> planes, double? m3)
+        List<PlateBlank.Plane> planes, double? m3, bool flange=false, FlangeRim? rim=null)
     {
         if (planes.Any(p=>main.Alignment(p)<1-1e-8)) return null;
         var walls=new List<RoundBlank.Wall>();
+        var levels=planes.Select(p=>Math.Round(main.Offset(p),6)).ToArray();
+        if (rim!=null)
+        {
+            // Complete the cut-away segments only for the axisymmetric
+            // volume check. DXF generation retains the measured flats.
+            double a=levels.Min(),b=levels.Max();
+            if (FlatArea.Measure(rim.Draw(0).Flat) is not double area) return null;
+            m3+=(Math.PI*rim.Radius*rim.Radius-area*1e6)*(b-a)*1e-9;
+            walls.Add(new RoundBlank.Wall(rim.X,rim.Y,a,rim.Radius,b,rim.Radius));
+        }
         foreach (var item in Objects(solid.Get<object>("ModelObjects",6)))
         {
             using var face=As(item,"IFace");
             if (face.GetBool("IsPlanar")) continue;
             bool cone=face.GetBool("IsCone");
             if (!cone && !face.GetBool("IsCylinder")) return null;
+            if (rim!=null && !cone)
+            {
+                bool partial=false;
+                foreach (var value in Objects(face.Get<object>("LimitingEdges")))
+                {
+                    using var edge=As(value,"IEdge");
+                    if (!edge.GetBool("IsCircle")) { partial=true; break; }
+                }
+                if (partial)
+                {
+                    using var surface=face.RequireObject("MathSurface");
+                    if (!ThroughWall(surface,main,levels.Max()-levels.Min())) return null;
+                    continue;
+                }
+            }
             var ends=new List<(double X,double Y,double Z,double R)>();
             foreach (var value in Objects(face.Get<object>("LimitingEdges")))
             {
@@ -42,6 +67,6 @@ internal sealed partial class KompasAssembly
                 return null;
             walls.Add(wall);
         }
-        return RoundBlank.Analyze(walls,planes.Select(p=>Math.Round(main.Offset(p),6)).ToArray(),m3);
+        return RoundBlank.Analyze(walls,levels,m3,flange);
     }
 }

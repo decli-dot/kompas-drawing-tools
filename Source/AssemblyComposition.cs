@@ -49,6 +49,10 @@ internal sealed class ComponentRow
     internal PlateBlank? Plate;
     internal string? ProfileKey;
     internal RoundBlank? Blank;
+    internal FlangeBlank? Flange;
+    internal bool HasBends = true;
+    internal bool FlangePart => Spec.Sheet && (!Sheet || !HasBends) &&
+        Regex.IsMatch(Name, @"\bфлан(?:ец|цы)\b", RegexOptions.IgnoreCase);
     internal bool PrepareBlank;
     internal bool FromSolid => Rectangle || ProfileKey != null || Blank!=null && PrepareBlank;
     internal string BlankHint => Blank==null ? "" : "Для развёртки включите «"+Blank.Option+"». "+Blank.Description;
@@ -95,7 +99,13 @@ internal sealed class ComponentRow
     internal string CountText(int count, bool volume) =>
         Section == SpecificationSection.Materials ? Amount.Format(count, volume) : count.ToString();
     internal ComponentKind Kind;
-    internal string FileName = "", Marking = "", Name = "", Problem = "", BodyName = "";
+    internal string FileName = "", Name = "", Problem = "", BodyName = "";
+    private string marking = "";
+    internal string Marking
+    {
+        get => marking;
+        set => marking = ExportFiles.CleanMarking(value);
+    }
     internal string? ModelNumber;
     internal string ExportMarking => ModelNumber ?? ExportFiles.WithoutCode(Marking);
     private string material = "";
@@ -118,7 +128,8 @@ internal sealed class ComponentRow
     internal bool RoundPart => CanIges && Kind == ComponentKind.Part && Spec.RoundPipe;
     internal ExportOptions AvailableOptions => Blank!=null && BaseDxf ?
         Blank.Flag | ExportOptions.Mark | ExportOptions.DebugFragment :
-        FromSolid && CanDxf ? ExportOptions.Mark | ExportOptions.DebugFragment :
+        Flange!=null && CanDxf ? ExportOptions.Allowance | ExportOptions.Mark | ExportOptions.DebugFragment :
+        (FromSolid || !HasBends) && CanDxf ? ExportOptions.Mark | ExportOptions.DebugFragment :
         CanDxf ? ExportOptions.Sheet :
         !RoundPart ? ExportOptions.None :
         (TubeFeatures.Chamfers > 0 ? ExportOptions.RemoveChamfers : 0) |
@@ -150,7 +161,7 @@ internal sealed class ComponentRow
         (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
     internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
     internal bool BaseDxf => Problem.Length == 0 && IsItem && Spec.Sheet &&
-        (Sheet || Rectangle || ProfileKey!=null || Blank!=null);
+        (Sheet && !FlangePart || Rectangle || ProfileKey!=null || Blank!=null);
     internal bool CanDxf => BaseDxf && (Blank==null || PrepareBlank);
     // Keep the original KOMPAS spelling in keys, snapshots and geometry checks.
     internal string DisplayName => Name.Contains("$d") ?
@@ -178,6 +189,7 @@ internal sealed class ComponentRow
     internal string Status => ReportProblem ? Problem :
         Purchased ? PurchaseIssue : Section == SpecificationSection.Materials ? "" : HasBodies ? "Несколько тел" :
         Warning.Length != 0 ? Warning :
+        Flange!=null ? Flange.Description :
         Blank!=null && PrepareBlank ? Blank.Description :
         Rectangle ? "Пластина БЧ · прямоугольник проверен" :
         Spec.MeasuredSheet && ProfileKey!=null ? $"Плоская деталь · толщина по модели {ProductMaterial.Mm(ModelThickness!.Value)} мм" :
@@ -255,6 +267,7 @@ internal sealed partial class AssemblyComposition
                 existing.NoDrawing != row.NoDrawing && (existing.Plate != null || row.Plate != null))
             {
                 existing.Blank = null;
+                existing.Flange = null;
                 existing.PrepareBlank = false;
                 existing.Rectangle = false;
                 existing.ProfileKey = null;
@@ -320,7 +333,7 @@ internal sealed partial class AssemblyComposition
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
-                row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
+                row.HasBends == other.HasBends && row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
                 row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold && row.TubeLengthMm == other.TubeLengthMm))
         {
             Flats.Forget();
@@ -367,7 +380,9 @@ internal static class ExportFiles
     private static readonly Regex DocumentCode = new(
         @"(?:\s+|(?<=\d))(?:Э?МД|Э?СБ|Э?МСЕ|Э?МС|ВО|ГЧ|МЧ|МЭ|ТЧ|ЭЧ|УЧ|СП|ВП|ПЗ|ТУ)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    internal static string WithoutCode(string marking) => DocumentCode.Replace(marking.Trim(), "").TrimEnd();
+    // KOMPAS field separators can repeat around an empty field or a document code.
+    internal static string CleanMarking(string value) => Regex.Replace(value, @"(?:\s*\$\|)+\s*", " ").Trim();
+    internal static string WithoutCode(string marking) => DocumentCode.Replace(CleanMarking(marking), "").TrimEnd();
 
     internal static string Label(string extension) => extension switch
     {

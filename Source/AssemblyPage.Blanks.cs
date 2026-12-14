@@ -11,7 +11,7 @@ internal sealed partial class AssemblyPage
     private void ConfigureBlanks()
     {
         if (Busy || composition==null) return;
-        var rows=composition.Rows.Where(r=>r.BaseDxf && r.Blank!=null ||
+        var rows=composition.Rows.Where(r=>r.BaseDxf && (r.Blank!=null || r.Flange!=null) ||
             r.RoundPart && r.AvailableOptions.HasFlag(ExportOptions.RemoveChamfers))
             .OrderBy(r=>r.Marking).ToArray();
         if (rows.Length==0)
@@ -24,7 +24,7 @@ internal sealed partial class AssemblyPage
         var grid=Grid(1,4);
         Rows(grid,74,0,54,64);
         dialog.Controls.Add(grid);
-        var info=Caption("Отметьте нужные операции. Фаски труб исключаются в копии для IGES. Для DXF берутся наружный диаметр и сквозные отверстия без фасок. «Макс. S» также убирает ступени до механической обработки.",Body);
+        var info=Caption("Отметьте нужные операции. Фаски труб исключаются в копии для IGES. «Макс. S» убирает ступени. На фланцах припуски по диаметрам +2 и −2 мм. При проходе менее 40 мм меняется только внутренний диаметр.",Body);
         info.Margin=new Padding(16,4,16,4);
         grid.Controls.Add(info,0,0);
         var list=new ListView { Dock=DockStyle.Fill, View=View.Details, CheckBoxes=true, FullRowSelect=true,
@@ -33,11 +33,11 @@ internal sealed partial class AssemblyPage
         list.Columns.Add("Деталь",280);
         list.Columns.Add("Способ",142);
         list.Columns.Add("Заготовка",450);
-        string Column(ComponentRow r) => r.Blank?.Stepped==true ? "maximum" : "chamfers";
+        string Column(ComponentRow r) => r.Flange!=null ? "allowance" : r.Blank?.Stepped==true ? "maximum" : "chamfers";
         foreach (var r in rows)
         {
-            string mode=r.Blank==null ? "IGES · Без фасок" : "DXF · "+r.Blank.Option;
-            string note=r.Blank?.SizeAndCuts ?? $"Операций фаски {r.TubeFeatures.Chamfers} · {r.Spec.Stock}";
+            string mode=r.Flange!=null ? "DXF · Припуски" : r.Blank==null ? "IGES · Без фасок" : "DXF · "+r.Blank.Option;
+            string note=r.Flange?.Sizes(true) ?? r.Blank?.SizeAndCuts ?? $"Операций фаски {r.TubeFeatures.Chamfers} · {r.Spec.Stock}";
             list.Items.Add(new ListViewItem(new[]{r.Description,mode,note})
                 { Checked=Checked(r,Column(r)), ToolTipText=r.Description+" · "+mode+" · "+note });
         }
@@ -58,6 +58,7 @@ internal sealed partial class AssemblyPage
         for (int i=0;i<rows.Length;i++) SetCheck(rows[i],Column(rows[i]),list.Items[i].Checked);
         SyncChecks("chamfers");
         SyncChecks("maximum");
+        SyncChecks("allowance");
         Message($"Подготовка заготовок · включено {list.CheckedItems.Count} из {rows.Length}. Проверьте предпросмотр перед выгрузкой.");
     }
 }

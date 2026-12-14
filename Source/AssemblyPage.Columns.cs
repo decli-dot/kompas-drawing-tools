@@ -16,6 +16,7 @@ internal sealed partial class AssemblyPage
     {
         ["angles"] = ExportOptions.BendAngles, ["rightAngles"] = ExportOptions.RightAngles,
         ["marking"] = ExportOptions.Mark, ["frw"] = ExportOptions.DebugFragment,
+        ["allowance"] = ExportOptions.Allowance,
         ["maximum"] = ExportOptions.MaxThickness,
         ["chamfers"] = ExportOptions.RemoveChamfers, ["threads"] = ExportOptions.RemoveThreads
     };
@@ -29,7 +30,8 @@ internal sealed partial class AssemblyPage
     private SortOrder direction;
 
     private ExportOptions OptionsFor(ComponentRow item) =>
-        optionsByItem.TryGetValue(item, out var options) ? options : ExportOptions.None;
+        optionsByItem.TryGetValue(item, out var options) ? options :
+        item.Flange!=null ? ExportOptions.Allowance : ExportOptions.None;
 
     private void AddCheckColumn(string name, string title, string explanation)
     {
@@ -175,6 +177,16 @@ internal sealed partial class AssemblyPage
                 row.Cells[0].ToolTipText=item.CanDxf ? ExportFiles.Stem(item)+".dxf" : item.BlankHint;
                 row.Cells["size"].Value=item.Dimensions;
                 row.Cells["size"].ToolTipText=item.CanDxf ? blank.Description : "";
+            }
+        }
+        if (flag==ExportOptions.Allowance && item.Flange is FlangeBlank flange)
+        {
+            lastLayout=null;
+            item.Dimensions=flange.Dimensions(value);
+            foreach (var row in Occurrences(item))
+            {
+                row.Cells["size"].Value=item.Dimensions;
+                row.Cells["size"].ToolTipText=flange.Sizes(value);
             }
         }
         if (item.Blank?.Flag==flag) lastLayout=null;

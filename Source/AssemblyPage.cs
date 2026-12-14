@@ -516,9 +516,10 @@ internal sealed partial class AssemblyPage : TabPage
         AddCheckColumn("marking", "Маркировка", "Маркировать обозначение");
         AddCheckColumn("frw", "FRW", "Сервисный режим · DXF + FRW");
         AddCheckColumn("chamfers", "Без фасок", "Исключить фаски для IGES или взять контур круглой детали без фасок для DXF");
+        AddCheckColumn("allowance", "Припуски", "Фланцы. По диаметру снаружи +2 мм, в центре −2 мм. При отверстии меньше 40 мм снаружи без припуска. До М10 включительно только оси");
         AddCheckColumn("maximum", "Макс. S", "DXF по максимальной толщине без ступеней и фасок. Сохраняются сквозные отверстия");
         AddCheckColumn("threads", "Без резьб", "Удалять резьбы при экспорте IGES. Диаметр может измениться.");
-        table.Columns["maximum"].Visible = table.Columns["threads"].Visible = table.Columns["chamfers"].Visible = false;
+        table.Columns["allowance"].Visible = table.Columns["maximum"].Visible = table.Columns["threads"].Visible = table.Columns["chamfers"].Visible = false;
         Column("drawing", "БЧ");
         Column("local", "Кол.");
         Column("qty", "Всего");
@@ -712,6 +713,8 @@ internal sealed partial class AssemblyPage : TabPage
         corrections.Clear();
         selected.Clear();
         optionsByItem.Clear();
+        if (data!=null) foreach (var row in data.Rows)
+            if (row.Flange!=null) row.Dimensions=row.Flange.Dimensions(true);
         if (data!=null) foreach (var row in data.Rows.Where(r=>r.Blank!=null))
         {
             row.PrepareBlank=false;
@@ -754,7 +757,7 @@ internal sealed partial class AssemblyPage : TabPage
             item.CanIges && item.Dimensions.Length == 0 ? "н/д" : item.Dimensions;
         int index = table.Rows.Add(selected.Contains(item), item.Marking, item.DisplayName,
             Checked(item, "angles"), Checked(item, "rightAngles"), Checked(item, "marking"), Checked(item, "frw"),
-            Checked(item, "chamfers"), Checked(item, "maximum"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
+            Checked(item, "chamfers"), Checked(item, "allowance"), Checked(item, "maximum"), Checked(item, "threads"), item.NoDrawing ? "БЧ" : "",
             item.CountText(node.InParent, Volume), item.CountText(item.Quantity, Volume), size, item.FullMaterial, InitialStatus(item));
         var row = table.Rows[index];
         row.Tag = node;
@@ -766,6 +769,8 @@ internal sealed partial class AssemblyPage : TabPage
             bool available = Eligible(item, column);
             row.Cells[column].ReadOnly = !available;
             row.Cells[column].ToolTipText = available ? (string)table.Columns[column].Tag : "";
+            if (column=="allowance" && item.Flange!=null)
+                row.Cells[column].ToolTipText=item.Flange.Summary(true)+"\n"+item.Flange.Summary(false);
         }
         if (!item.CanIges && !item.CanDxf) row.Cells[0].ReadOnly = true;
         else
@@ -819,7 +824,10 @@ internal sealed partial class AssemblyPage : TabPage
         string format = item.CanDxf ? "DXF" : item.CanIges ? "IGES" : "";
         if (review.TryGetValue(item, out var problems) && problems.Count > 0)
             return string.Join("\n", new[] { format, problems[0] }.Where(s => s != ""));
-        return string.Join("\n", new[] { format, item.Status, item.PreviewProblem }.Where(s => s.Length > 0));
+        string status=item.Status;
+        if (item.Flange is FlangeBlank flange && item.CanDxf && item.Warning.Length==0)
+            status=flange.Summary(Checked(item,"allowance"));
+        return string.Join("\n", new[] { format, status, item.PreviewProblem }.Where(s => s.Length > 0));
     }
 
     private void RefreshPreviewStatus(ComponentRow item)
@@ -956,6 +964,7 @@ internal sealed partial class AssemblyPage : TabPage
         if (Checked(item,"angles")) text.Add(Checked(item,"rightAngles") ?
             "Стрелки и значения всех углов" : "У прямых гибов только стрелки. Для числа 90 включите «+90°».");
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
+        if (item.Flange is FlangeBlank flange) text.Add(flange.Summary(Checked(item,"allowance")));
         if (item.Blank!=null && item.PrepareBlank) text.Add(item.Blank.Description);
         if (item.RoundPart && item.TubeFeatures.Chamfers>0)
             text.Add(Checked(item,"chamfers") ? "IGES без фасок · оригинал сохранит фаски" :

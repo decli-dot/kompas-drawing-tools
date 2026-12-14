@@ -208,11 +208,13 @@ internal sealed partial class AssemblyPage
                 if (file.Subset) selected.Add(pair.Key);
                 SetCheck(pair.Key,"angles",(pair.Value&ExportOptions.BendAngles)!=0);
                 SetCheck(pair.Key,"rightAngles",(pair.Value&ExportOptions.RightAngles)!=0);
+                if (pair.Key.Flange!=null) SetCheck(pair.Key,"allowance",pair.Value.HasFlag(ExportOptions.Allowance));
                 SetCheck(pair.Key,"marking",(pair.Value&ExportOptions.Mark)!=0);
             }
             SyncChecks("select");
             SyncChecks("angles");
             SyncChecks("marking");
+            SyncChecks("allowance");
             foreach (var item in batch.Items.Where(i=>i.Layout!=null)) SetDimensions(item.Row,item.Size,"");
             Remember(plan);
             Message(recovery ? $"Раскрой восстановлен · листов {plan.Sheets} · сохраните проект через Ctrl + S" :

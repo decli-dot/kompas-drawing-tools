@@ -21,7 +21,7 @@ internal sealed class SheetLayoutFile
     internal const string Extension=".kdtcut";
     internal const string Filter="Раскрой листов (*.kdtcut)|*.kdtcut";
     private const int MaxBytes=16*1024*1024;
-    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark|ExportOptions.MaxThickness|ExportOptions.RemoveChamfers;
+    internal const ExportOptions Flags=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark|ExportOptions.Allowance|ExportOptions.MaxThickness|ExportOptions.RemoveChamfers;
 
     [DataContract]
     internal sealed class Item
@@ -143,7 +143,9 @@ internal sealed class SheetLayoutFile
                 throw new UserInputException(entry.Label+" · изменился материал, толщина или формат листа.");
             if (entry.Unfold!=row.Unfold)
                 throw new UserInputException(entry.Label+" · изменился способ получения развёртки.");
-            choices.Add(row,(ExportOptions)entry.Options);
+            if (((ExportOptions)entry.Options & ExportOptions.Allowance)!=0 && row.Flange==null)
+                throw new UserInputException(entry.Label+" · не подтверждена заготовка фланца.");
+            choices.Add(row,(ExportOptions)entry.Options & row.AvailableOptions);
         }
         if (!Subset)
         {
