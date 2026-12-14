@@ -861,7 +861,7 @@ internal sealed partial class AssemblyPage : TabPage
                 var node = Node(row);
                 var item = node.Item;
                 if (onlyIssues.Checked && !HasIssue(item)) continue;
-                string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle,
+                string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle, item.Dimensions,
                     item.NoDrawing ? "БЧ" : "", item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "");
                 if (!words.All(word => fields.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 matches.Add(row);
@@ -945,7 +945,8 @@ internal sealed partial class AssemblyPage : TabPage
         if (item.PreviewProblem.Length > 0) text.Add(item.PreviewProblem);
         if (review.TryGetValue(item, out var issues)) text.AddRange(issues);
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
-        if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
+        if (item.Plate != null) text.Add("Пластина БЧ · " + item.Plate.Description);
+        else if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
             text.Add((item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
         if (item.Warning.Length > 0) text.Add(item.Warning);
         if (item.CanIges || item.CanDxf)
@@ -1049,7 +1050,7 @@ internal sealed partial class AssemblyPage : TabPage
             foreach (var row in Occurrences(component)) ShowResult(row, result);
             foreach (var note in result.Warnings) warnings.Add((component, note));
             foreach (var error in result.Errors) errors.Add((component, error));
-            string auto = choices[index].Dxf && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
+            string auto = choices[index].Dxf && !component.Rectangle && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
             string warning = component.Warning.Length > 0 ? "\r\nВнимание! " + component.Warning : "";
             log.Add(component.Description + " · " + component.Quantity + " шт." + auto + warning + "\r\n" + result.Details);
             Message($"Выгрузка файлов · {index + 1} из {choices.Length} · {component.Description}");
@@ -1101,6 +1102,17 @@ internal sealed partial class AssemblyPage : TabPage
             if (result.Plan!=null)
                 foreach (var note in result.Plan.Notes) warnings.Add((note.Item.Row,note.Note));
             CompleteFiles(result.extra, result.files);
+            int missed = result.Plan?.Missed ?? 0;
+            if (missed > 0 || errors.Count > 0)
+            {
+                var summary = $"Создано файлов деталей {result.files} · ошибок {errors.Count} · вне раскроя {missed} шт.";
+                var details = errors.Select(e => e.Item.Description + " · " + e.Text)
+                    .Concat(result.Plan?.Notes.Where(n => n.Omitted).Select(n =>
+                        n.Item.Row.Description + " · " + n.Item.Row.Quantity + " шт. · " + n.Note) ?? Array.Empty<string>());
+                string notice = summary + "\r\n\r\n" + string.Join("\r\n", details.Distinct());
+                log.Insert(0, notice);
+                if (!closeAfter && Visible) ContentDialog.Inform(this, "Комплект неполный", notice);
+            }
         });
     }
 

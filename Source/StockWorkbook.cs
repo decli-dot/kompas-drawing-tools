@@ -30,7 +30,7 @@ internal static class StockWorkbook
         var plan=batch.Plan!;
         string product=ExportFiles.Stem(batch.Product);
         var pages=new List<Page> { Overview(batch,plan,product), Blanks(plan,product) };
-        if (!plan.Subset) pages.Add(Supplies(plan,product));
+        if (!plan.Subset || plan.Supplies.Count != 0) pages.Add(Supplies(plan,product));
         pages.Add(Boards(plan,product,token));
         pages.Add(Bars(plan,product,token));
         using var output=File.Create(path);
@@ -250,14 +250,16 @@ internal static class StockWorkbook
             page.Num('J',Sum(all.Where(i=>i.Item.Row.CanIges),i=>i.Length),12,$"SUBTOTAL(9,J4:J{last})");
         }
         foreach (var n in plan.Notes.Where(n=>n.Omitted))
-            page.Heading(n.Item.Row.Description+"   ·   "+n.Item.Row.Quantity+" шт.   ·   "+n.Note,13);
+            page.Heading(n.Item.Row.Description+"   ·   "+n.Item.Row.Quantity+" шт.   ·   "+
+                (n.Item.Row.Plate?.Description is string size ? size + " · " : "") + n.Note,13);
         return page;
     }
 
     private static Page Supplies(StockPlan plan,string product)
     {
         var p=new Page("Комплектация","Комплектация   /   "+product,
-            "Количество на всё изделие. Одинаковые материалы суммируются по свойству модели до округления.",
+            (plan.Subset ? "По выбранным позициям. " : "Количество на всё изделие. ") +
+            "Одинаковые материалы суммируются по свойству модели до округления.",
             new[]{25,57,13,18,37},"Обозначение","Наименование","Ед.","Потребность","Сведения");
         string Key(string value) => System.Text.RegularExpressions.Regex.Replace(value.Trim(),@"\s+"," ").ToUpperInvariant();
         foreach (var section in new[]{SpecificationSection.Standard,SpecificationSection.Other,SpecificationSection.Materials})
@@ -265,15 +267,24 @@ internal static class StockWorkbook
             var rows=plan.Supplies.Where(r=>r.Section==section).OrderBy(r=>r.DisplayName).ToList();
             bool materials=section==SpecificationSection.Materials;
             p.Heading(rows.Count==0 ? (materials?"Материалы":section==SpecificationSection.Standard?"Стандартные изделия":"Прочие изделия")+"   ·   нет позиций" : rows[0].SectionTitle);
-            foreach (var set in rows.GroupBy(r=>materials && r.Material!="" ? Key(r.Material) : Key(r.ExportMarking+"|"+r.Name)))
+            foreach (var set in rows.GroupBy(r=>materials ? (r.Material!="" ? r.MaterialKey : r.Key) :
+                Key(r.ExportMarking+"|"+r.Name) + (r.Kind == ComponentKind.Body ? "|" + r.MaterialKey + "|" + r.Dimensions : "")))
             {
                 var row=set.First();
                 string name=materials && row.Material!=""?StockPlan.Material(row):row.DisplayName;
                 int qty=set.Sum(r=>r.Quantity);
-                p.Row(Math.Max(26,18*(name.Length/44+1)));
+                p.Row(Math.Max(!materials && set.Any(r => r.PurchaseIssue != "") ? 82 : 26,18*(name.Length/44+1)));
                 p.Text('A',materials && set.Select(r=>r.ExportMarking).Distinct().Count()>1 ? "" : row.ExportMarking);
                 p.Text('B',name);p.Text('C',materials ? plan.Volume?"м³":"кг":"шт.");
-                if (!materials) p.Num('D',qty,9);
+                if (!materials)
+                {
+                    p.Num('D',qty,9);
+                    string info = string.Join("\n",set.Select(r => r.PurchaseIssue +
+                        (r.Kind == ComponentKind.Body && r.Spec.Pipe ? "\n" + r.Spec.ShortName +
+                         (r.Dimensions == "" ? "" : " · L = " + r.Dimensions + " мм") : ""))
+                        .Where(s => s != "").Distinct());
+                    if (info != "") p.Text('E',info,13);
+                }
                 else
                 {
                     double? total=0;

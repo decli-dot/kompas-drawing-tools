@@ -136,7 +136,7 @@ internal sealed class StockPlan
             {
                 if (!row.CanDxf || item.Layout?.Preview == null || !item.Area.HasValue)
                 {
-                    Skip("Нет замкнутой развёртки для раскроя");
+                    Skip(row.FlatIssue != "" ? row.FlatIssue : "Нет замкнутой развёртки для раскроя");
                     continue;
                 }
                 var size=spec.SheetSize;

@@ -112,6 +112,19 @@ internal sealed partial class KompasAssembly : IDisposable
         using var length = ProfileLengthProperty(properties, doc);
         Visit(top, null, composition, new[] { material, section, format }, length, Array.Empty<int>(), token);
         if (!doc.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Обновите состав.");
+        // Warn as soon as the tree is displayed. The exporter still checks the
+        // live source again just before each file is written.
+        using var docs = application.RequireObject("Documents");
+        var modified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int count = docs.GetInt("Count");
+        for (int i = 0; i < count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            using var current = docs.GetObject("Item", i);
+            if (current != null && current.GetBool("Changed")) modified.Add(current.Get<string>("PathName"));
+        }
+        foreach (var row in composition.Rows)
+            row.SourceChanged = (row.CanDxf || row.CanIges) && modified.Contains(row.FileName);
         composition.ExplainMissingLinks();
         return composition;
     }
@@ -135,13 +148,17 @@ internal sealed partial class KompasAssembly : IDisposable
         if (row.Purchased) return;
         if (row.Kind != ComponentKind.Body) row.Material = ReadProperty(keeper, fields[0]);
         if (row.Section == SpecificationSection.Materials) row.Amount = ReadAmount(source);
-        // Profile bodies made in an assembly carry the stock and L in their
-        // compound name. A part or an arbitrary solid marked БЧ is not enough.
-        if (row.Kind == ComponentKind.Body && row.Section == SpecificationSection.Parts &&
-            row.FileName.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase) &&
-            System.Text.RegularExpressions.Regex.IsMatch(row.BodyName, @"@/.+@/\s*L\s*=",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            row.NoDrawing = ReadProperty(keeper, fields[2]).Equals("БЧ", StringComparison.OrdinalIgnoreCase);
+        if (row.Kind != ComponentKind.Body || row.Section != SpecificationSection.Parts ||
+            !row.FileName.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase)) return;
+        var plate = row.Spec.Sheet ? PlateBlank.Parse(row.BodyName) : null;
+        if (plate == null && !System.Text.RegularExpressions.Regex.IsMatch(row.BodyName, @"@/.+@/\s*L\s*=",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return;
+        row.NoDrawing = ReadProperty(keeper, fields[2]).Equals("БЧ", StringComparison.OrdinalIgnoreCase);
+        if (row.NoDrawing && plate != null)
+        {
+            row.Plate = plate;
+            row.Dimensions = plate.Size;
+        }
     }
 
     private MaterialAmount ReadAmount(ComDispatch source)
@@ -272,7 +289,11 @@ internal sealed partial class KompasAssembly : IDisposable
         };
         ReadFields(part, row, fields);
         if (!row.Purchased) row.ModelNumber = ModelNumber(versions, row.Marking);
-        if (row.Name.Length == 0 && File.Exists(source)) row.Name = Path.GetFileNameWithoutExtension(source);
+        if (row.Name.Length == 0 && File.Exists(source))
+        {
+            row.Name = Path.GetFileNameWithoutExtension(source);
+            row.NameFromFile = true;
+        }
         if (local) row.Problem = "Локальный компонент";
         else if (parent != null && !File.Exists(source))
         {
@@ -318,6 +339,9 @@ internal sealed partial class KompasAssembly : IDisposable
                     bodyRow.Amount = ReadAmount(body);
                 if (bodyRow.Spec.Pipe || detail && row.Spec.Pipe)
                     SetTubeLength(bodyRow,TubeLength(body, length, bodyRow, bodyRow.Spec.Pipe ? bodyRow.Spec : row.Spec));
+                if (!detail) InspectFlatBody(body, bodyRow, bodyRow.Amount.M3);
+                else if (row.Spec.Sheet && !row.Sheet && solids is not Array { Length: > 1 })
+                    InspectFlatBody(body, row, bodyRow.Amount.M3);
                 bodies.Add(bodyRow);
             }
         }
