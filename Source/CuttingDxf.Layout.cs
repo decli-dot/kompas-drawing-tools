@@ -10,7 +10,9 @@ internal sealed class SheetLayout
     private const double Clearance = 1.5;
     private readonly List<(double X, double Y, double U, double V, bool Cut)> edges = new();
     private double left = double.MaxValue, bottom = double.MaxValue, right = double.MinValue, top = double.MinValue;
-    internal string Dimensions => ProductMaterial.Dimension(right - left) + " × " + ProductMaterial.Dimension(top - bottom);
+    internal double Width => right - left;
+    internal double Height => top - bottom;
+    internal string Dimensions => ProductMaterial.Dimension(Width) + " × " + ProductMaterial.Dimension(Height);
 
     internal SheetLayout(CuttingDxf flat)
     {

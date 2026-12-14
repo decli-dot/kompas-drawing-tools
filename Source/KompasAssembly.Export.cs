@@ -200,17 +200,31 @@ internal sealed partial class KompasAssembly
                 if (choice.Dxf)
                 {
                     CuttingDxf flat;
-                    if (row.Rectangle && row.Plate != null && body != null)
+                    if (row.FromSolid)
                     {
-                        // Recheck the actual solid in the source document, including
-                        // exports of cached previews and non-current subassemblies.
+                        // A single-body M3D is represented by its part row. For
+                        // assemblies use the particular body verified by FindBody.
                         var check = row.ForBranch(1);
-                        check.Rectangle = false;
-                        InspectFlatBody(body, check, ReadAmount(body).M3);
-                        if (!check.Rectangle) throw new UserInputException("Контур пластины изменился. Обновите состав.");
-                        flat = row.Plate.Outline();
+                        CuttingDxf? verified = null;
+                        if (body != null) verified = InspectFlatBody(body, check, ReadAmount(body).M3);
+                        else
+                        {
+                            int count = 0;
+                            foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
+                            {
+                                using var solid = As(obj, "IBody7");
+                                if (!solid.GetBool("IsSolid")) continue;
+                                count++;
+                                verified = InspectFlatBody(solid, check, ReadAmount(solid).M3);
+                            }
+                            if (count != 1) throw new UserInputException("Изменилось число тел. Обновите состав.");
+                        }
+                        if (verified == null || row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
+                            throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
+                        flat = verified;
                         if (details) result.Solid = SolidMesh(selected, row);
-                        result.Notes.Add("Пластина БЧ · " + row.Plate.Description);
+                        result.Notes.Add(row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
+                            "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм");
                     }
                     else flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
                     var layout = new SheetLayout(flat);

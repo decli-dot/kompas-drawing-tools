@@ -947,7 +947,7 @@ internal sealed partial class AssemblyPage : TabPage
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
         if (item.Plate != null) text.Add("Пластина БЧ · " + item.Plate.Description);
         else if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
-            text.Add((item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
+            text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
         if (item.Warning.Length > 0) text.Add(item.Warning);
         if (item.CanIges || item.CanDxf)
             text.Add(ExportFiles.Stem(item) + (item.CanDxf ? ".dxf" : ".igs"));
@@ -964,7 +964,8 @@ internal sealed partial class AssemblyPage : TabPage
         if (item.TubeFeatures.Threads > 0 || item.TubeFeatures.Chamfers > 0)
             text.Add($"Фасок {item.TubeFeatures.Chamfers} · Резьб {item.TubeFeatures.Threads}");
         if (item.FullMaterial.Length != 0 && item.FullMaterial != item.Name) text.Add(MaterialText(item));
-        if (item.CanDxf) text.Add(item.Unfold ? "DXF 1:1 по развёртке модели" :
+        if (item.CanDxf) text.Add(item.FromSolid ? "DXF 1:1 по проверенному контуру тела. Проверьте сторону маркировки." :
+            item.Unfold ? "DXF 1:1 по развёртке модели" :
             "DXF 1:1 по наибольшей плоской грани. Проверьте сторону детали.");
         if (!item.FileName.Contains("|")) text.Add(item.FileName);
         if (item.ReportProblem) text.Add(item.Problem);
@@ -1050,7 +1051,7 @@ internal sealed partial class AssemblyPage : TabPage
             foreach (var row in Occurrences(component)) ShowResult(row, result);
             foreach (var note in result.Warnings) warnings.Add((component, note));
             foreach (var error in result.Errors) errors.Add((component, error));
-            string auto = choices[index].Dxf && !component.Rectangle && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
+            string auto = choices[index].Dxf && !component.FromSolid && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
             string warning = component.Warning.Length > 0 ? "\r\nВнимание! " + component.Warning : "";
             log.Add(component.Description + " · " + component.Quantity + " шт." + auto + warning + "\r\n" + result.Details);
             Message($"Выгрузка файлов · {index + 1} из {choices.Length} · {component.Description}");
