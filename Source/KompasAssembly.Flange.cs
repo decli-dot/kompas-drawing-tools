@@ -15,9 +15,11 @@ internal sealed partial class KompasAssembly
             .OrderBy(i=>main.Offset(planes[i])).ToArray();
         if (ends.Length!=planes.Count)
         {
-            if (ends.Length+2!=planes.Count || planes.Any(p=>main.Alignment(p) is >1e-8 and <.99999999))
+            if (planes.Count-ends.Length is not (2 or 4) || planes.Any(p=>main.Alignment(p) is >1e-8 and <.99999999))
                 throw new UserInputException("Проверьте боковые плоскости фланца.");
             rim=FlangeRim.Fit(ReadProfile(caps[ends.First()],main,true),ReadProfile(caps[ends.Last()],main,true));
+            if (planes.Count-ends.Length!=(rim.Rectangular ? 4 : 2))
+                throw new UserInputException("Боковые плоскости не совпадают с контуром фланца.");
         }
         var round=ReadRoundBlank(solid,main,ends.Select(i=>planes[i]).ToList(),volume,true,rim)
             ?? throw new UserInputException("Не подтверждены уступы, сквозные отверстия или объём фланца.");

@@ -59,6 +59,35 @@ internal static partial class Program
                 end.Arc((s*30,t*40),5,(s*30,t*45),(s*31.6,t*44.7),(s*33,t*44));
         }
         var rim=FlangeRim.Fit(end,end);
+        var rectangle=new SolidProfile();
+        foreach (int s in new[]{-1,1})
+        {
+            rectangle.Line((-42.5,s*53),(42.5,s*53));
+            rectangle.Line((s*58.5,-37),(s*58.5,37));
+            foreach (int t in new[]{-1,1})
+                rectangle.Arc((s*42.5,t*37),16,(s*58.5,t*37),
+                    (s*(42.5+Math.Sqrt(128)),t*(37+Math.Sqrt(128))),(s*42.5,t*53));
+        }
+        var box=FlangeRim.Fit(rectangle,rectangle);
+        Check(box.Rectangular && box.Draw(1).Key==rectangle.Key && box.Contains(0,0,38.75,0) &&
+            !box.Contains(55,49,3,0) && !box.Contains(55,0,4,0),"Rectangular rim and corner clearance");
+        Reject(()=>FlangeRim.Fit(rectangle,end),"Mismatched cap outlines");
+        foreach (double bore in new[]{38.75,30.75})
+        {
+            double r=box.Radius;
+            var cylinder=new[]{new Wall(0,0,0,r,8,r),new Wall(0,0,0,bore,8,bore),
+                new Wall(41,36,0,6.5,8,6.5),new Wall(-41,36,0,6.5,8,6.5),
+                new Wall(41,-36,0,6.5,8,6.5),new Wall(-41,-36,0,6.5,8,6.5)};
+            var blank=RoundBlank.Analyze(cylinder,new[]{0d,8d},Math.PI*8*(r*r-bore*bore-4*6.5*6.5)*1e-9,true)!;
+            var rectangular=new FlangeBlank(blank,box,Array.Empty<MetricHole>());
+            var developed=rectangular.Build(true);
+            Check(developed.Closed && rectangular.Dimensions(true)==rectangular.Dimensions(false) &&
+                developed.Geometry.Count(c=>c.Kind=="LINE")==4 &&
+                developed.Geometry.Count(c=>c.Kind=="ARC" && c.Points[2]==16)==4 &&
+                Radii(developed).SequenceEqual(new[]{6.5,6.5,6.5,6.5,bore-1}) &&
+                Radii(rectangular.Build(false)).Last()==bore && rectangular.Summary(true).Contains("117 × 106"),
+                "Rectangular flange stock changes only the bore");
+        }
         var extra=rim.Draw(1).Flat;
         Check(extra.Closed && extra.Geometry.Count(c=>c.Kind=="ARC" && c.Points[2]==56)==2 &&
             extra.Geometry.Count(c=>c.Kind=="ARC" && c.Points[2]==5 &&
@@ -81,13 +110,14 @@ internal static partial class Program
         var flat=new ComponentRow {Kind=ComponentKind.Part, Marking="ТСТ.002", Name="Лист", Sheet=true,
             HasBends=false, Unfold=true, Material="Лист 5;Ст3", FileName="Flat.m3d"};
         tree.Add(flat,tree.Root);
-        using var host=new Form { ClientSize=new Size(900,650), Opacity=0, ShowInTaskbar=false };
+        using var host=TestWindow(900,650);
         var tabs=new TabControl{ Dock=DockStyle.Fill };
         var page=new AssemblyPage(autosave:false);
         host.Controls.Add(tabs);
         tabs.TabPages.Add(page);
         host.Show();
         page.Display(tree);
+        page.ChangeParameters(AssemblyPage.ParameterView.All);
         var table=Descendants(page).OfType<AssemblyGrid>().Single();
         DataGridViewRow Row(ComponentRow c) => table.Rows.Cast<DataGridViewRow>().Single(
             r=>r.Tag is ComponentNode node && node.Item==c);
@@ -95,13 +125,37 @@ internal static partial class Program
             Row(flat).Cells["allowance"].ReadOnly && !Row(flat).Cells["marking"].ReadOnly &&
             Row(component).Cells["angles"].ReadOnly && Row(component).Cells["allowance"].Value is true,
             "A flat sheet has no bend controls and only a flange gets stock");
-        Row(component).Cells["allowance"].Value=false;
-        Check(component.Dimensions==flange.Dimensions(false) && Row(component).Cells["result"].Value.ToString()!.Contains("Ø120"),
-            "Nominal dimensions in table · "+Row(component).Cells["result"].Value);
+        table.FirstDisplayedScrollingColumnIndex=table.Columns["marking"].Index;
+        var header=table.GroupHeaderBounds("Листовые заготовки");
+        Check(header.Height>0 && header.Left==table.GetCellDisplayRectangle(table.Columns["marking"].Index,-1,true).Left &&
+            header.Right==table.GetCellDisplayRectangle(table.Columns["allowance"].Index,-1,true).Right &&
+            table.Columns["allowance"].HeaderCell.ToolTipText.StartsWith("Листовые заготовки") &&
+            table.GroupHeaderBounds("Трубные заготовки").IsEmpty, "Flange allowances belong to the sheet heading");
+        ClickHeader(table,"allowance",group:true);
+        Check(Row(component).Cells["allowance"].Value is true && !table.Columns["allowance"].HeaderCell.ContextMenuStrip.Visible,
+            "Sheet caption must not toggle allowances");
+        ClickHeader(table,"allowance");
+        Check(component.Dimensions==flange.Dimensions(false) && Row(component).Cells["size"].ToolTipText.Contains("Ø120") &&
+            Equals(Row(component).Cells["result"].Value,""), "Nominal diameters belong with dimensions");
         Row(component).Cells["allowance"].Value=true;
-        Check(component.Dimensions==flange.Dimensions(true) && Row(component).Cells["result"].Value.ToString()!.Contains("Ø122") &&
+        Check(component.Dimensions==flange.Dimensions(true) && Row(component).Cells["size"].ToolTipText.Contains("Ø122") &&
+            Equals(Row(component).Cells["result"].Value,"") &&
             new ExportChoice(component,false,true,ExportOptions.Allowance|ExportOptions.RightAngles).Options==ExportOptions.Allowance,
             "Stock dimensions and routing");
+        host.ClientSize=new Size(table.HeaderPixels(1150),host.ClientSize.Height);
+        PageField<ComboBox>(page,"view").SelectedIndex=1;
+        PageField<TextBox>(page,"search").Text="Фланец";
+        table.HorizontalScrollingOffset=0;
+        // Leave part of the last checkbox visible, as in a narrow filtered view.
+        int rightEdge=table.ClientSize.Width;
+        int origin=table.GetCellDisplayRectangle(0,-1,true).Left;
+        int before=table.Columns.Cast<DataGridViewColumn>().Where(c=>c.Visible && c.Name!="name" &&
+            c.DisplayIndex<table.Columns["allowance"].DisplayIndex).Sum(c=>c.Width);
+        table.Columns["name"].Width=rightEdge-origin-before-table.Columns["allowance"].Width/2;
+        var allowance=table.OptionHeaderBounds(table.Columns["allowance"]);
+        Check(allowance.Width>0 && allowance.Width<table.Columns["allowance"].Width &&
+            allowance.Right==rightEdge && table.GroupHeaderBounds("Листовые заготовки").Right==rightEdge,
+            "A partly visible allowance must remain under the sheet caption after filtering");
         host.Close();
         Console.WriteLine("PASS: stepped flange stock, flats, centre marks, thread pitch, 6H holes and flat sheet controls.");
     }

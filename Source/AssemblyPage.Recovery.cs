@@ -58,7 +58,9 @@ internal sealed partial class AssemblyPage
     private void ConfigureProduction()
     {
         bool previous=production.LayoutAutosave;
+        var layout=(production.SheetGap,production.Kerf,production.UseCutouts);
         ProductionDialog.Settings(this,production);
+        if (layout!=(production.SheetGap,production.Kerf,production.UseCutouts)) InvalidateReports();
         if (previous==production.LayoutAutosave) return;
         try { LayoutAutosaveChanged?.Invoke(production.LayoutAutosave); }
         catch (Exception ex)
@@ -75,16 +77,23 @@ internal sealed partial class AssemblyPage
         return Path.Combine(recoveryRoot,"Recovery",id);
     }
 
-    private void OfferRecovery(AssemblyComposition data)
+    private void OfferSetup(AssemblyComposition data)
     {
-        if (!production.LayoutAutosave || !IsHandleCreated || RecoveryFolder(data.Product) is not string folder ||
-            !Directory.Exists(folder) || offeredRecovery.Contains(folder)) return;
-        // Display runs inside Run's completion handler. Wait for it to release
-        // the current operation before starting the next KOMPAS inspection.
+        if (!IsHandleCreated) return;
+        // Wait for the read to release its operation. A recovered project
+        // carries its own formats and must get the first chance to supply them.
         Post(()=>
         {
-            if (composition==data && !Busy && !closeAfter && Visible && offeredRecovery.Add(folder))
+            if (composition!=data || Busy || closeAfter || !Visible) return;
+            if (production.LayoutAutosave && RecoveryFolder(data.Product) is string folder &&
+                Directory.Exists(folder) && offeredRecovery.Add(folder))
                 RestoreLayout(folder,true);
+            if (composition!=data || Busy || closeAfter || !Visible) return;
+            var missing=SheetFormat.Missing(data.Rows,production.Formats);
+            if (missing.Length==0) return;
+            using var dialog=ProductionDialog.Formats(missing,production,prompt:true);
+            if (dialog.ShowDialog(this)==DialogResult.OK)
+                Message("Габариты листов заданы для текущего изделия.");
         });
     }
 

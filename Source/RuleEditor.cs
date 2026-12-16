@@ -56,7 +56,7 @@ internal sealed class RuleEditor : Form
         var logic = Grid(2, 1);
         Rows(logic, 0);
         logic.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        logic.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 245));
+        FixedLastColumn(logic, 245);
         logic.Controls.Add(Caption("Условия · исключения действуют всегда", Strong), 0, 0);
         var mode = Choice();
         mode.Items.AddRange(new[] { "Все условия (И)", "Любое условие (ИЛИ)" });
@@ -107,7 +107,7 @@ internal sealed class RuleEditor : Form
         var textTools = Grid(2, 1);
         Rows(textTools, 0);
         textTools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        textTools.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 255));
+        FixedLastColumn(textTools, 255);
         var insert = Choice();
         insert.Items.AddRange(book.Filters.ToArray());
         insert.DropDownWidth = 410;

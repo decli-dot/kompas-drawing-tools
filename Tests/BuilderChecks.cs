@@ -212,16 +212,14 @@ internal static partial class Program
             var tabs = Descendants(form).OfType<TabControl>().Single();
             void CheckStrip()
             {
-                var updates = Descendants(form).OfType<Button>().Single(b => b.Name == "updates");
-                var about = Descendants(form).OfType<Button>().Single(b => b.Name == "about");
+                var about = Descendants(form).OfType<CommandButton>().Single(b => b.Name == "about");
                 var root = tabs.Parent!;
                 var rect = tabs.GetTabRect(0);
-                Check(rect.Width >= TextRenderer.MeasureText(tabs.TabPages[0].Text, tabs.Font).Width &&
-                    tabs.GetTabRect(tabs.TabCount - 1).Right + tabs.Left < updates.Left && root.ClientRectangle.Contains(updates.Bounds) &&
-                    about.Left > updates.Right && root.ClientRectangle.Contains(about.Bounds) &&
+                Check(about.HasSymbol && rect.Width >= TextRenderer.MeasureText(tabs.TabPages[0].Text, tabs.Font).Width &&
+                    tabs.GetTabRect(tabs.TabCount - 1).Right + tabs.Left < about.Left && root.ClientRectangle.Contains(about.Bounds) &&
                     root.GetChildAtPoint(about.Location) == about &&
-                    updates.Bottom <= tabs.Top + tabs.DisplayRectangle.Top && root.GetChildAtPoint(updates.Location) == updates,
-                    "Tab or update command clipped: " + rect + " / " + updates.Bounds + " / " + root.ClientRectangle);
+                    about.Bottom <= tabs.Top + tabs.DisplayRectangle.Top,
+                    "Tab or About command clipped: " + rect + " / " + about.Bounds + " / " + root.ClientRectangle);
             }
             CheckStrip();
             Capture(form, "main");

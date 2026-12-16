@@ -27,13 +27,13 @@ internal sealed partial class AssemblyPage
                 Message("В папке сборки не найдены модели для восстановления. " +
                     (search.Skipped > 0 ? $"Недоступно при поиске · {search.Skipped}." : ""));
             else if (!automatic) Message("Нет потерянных связей с файлами моделей.");
-            if (automatic) OfferRecovery(data);
+            if (automatic) OfferSetup(data);
             return;
         }
         using var dialog = ProductionDialog.Links(data.Product.FileName, search);
         if (dialog.ShowDialog(this) != DialogResult.OK)
         {
-            if (automatic) OfferRecovery(data);
+            if (automatic) OfferSetup(data);
             return;
         }
         object selection = dialog.Tag;
@@ -44,7 +44,7 @@ internal sealed partial class AssemblyPage
             {
                 ReadComposition("Открытие подсборки", "Чтение подсборки…", token =>
                 {
-                    using var session = new KompasAssembly();
+                    var session = preview.Worker.Connect();
                     return session.OpenAssembly(owner, token);
                 }, search.Root);
                 return;
@@ -53,11 +53,11 @@ internal sealed partial class AssemblyPage
                 !ConfirmLayoutChanges("Восстановление связей")) return;
             Run("Проверка файлов и восстановление связей…", token =>
             {
-                using var session = new KompasAssembly();
+                var session = preview.Worker.Connect();
                 return session.RestoreLinks(data, search, choices, token);
             }, result =>
             {
-                Display(result.Data);
+                Display(result.Data,offerSetup:true);
                 Message(result.Message, result.Error);
                 if (result.Error && !closeAfter) ContentDialog.Inform(this, "Проверьте сборку", result.Message);
             }, "Восстановление отменено до изменения связей.");

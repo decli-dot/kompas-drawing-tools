@@ -346,7 +346,7 @@ internal sealed class SheetCanvas : Control
         if (board==null || Width<=0 || Height<=0) return;
         var g=e.Graphics;
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        float scale=(float)ScaleMm,px=DeviceDpi/96f/scale;
+        float scale=(float)ScaleMm,px=this.Dp(96)/96f/scale;
         var origin=Project(0,0);
         var saved=g.Save();
         g.TranslateTransform(origin.X,origin.Y);

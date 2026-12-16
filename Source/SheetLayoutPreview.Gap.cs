@@ -31,7 +31,7 @@ internal sealed partial class SheetLayoutPreview
         var panel=Grid(2,2);
         panel.Padding=new Padding(12,5,12,6);
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));
+        FixedLastColumn(panel,90);
         Rows(panel,36,0);
         panel.Controls.Add(Caption("Зазор, мм",Body),0,0);
         gap.Value=(decimal)ActivePlan.Gap;
@@ -50,7 +50,7 @@ internal sealed partial class SheetLayoutPreview
                 if (decimal.TryParse(gap.Text,out var typed)) UpdateGapControls(typed);
                 else
                 {
-                    applyGap.Enabled=save.Enabled=saveProject.Enabled=false;
+                    applyGap.Enabled=save.Enabled=saveCurrent.Enabled=saveProject.Enabled=false;
                 }
             }
         };
@@ -69,7 +69,7 @@ internal sealed partial class SheetLayoutPreview
         if (switchingPlan || recalculating!=null) return;
         bool different=(decimal)ActivePlan.Gap!=(typed ?? gap.Value);
         gap.Enabled=!Transferring;
-        save.Enabled=saveProject.Enabled=!Transferring && !different;
+        save.Enabled=saveCurrent.Enabled=saveProject.Enabled=!Transferring && !different;
         applyGap.Enabled=!Transferring && (different || previousPlan!=null);
         returning=!different && previousPlan!=null;
         applyGap.Text=returning ? $"Вернуть {ProductMaterial.Mm(previousPlan!.Gap)} мм" : "Пересчитать";
@@ -108,6 +108,7 @@ internal sealed partial class SheetLayoutPreview
             LeavingPlan?.Invoke(current);
             previousPlan=current;
             ActivePlan=next;
+            UpdateSheetNotes();
             switchingPlan=true;
             edits=next.Edits??=new SheetEdits(next);
             edits.CheckSavedFile();

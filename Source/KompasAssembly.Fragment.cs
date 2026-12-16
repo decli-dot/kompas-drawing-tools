@@ -31,6 +31,7 @@ internal sealed partial class KompasAssembly
                 };
                 using var item = collection.Call("Add") as ComDispatch ??
                     throw new UserInputException("КОМПАС не создал кривую фрагмента.");
+                collection.BindDrawingItem(item);
                 item.Set("Style", curve.Style);
                 switch (curve.Kind)
                 {

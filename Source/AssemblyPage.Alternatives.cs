@@ -28,7 +28,7 @@ internal sealed partial class AssemblyPage
         if (picker.ShowDialog(this)!=DialogResult.OK) return;
         string file=picker.FileName;
         Run("Чтение замен из спецификации…",token=>{
-            using var session=new KompasAssembly();
+            var session = preview.Worker.Connect();
             return session.ReadAlternatives(data,file,token);
         },pairs=>{
             if (closeAfter || data!=composition) return;
@@ -47,7 +47,7 @@ internal sealed partial class AssemblyPage
     {
         if (composition==null || new HashSet<string>(variant.Omitted).SetEquals(composition.Omitted)) return;
         if (!ConfirmLayoutChanges("Изменение комплектации")) return;
-        Display(variant);
+        Display(variant,offerSetup:true);
         Message(variant.Omitted.Length==0 ? "Возвращён полный состав." : variant.Product.Variant);
     }
 }

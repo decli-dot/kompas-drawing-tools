@@ -49,9 +49,11 @@ internal static partial class Program
             Amount=new MaterialAmount(1,v) },root).Item;
         var other=data.Add(new ComponentRow { Kind=ComponentKind.Part, Name="Диск", Marking="R-2",
             Material="Лист 10", Blank=plain, FileName=part, FileTime=row.FileTime },root).Item;
+        var tube=data.Add(new ComponentRow { Kind=ComponentKind.Part, Name="Труба", Marking="R-3",
+            Material="Труба 60х3", TubeFeatures=(1,0) },root).Item;
         data.Add(new ComponentRow{ Kind=ComponentKind.Body, Name="В сборке", Problem="Проверка",
             FileName=Path.Combine(dir,"owner.a3d"), FileTime=row.FileTime },root);
-        Check(!row.CanDxf && !other.CanDxf && row.Warning.Contains("Макс. S") &&
+        Check(!row.CanDxf && !other.CanDxf && row.Warning.Contains("Макс. толщина") &&
             !(new ExportChoice(row,false,true)).Selected,"Default must not guess machining stock");
         using var host=new Form { ClientSize=new Size(700,580), Opacity=0, ShowInTaskbar=false };
         var tabs=new TabControl{ Dock=DockStyle.Fill };
@@ -65,9 +67,17 @@ internal static partial class Program
             line=>line.Tag is ComponentNode n && n.Item==r);
         var line=Line(row);
         Check(line.Cells[0].ReadOnly && !line.Cells["maximum"].ReadOnly &&
-            !Line(other).Cells["chamfers"].ReadOnly && line.Cells["angles"].ReadOnly,"Conditional availability");
+            !Line(other).Cells["sheetChamfers"].ReadOnly && Line(other).Cells["chamfers"].ReadOnly &&
+            !Line(tube).Cells["chamfers"].ReadOnly && Line(tube).Cells["sheetChamfers"].ReadOnly &&
+            line.Cells["angles"].ReadOnly,"Conditional availability");
+        grid.Columns["chamfers"].HeaderCell.ContextMenuStrip.Items[1].PerformClick();
+        Check(Line(tube).Cells["chamfers"].Value is true && !other.PrepareBlank && !other.CanDxf,
+            "Removing tube chamfers must not enable sheet DXF");
         line.Cells["maximum"].Value=true;
-        Line(other).Cells["chamfers"].Value=true;
+        grid.Columns["sheetChamfers"].HeaderCell.ContextMenuStrip.Items[1].PerformClick();
+        grid.Columns["chamfers"].HeaderCell.ContextMenuStrip.Items[2].PerformClick();
+        Check(Line(tube).Cells["chamfers"].Value is false && Line(other).Cells["sheetChamfers"].Value is true,
+            "Clearing tube chamfers must preserve sheet chamfers");
         Check(row.CanDxf && other.CanDxf && !line.Cells[0].ReadOnly &&
             new ExportChoice(row,false,true).Options==ExportOptions.MaxThickness &&
             new ExportChoice(other,false,true).Options==ExportOptions.RemoveChamfers,"Sheet option routing");
@@ -85,7 +95,7 @@ internal static partial class Program
         host.Close();
         var none=Array.Empty<ReportAttachment>();
         var text=AssemblyAnalysis.Attach(none,analysis.Text,Array.Empty<AssemblyAnalysis.Model>());
-        Check(text.Length==1 && Encoding.UTF8.GetString(text[0].Bytes).Contains("Макс. S"),"No model by default");
+        Check(text.Length==1 && Encoding.UTF8.GetString(text[0].Bytes).Contains("Макс. толщина"),"No model by default");
         Reject(()=>AssemblyAnalysis.Attach(text,analysis.Text,analysis.Models.ToArray()));
         Reject(()=>AssemblyAnalysis.Attach(none,analysis.Text,new[]{
             new AssemblyAnalysis.Model(Path.Combine(dir,"host.a3d"),"",DateTime.UtcNow)}));

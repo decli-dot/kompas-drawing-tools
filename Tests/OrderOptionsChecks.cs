@@ -35,13 +35,15 @@ internal static partial class Program
         {
             dialog.Opacity=0;
             dialog.Show();
-            var scope=dialog.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Материал листа");
-            var preset=dialog.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Формат листа");
+            var scope=Descendants(dialog).OfType<ComboBox>().Single(c=>c.AccessibleName=="Материал листа");
+            var preset=Descendants(dialog).OfType<ComboBox>().Single(c=>c.AccessibleName=="Формат листа");
             preset.SelectedIndex=3;
             scope.SelectedIndex=1;
             preset.SelectedIndex=preset.Items.Count-1;
             var w=dialog.Controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Ширина, мм");
             var l=dialog.Controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Длина, мм");
+            Check(dialog.Controls.Cast<Control>().Where(c=>c.Visible).All(c=>dialog.ClientRectangle.Contains(c.Bounds)) &&
+                Math.Abs(dialog.ClientSize.Width-dialog.Dp(670))<=1, "Sheet format controls exceed dialog bounds");
             w.Value=10;
             dialog.AcceptButton!.PerformClick();
             Check(options.Formats.Length==0 && dialog.Visible,"Invalid width committed");
@@ -66,6 +68,20 @@ internal static partial class Program
         var known=Shared(1);
         known.Marking="Т.003";
         known.Material="Лист 2х750х1200 ГОСТ 19903-2015;Ст3";
+        var alternate=Shared(1);
+        alternate.Material="Лист 2х1000х2000 ГОСТ 19903-2015;Ст3";
+        var incomplete=Shared(1);
+        incomplete.Material="Лист 3";
+        var bought=Shared(1);
+        bought.Standard=true;
+        var rows=new[]{incomplete,bought,sheet,sheet.ForBranch(2)};
+        var none=Array.Empty<SheetFormat>();
+        Check(SheetFormat.Missing(rows,none).Single()==sheet &&
+              SheetFormat.Missing(rows,options.Formats).Length==0 &&
+              SheetFormat.Missing(rows,new[]{new SheetFormat("",1500,3000)}).Length==0 &&
+              SheetFormat.Missing(rows.Append(known).ToArray(),none).Length==0 &&
+              SheetFormat.Missing(rows.Concat(new[]{known,alternate}).ToArray(),none).Single()==sheet,
+              "Ask once per usable stock only if neither selected nor uniquely inferred");
         var mixed=StockPlan.Make(new[]{Item(sheet),Item(known)},tree.Rows,options,default);
         Check(mixed.Groups.Count==2 && mixed.Groups.Any(g=>g.Width==750) && mixed.Groups.Any(g=>g.Width==1000),
             "Model dimensions must take precedence");

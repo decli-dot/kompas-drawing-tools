@@ -13,7 +13,7 @@
     <AssemblyTitle>Инструменты для КОМПАС-3D</AssemblyTitle>
     <Deterministic>true</Deterministic>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Source</PathMap>
-    <Version>0.7.0</Version>
+    <Version>0.8.0</Version>
     <Authors>Павел П.</Authors>
     <Company>Павел П.</Company>
   </PropertyGroup>
@@ -26,6 +26,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Security" />
     <Reference Include="System.Numerics" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.Net.Http" />

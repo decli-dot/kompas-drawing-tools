@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace KompasDrawingTools;
 
-// Preview annotations only. Work in double precision in a local frame for each
+// Measurements and preview annotations. Work in double precision in a local frame for each
 // family of parallel bends. U is perpendicular to the bend, V runs along it.
 internal sealed class SheetDimensions
 {
@@ -39,6 +39,19 @@ internal sealed class SheetDimensions
 
     internal readonly List<Track> Tracks = new();
 
+    internal static (double Cos, double Sin) BendFamily(double[] axis)
+    {
+        var (c, s) = KompasAssembly.BendBaseline(axis[2] - axis[0], axis[3] - axis[1]);
+        return (Math.Round(c, 8), Math.Round(s, 8));
+    }
+
+    internal static Datum ProjectBend(double[] p, double c, double s)
+    {
+        double u = (c * (p[0] + p[2]) + s * (p[1] + p[3])) / 2;
+        double a = s * p[0] - c * p[1], b = s * p[2] - c * p[3];
+        return new Datum(u, Math.Min(a, b), Math.Max(a, b));
+    }
+
     internal SheetDimensions(CuttingDxf flat) : this(flat.Geometry, null) { }
     internal SheetDimensions(IEnumerable<CuttingDxf.Curve> geometry, double[]? datum)
     {
@@ -52,8 +65,7 @@ internal sealed class SheetDimensions
             if (curve.Style == CuttingDxf.Cut) cuts.Add(SheetLayout.Sample(curve).ToArray());
             if (curve.Style != CuttingDxf.Fold || curve.Kind != "LINE") continue;
             var p = curve.Points;
-            var (c, s) = KompasAssembly.BendBaseline(p[2] - p[0], p[3] - p[1]);
-            var key = (Math.Round(c, 8), Math.Round(s, 8));
+            var key = BendFamily(p);
             if (!families.TryGetValue(key, out var family)) families.Add(key, family = new());
             family.Add(p);
         }
@@ -73,14 +85,11 @@ internal sealed class SheetDimensions
             var bends = new List<Datum>();
             foreach (var line in family.Value)
             {
-                var a = Project(line[0], line[1]);
-                var b = Project(line[2], line[3]);
-                double u = (a.U + b.U) / 2;
-                double from = Math.Min(a.V, b.V), to = Math.Max(a.V, b.V);
-                int index = bends.FindIndex(d => Math.Abs(d.U - u) < Epsilon);
+                var d = ProjectBend(line, c, s);
+                int index = bends.FindIndex(other => Math.Abs(other.U - d.U) < Epsilon);
                 // Holes and relief cuts can split one axis into several segments.
-                if (index < 0) bends.Add(new Datum(u, from, to));
-                else bends[index] = new Datum(u, Math.Min(from, bends[index].Low), Math.Max(to, bends[index].High));
+                if (index < 0) bends.Add(d);
+                else bends[index] = new Datum(d.U, Math.Min(d.Low, bends[index].Low), Math.Max(d.High, bends[index].High));
             }
             bends.Sort((a, b) => a.U.CompareTo(b.U));
             var spans = new List<Span>();
@@ -137,6 +146,19 @@ internal sealed class SheetDimensions
                     rows[i].OrderBy(d => d.A.U).ToArray()));
             }
         }
+    }
+
+    // Use the same outside datums as the preview, before display rounding or a
+    // manual change of datum. Each segment has its own strip on a stepped part.
+    internal static double? EdgeDistance(double[] axis, (double X, double Y)[][] cuts)
+    {
+        var (c, s) = KompasAssembly.BendBaseline(axis[2] - axis[0], axis[3] - axis[1]);
+        (double U, double V) Project(double x, double y) => (c * x + s * y, s * x - c * y);
+        var bend = ProjectBend(axis, c, s);
+        var edges = cuts.Select(edge => edge.Select(p => Project(p.X, p.Y)).ToArray()).ToArray();
+        var (left, right) = Limits(edges, bend.Low, bend.High);
+        double distance = Math.Min(bend.U - left.U, right.U - bend.U);
+        return distance >= -Epsilon ? Math.Max(0, distance) : null;
     }
 
     // Restrict the outer limits to the strip crossed by this bend. A flange

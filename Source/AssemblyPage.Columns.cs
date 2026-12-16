@@ -17,6 +17,7 @@ internal sealed partial class AssemblyPage
         ["angles"] = ExportOptions.BendAngles, ["rightAngles"] = ExportOptions.RightAngles,
         ["marking"] = ExportOptions.Mark, ["frw"] = ExportOptions.DebugFragment,
         ["allowance"] = ExportOptions.Allowance,
+        ["sheetChamfers"] = ExportOptions.RemoveChamfers,
         ["maximum"] = ExportOptions.MaxThickness,
         ["chamfers"] = ExportOptions.RemoveChamfers, ["threads"] = ExportOptions.RemoveThreads
     };
@@ -33,16 +34,26 @@ internal sealed partial class AssemblyPage
         optionsByItem.TryGetValue(item, out var options) ? options :
         item.Flange!=null ? ExportOptions.Allowance : ExportOptions.None;
 
-    private void AddCheckColumn(string name, string title, string explanation)
+    private int CheckColumnWidth(string name, string title)
     {
-        int label = TextRenderer.MeasureText(title, Small, Size.Empty,
+        int label = TextRenderer.MeasureText(title + " ▾", this.UiFont(Small), Size.Empty,
             TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
-        table.Columns.Add(new DataGridViewCheckBoxColumn
+        int width = Math.Max(table.HeaderPixels(44), label + table.HeaderPixels(11));
+        return name=="angles" ? Math.Max(width,table.HeaderPixels(112)) : width;
+    }
+
+    private void AddCheckColumn(string name, string title, string explanation, string? group = null)
+    {
+        int width = CheckColumnWidth(name, title);
+        var column = new DataGridViewCheckBoxColumn
         {
             Name = name, HeaderText = title, Tag = explanation, Frozen = name == "select",
-            Width = Math.Max(this.Dp(44), label + this.Dp(17)),
+            MinimumWidth = width, Width = width,
             Resizable = DataGridViewTriState.False, SortMode = DataGridViewColumnSortMode.NotSortable
-        });
+        };
+        column.HeaderCell.Tag = group;
+        if (name!="select") column.CellTemplate=new ParameterCell();
+        table.Columns.Add(column);
         checkHeaders[name] = CheckBoxState.UncheckedDisabled;
     }
 
@@ -57,17 +68,43 @@ internal sealed partial class AssemblyPage
             {
                 var menu = new ContextMenuStrip();
                 menu.Items.Add((string)col.Tag).Enabled = false;
-                menu.Items.Add("Выбрать все", null, (_, _) => SetColumn(col.Name, true));
-                menu.Items.Add("Снять все", null, (_, _) => SetColumn(col.Name, false));
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add("Выбрать найденные", null, (_, _) => SetColumn(col.Name, true, true));
-                menu.Items.Add("Снять у найденных", null, (_, _) => SetColumn(col.Name, false, true));
+                if (col.Name == "angles")
+                {
+                    void Scope(string title, AngleScope scope)
+                    {
+                        var entry = new ToolStripMenuItem(title);
+                        menu.Items.Add(entry);
+                        AddAngleChoices(entry.DropDownItems, null, mode => ApplyAngles(mode, scope));
+                    }
+                    Scope("Для всех", AngleScope.All);
+                    Scope("Для найденных", AngleScope.Found);
+                    Scope("Для отмеченных", AngleScope.Marked);
+                }
+                else
+                {
+                    menu.Items.Add("Выбрать все", null, (_, _) => SetColumn(col.Name, true));
+                    menu.Items.Add("Снять все", null, (_, _) => SetColumn(col.Name, false));
+                    menu.Items.Add(new ToolStripSeparator());
+                    menu.Items.Add("Выбрать найденные", null, (_, _) => SetColumn(col.Name, true, true));
+                    menu.Items.Add("Снять у найденных", null, (_, _) => SetColumn(col.Name, false, true));
+                    if (col.Name != "select")
+                    {
+                        menu.Items.Add(new ToolStripSeparator());
+                        menu.Items.Add("Включить у отмеченных", null, (_, _) => SetColumn(col.Name, true, marked:true));
+                        menu.Items.Add("Снять у отмеченных", null, (_, _) => SetColumn(col.Name, false, marked:true));
+                    }
+                }
                 menu.Opening += (_, e) => e.Cancel = Busy || checkHeaders[col.Name] == CheckBoxState.UncheckedDisabled;
                 col.HeaderCell.ContextMenuStrip = menu;
                 table.Disposed += (_, _) => menu.Dispose();
             }
         }
         table.CellPainting += PaintChecks;
+        table.CellMouseClick += (_,e) =>
+        {
+            if (e.Button==MouseButtons.Left && e.RowIndex>=0 && e.ColumnIndex>=0)
+                EditParameter(table.Rows[e.RowIndex].Cells[e.ColumnIndex]);
+        };
         table.CellValueChanged += (_, e) =>
         {
             if (filling || e.RowIndex < 0 || e.ColumnIndex < 0 ||
@@ -85,9 +122,9 @@ internal sealed partial class AssemblyPage
             if (col is DataGridViewCheckBoxColumn)
             {
                 var state = checkHeaders[col.Name];
-                if (state == CheckBoxState.UncheckedDisabled) return;
-                if (e.Y >= this.Dp(23))
-                    SetColumn(col.Name, state != CheckBoxState.CheckedNormal);
+                if (state == CheckBoxState.UncheckedDisabled || e.Y < table.LabelOffset(col)) return;
+                if (table.GroupHeaderHeight == 0 || e.Y >= table.ColumnHeadersHeight - table.CheckHeight)
+                    SetColumn(col.Name, state != CheckBoxState.CheckedNormal, onlyFound:SpecificGroup && col.Name=="select");
                 else ShowColumnMenu(col);
             }
             else if (col.SortMode == DataGridViewColumnSortMode.Programmatic)
@@ -105,6 +142,13 @@ internal sealed partial class AssemblyPage
         };
         table.KeyDown += (_, e) =>
         {
+            if (table.CurrentCell is ParameterCell cell && (e.KeyData==Keys.Space ||
+                e.KeyData==Keys.Enter || e.KeyData==(Keys.Alt|Keys.Down)))
+            {
+                e.SuppressKeyPress=true;
+                EditParameter(cell);
+                return;
+            }
             if (e.KeyData != (Keys.Shift | Keys.F10) ||
                 table.CurrentCell?.OwningColumn is not DataGridViewCheckBoxColumn column) return;
             ShowColumnMenu(column);
@@ -115,33 +159,55 @@ internal sealed partial class AssemblyPage
     private void PaintChecks(object? sender, DataGridViewCellPaintingEventArgs e)
     {
         if (e.ColumnIndex < 0 || table.Columns[e.ColumnIndex] is not DataGridViewCheckBoxColumn col) return;
-        if (e.RowIndex >= 0 && !table.Rows[e.RowIndex].Cells[e.ColumnIndex].ReadOnly) return;
+        bool editable = e.RowIndex >= 0 && !table.Rows[e.RowIndex].Cells[e.ColumnIndex].ReadOnly;
+        if (editable && col.Name=="select") return;
         e.Paint(e.ClipBounds, DataGridViewPaintParts.Background | DataGridViewPaintParts.SelectionBackground |
             DataGridViewPaintParts.Border);
         e.Handled = true;
-        if (e.RowIndex >= 0) return;
+        if (e.RowIndex >= 0)
+        {
+            if (editable) PaintParameter(e,col.Name,Node(table.Rows[e.RowIndex]).Item);
+            return;
+        }
         var r = e.CellBounds;
         var state = checkHeaders[col.Name];
         bool enabled = table.Enabled && state != CheckBoxState.UncheckedDisabled;
         if (!enabled) state = CheckBoxState.UncheckedDisabled;
-        var label = new Rectangle(r.X, r.Y + this.Dp(2), r.Width, this.Dp(22));
-        TextRenderer.DrawText(e.Graphics, col.HeaderText + " ▾", Small, label, enabled ? Ink : Disabled,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
-            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        int top = table.LabelOffset(col);
+        int zone = table.GroupHeaderHeight > 0 ? table.CheckHeight : r.Height;
+        if (table.GroupHeaderHeight > 0)
+        {
+            var label = new Rectangle(r.X, r.Y + top, r.Width, r.Height - top - zone);
+            TextRenderer.DrawText(e.Graphics, col.HeaderText + " ▾", this.UiFont(Small), label, enabled ? Ink : Disabled,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+        if (col.Name!="select")
+        {
+            var control=new Rectangle(r.Left,r.Bottom-zone,r.Width,zone);
+            PaintSwitch(e.Graphics,control,state==CheckBoxState.CheckedNormal,state==CheckBoxState.MixedNormal,enabled);
+            return;
+        }
         Size size = CheckBoxRenderer.GetGlyphSize(e.Graphics, state);
         CheckBoxRenderer.DrawCheckBox(e.Graphics, new Point(r.X + (r.Width - size.Width) / 2,
-            r.Bottom - (this.Dp(27) + size.Height) / 2), state);
+            r.Bottom - (zone + size.Height) / 2), state);
     }
 
     private void ShowColumnMenu(DataGridViewColumn column)
     {
         if (checkHeaders[column.Name] == CheckBoxState.UncheckedDisabled) return;
-        var rect = table.GetCellDisplayRectangle(column.Index, -1, true);
+        var rect = table.OptionHeaderBounds(column);
         column.HeaderCell.ContextMenuStrip.Show(table, new Point(rect.Left, rect.Bottom));
     }
 
-    private static bool Eligible(ComponentRow item, string column) =>
-        column == "select" ? item.CanDxf || item.CanIges : (item.AvailableOptions & OptionFlags[column]) != 0;
+    private static bool Eligible(ComponentRow item, string column)
+    {
+        if (column == "select") return item.CanDxf || item.CanIges;
+        // The same export flag has independent bulk controls for sheet DXF and tube IGES.
+        if (column == "chamfers" && !item.RoundPart || column == "sheetChamfers" && item.Blank == null)
+            return false;
+        return (item.AvailableOptions & OptionFlags[column]) != 0;
+    }
 
     private bool Checked(ComponentRow item, string column) =>
         column == "select" ? selected.Contains(item) : (OptionsFor(item) & OptionFlags[column]) != 0;
@@ -166,47 +232,49 @@ internal sealed partial class AssemblyPage
         var current = OptionsFor(item);
         optionsByItem[item] = SetAnnotation(current,flag,value);
         if (optionsByItem[item]==current || flag==ExportOptions.DebugFragment) return;
+        InvalidateReports();
         if (item.Blank is RoundBlank blank && flag==blank.Flag)
         {
+            sizeErrors.Remove(item);
             item.PrepareBlank=value;
+            UpdatePositionKind(item,BlankTypes.For(item));
             item.Dimensions=value ? new SheetLayout(blank.Profile.Flat).Dimensions : "";
             if (!value) selected.Remove(item);
             foreach (var row in Occurrences(item))
             {
                 row.Cells[0].ReadOnly=!item.CanDxf;
-                row.Cells[0].ToolTipText=item.CanDxf ? ExportFiles.Stem(item)+".dxf" : item.BlankHint;
                 row.Cells["size"].Value=item.Dimensions;
-                row.Cells["size"].ToolTipText=item.CanDxf ? blank.Description : "";
+                row.Cells["size"].ToolTipText="";
             }
         }
         if (flag==ExportOptions.Allowance && item.Flange is FlangeBlank flange)
         {
             lastLayout=null;
+            sizeErrors.Remove(item);
             item.Dimensions=flange.Dimensions(value);
-            foreach (var row in Occurrences(item))
-            {
-                row.Cells["size"].Value=item.Dimensions;
-                row.Cells["size"].ToolTipText=flange.Sizes(value);
-            }
+            foreach (var row in Occurrences(item)) row.Cells["size"].Value=item.Dimensions;
         }
         if (item.Blank?.Flag==flag) lastLayout=null;
         coverage="Параметры изменены. Для обновления всех результатов повторите проверку изделия.";
         results.Remove(item);
         review.Remove(item);
+        verified.Remove(item);
+        operationIssues.Remove(item);
         warnings.RemoveAll(issue => issue.Item == item);
         errors.RemoveAll(issue => issue.Item == item);
         ShowIssues();
         item.PreviewProblem = "";
-        RefreshPreviewStatus(item);
+        RefreshPartCheck(item);
     }
 
     private IEnumerable<ComponentRow> FoundItems() => matches.Select(r => Node(r).Item).Distinct();
 
-    private void SetColumn(string column, bool value, bool onlyFound = false)
+    private void SetColumn(string column, bool value, bool onlyFound = false, bool marked = false)
     {
         if (Busy || composition == null) return;
         table.EndEdit();
-        foreach (var row in onlyFound ? FoundItems() : composition.Rows)
+        IEnumerable<ComponentRow> targets = marked ? selected.ToArray() : onlyFound ? FoundItems() : composition.Rows;
+        foreach (var row in targets)
             if (Eligible(row, column)) SetCheck(row, column, value);
         SyncChecks(column);
     }
@@ -232,8 +300,9 @@ internal sealed partial class AssemblyPage
                 {
                     string other=column=="angles" ? "rightAngles" : "angles";
                     if (!row.Cells[other].ReadOnly) row.Cells[other].Value=Checked(item,other);
+                    table.InvalidateCell(row.Cells["angles"]);
                 }
-                if (item.Blank!=null && (column=="chamfers" || column=="maximum"))
+                if (item.Blank!=null && (column=="sheetChamfers" || column=="maximum"))
                     row.Cells[0].Value=selected.Contains(item);
                 if (row.Cells[column].ReadOnly) continue;
                 bool value = Checked(item, column);
@@ -244,11 +313,10 @@ internal sealed partial class AssemblyPage
         UpdateCheckHeaders();
         ShowSelection();
         if (column != "select") ShowDetail(false);
-        if (column=="chamfers" || column=="maximum")
+        if (column=="sheetChamfers" || column=="maximum")
         {
             if (!filtering && composition!=null)
                 totals.Text=$"Позиций {composition.Rows.Count-1}  ·  DXF {composition.Rows.Count(r=>r.CanDxf)}  ·  IGES {composition.Rows.Count(r=>r.CanIges)}";
-            showLayout.Enabled=!Busy && composition?.Rows.Any(r=>r.CanDxf)==true;
             export.Enabled=!Busy && selected.Count>0;
             exportAll.Enabled=Busy || composition?.Rows.Any(r=>r.CanDxf || r.CanIges)==true;
         }
@@ -260,25 +328,40 @@ internal sealed partial class AssemblyPage
     {
         foreach (DataGridViewCheckBoxColumn col in table.Columns.OfType<DataGridViewCheckBoxColumn>())
         {
-            var rows = composition?.Rows.Where(r => Eligible(r, col.Name)).ToList();
+            bool scoped = SpecificGroup && col.Name=="select";
+            var rows = (scoped ? FoundItems() : composition?.Rows)?.Where(r => Eligible(r, col.Name)).ToList();
             int total = rows?.Count ?? 0, count = rows?.Count(r => Checked(r, col.Name)) ?? 0;
             checkHeaders[col.Name] = total == 0 ? CheckBoxState.UncheckedDisabled :
                 count == 0 ? CheckBoxState.UncheckedNormal :
                 count == total ? CheckBoxState.CheckedNormal : CheckBoxState.MixedNormal;
             int visible = FoundItems().Count(row => Eligible(row, col.Name));
             var menu = col.HeaderCell.ContextMenuStrip.Items;
-            menu[3].Available = menu[4].Available = menu[5].Available = filtering;
-            menu[4].Text = $"Выбрать найденные ({visible})";
-            menu[5].Text = $"Снять у найденных ({visible})";
-            menu[4].Enabled = menu[5].Enabled = visible != 0;
-            if (col.Name == "select")
+            if (col.Name == "angles")
             {
-                found.Text = menu[4].Text;
-                found.Size = found.GetPreferredSize(Size.Empty);
-                found.Enabled = !Busy && visible != 0;
+                int marked = selected.Count(row => Eligible(row, col.Name));
+                menu[2].Available = filtering;
+                menu[2].Enabled = visible != 0;
+                menu[2].Text = $"Для найденных ({visible})";
+                menu[3].Enabled = marked != 0;
+                menu[3].Text = $"Для отмеченных ({marked})";
             }
-            col.HeaderCell.ToolTipText = $"{col.Tag} · {count} из {total}\n" +
-                "Галочка действует на всю сборку. Нажмите название для команд «Выбрать все» и «Снять все».";
+            else
+            {
+                menu[3].Available = menu[4].Available = menu[5].Available = filtering;
+                menu[4].Text = $"Выбрать найденные ({visible})";
+                menu[5].Text = $"Снять у найденных ({visible})";
+                menu[4].Enabled = menu[5].Enabled = visible != 0;
+                if (col.Name != "select")
+                {
+                    int marked = selected.Count(row=>Eligible(row,col.Name));
+                    menu[7].Enabled = menu[8].Enabled = marked != 0;
+                    menu[7].Text = $"Включить у отмеченных ({marked})";
+                    menu[8].Text = $"Снять у отмеченных ({marked})";
+                }
+            }
+            col.HeaderCell.ToolTipText = (col.HeaderCell.Tag is string group ? group + " · " : "") +
+                $"{col.Tag} · {count} из {total}\n" +
+                (scoped ? "Только найденные в этой группе." : "Для всей сборки. Другие варианты — в меню.");
             table.InvalidateCell(col.HeaderCell);
         }
     }
@@ -328,24 +411,37 @@ internal sealed partial class AssemblyPage
 
     private void Populate(AssemblyComposition data)
     {
-        table.Columns["local"].Visible = !Summary;
-        // With tube options the long material column would push the export
-        // status off screen. Keep it beside the sizes for the whole session.
-        bool tubeOptions = data.Rows.Any(r => (r.AvailableOptions & ExportOptions.Tube) != 0);
-        table.Columns["result"].DisplayIndex = Summary ? table.Columns["qty"].DisplayIndex + 1 :
-            table.Columns.Count - (tubeOptions ? 2 : 1);
+        if (table.Columns["material"].DisplayIndex > table.Columns["size"].DisplayIndex)
+            table.Columns["material"].DisplayIndex = table.Columns["size"].DisplayIndex;
         if (!Summary) AddNode(data.Root);
         else foreach (var node in FlatOrder(data.UniqueComponents)) AddNode(node);
     }
 
+    private void ShowField(string key, bool visible)
+    {
+        var col = table.Columns[key];
+        if (col.Visible == visible) return;
+        if (!visible && table.CurrentCell is { } current && current.OwningColumn == col)
+            table.CurrentCell = current.OwningRow.Cells["name"];
+        col.Visible = visible;
+    }
+
     private void ShowApplicableColumns()
     {
-        if (composition == null) return;
-        var items = filtering && Summary && matches.Count > 0 ? FoundItems() : composition.Rows;
-        if (!showColumns.Checked && table.CurrentCell is { } current && OptionFlags.ContainsKey(current.OwningColumn.Name))
-            table.CurrentCell = current.OwningRow.Cells["name"];
+        var items = filtering && (Summary || SpecificGroup) ? FoundItems() : composition?.Rows;
+        bool separate = detailed.Checked;
+        ShowField("mark", separate);
+        ShowField("drawing", separate);
+        ShowField("local", separate && !Summary);
+        table.Columns["name"].HeaderText = separate ? "Наименование" : "Деталь";
+        table.Columns["result"].DefaultCellStyle.WrapMode = separate ? DataGridViewTriState.True : DataGridViewTriState.False;
         foreach (string key in OptionFlags.Keys)
-            table.Columns[key].Visible = showColumns.Checked && items.Any(item => Eligible(item, key));
+            ShowField(key, key!="rightAngles" && EditingParameters && items?.Any(item => Eligible(item, key)) == true);
+        table.UpdateHeaderHeight();
+        var select=table.Columns["select"];
+        select.MinimumWidth = table.HeaderPixels(39);
+        select.Width=table.GroupHeaderHeight==0 ? select.MinimumWidth :
+            TextRenderer.MeasureText(select.HeaderText + " ▾",this.UiFont(Small)).Width + table.HeaderPixels(10);
         AdjustWrappedColumns();
     }
 

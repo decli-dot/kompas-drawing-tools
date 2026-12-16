@@ -1,9 +1,7 @@
 using System;
-using System.Diagnostics;
+using System.Linq;
 using System.Drawing;
 using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using static KompasDrawingTools.InterfaceStyle;
 
@@ -11,84 +9,81 @@ namespace KompasDrawingTools;
 
 internal sealed partial class MainForm
 {
-    private CancellationTokenSource? folderCheck;
+    private readonly UpdateSession updateSession = new();
+    private bool installOnClose;
+    private Version? notifiedVersion;
+    private NotifyIcon? notification;
+    private readonly System.Windows.Forms.Timer updateClock = new() { Interval = 4000 };
+    private readonly System.Windows.Forms.Timer hideNotice = new() { Interval = 30000 };
 
-    private async Task CheckUpdates(bool manual)
+    private void ScheduleUpdates()
     {
-        if (!manual) return;
-        if (folderCheck != null)
+        updateClock.Tick += async (_, _) =>
         {
-            folderCheck.Cancel();
-            return;
+            updateClock.Interval = (int)TimeSpan.FromHours(6).TotalMilliseconds;
+            if (preferencesError == null) await updateSession.CheckAsync();
+        };
+        updateClock.Start();
+    }
+
+    private void BindUpdates(CommandButton about, ToolTip hints)
+    {
+        void RefreshNotice()
+        {
+            var version = updateSession.Available;
+            bool show = version != null && (updateSession.Ready || updateSession.Error);
+            string title = show ? "Доступна версия " + version!.ToString(3) : "О программе, обновления и связь с автором";
+            if (title == about.AccessibleName) return;
+            about.Text = show ? "О программе · " + version!.ToString(3) : "О программе";
+            about.Highlight = show;
+            about.Icon = show ? Symbol.Refresh : Symbol.Info;
+            about.AccessibleName = title;
+            hints.SetToolTip(about, title + " (F1)");
+            about.Parent?.PerformLayout();
+            if (!show || notifiedVersion == version || !IsHandleCreated) return;
+            notifiedVersion = version;
+            if (OwnedForms.Any(f => f is AboutDialog) || AppIcon == null) return;
+            try
+            {
+                notification?.Dispose();
+                notification = new NotifyIcon { Icon = AppIcon, Text = "Инструменты для КОМПАС-3D", Visible = true };
+                notification.BalloonTipClicked += (_, _) =>
+                {
+                    if (IsDisposed || !Enabled) return;
+                    if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                    Activate();
+                    ShowAbout();
+                };
+                notification.ShowBalloonTip(10000, title, updateSession.Ready
+                    ? "Обновление скачано. Нажмите, чтобы установить и перезапустить программу."
+                    : "Откройте «О программе», чтобы повторить загрузку.", ToolTipIcon.Info);
+                hideNotice.Stop();
+                hideNotice.Start();
+            }
+            catch (System.ComponentModel.Win32Exception) { /* The in-app notice is still available. */ }
         }
 
-        string? folder = catalog.UpdateFolder;
-        string installed = ReleaseUpdates.Installed.ToString(3);
-        using var request = new CancellationTokenSource();
-        void StopCheck(object? sender, FormClosedEventArgs args) => request.Cancel();
-        bool Active() => !IsDisposed && !Disposing && !request.IsCancellationRequested && catalog.UpdateFolder == folder;
-        try
+        hideNotice.Tick += (_, _) => { hideNotice.Stop(); notification?.Dispose(); notification = null; };
+        updateSession.Changed += RefreshNotice;
+        RefreshNotice();
+        Disposed += (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(folder))
-            {
-                if (ContentDialog.Ask(this, "Релизы на GitHub",
-                    "Установлена версия " + installed + ". Открыть страницу релизов в браузере?" +
-                    "\r\n\r\nНужен вход в GitHub с доступом к закрытому репозиторию decli-dot/kompas-drawing-tools." +
-                    " Сравните версию и проверьте SHA-256 скачанного файла перед запуском.", "Открыть GitHub"))
-                    Process.Start(new ProcessStartInfo(ReleaseUpdates.ReleasesUrl) { UseShellExecute = true })?.Dispose();
-                return;
-            }
+            updateClock.Dispose();
+            hideNotice.Dispose();
+            notification?.Dispose();
+            updateSession.Dispose();
+        };
+    }
 
-            if (folder!.Replace('/', '\\').StartsWith(@"\\", StringComparison.Ordinal) &&
-                !ContentDialog.Ask(this, "Проверка сетевой папки",
-                    "Проверить версию приложения в этой сетевой папке?\r\n\r\n" + folder, "Проверить"))
-                return;
-
-            folderCheck = request;
-            FormClosed += StopCheck;
-            updates.Text = "Отменить проверку";
-            updates.Size = updates.GetPreferredSize(Size.Empty);
-            var version = await ReleaseUpdates.ReadVersionAsync(folder!, request.Token);
-            if (!Active()) return;
-            if (version <= ReleaseUpdates.Installed)
-            {
-                ContentDialog.Inform(this, "Обновления",
-                    "Установлена версия " + installed + ". В папке версия " + version.ToString(3) +
-                    ". Обновление не требуется.");
-                return;
-            }
-
-            using var prompt = new ReleaseDigestDialog(folder!, version);
-            if (prompt.ShowDialog(this) != DialogResult.OK || !Active()) return;
-            await ReleaseUpdates.VerifyLocalAsync(folder!, version, prompt.Digest, request.Token);
-            if (Active())
-                ContentDialog.Inform(this, "Проверка завершена",
-                    "Версия " + version.ToString(3) + ". SHA-256 совпадает с введённым значением." +
-                    "\r\n\r\nПрограмма не заменяла и не запускала файл. Для установки закройте текущую версию." +
-                    "\r\n\r\n" + Path.Combine(folder!, ReleaseUpdates.FileName));
-        }
-        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.Cancel || !installOnClose || e.CloseReason != CloseReason.UserClosing) return;
+        try { updateSession.Install(); }
         catch (Exception ex)
         {
-            if (Active())
-                ContentDialog.Inform(this, "Обновления", string.IsNullOrWhiteSpace(folder)
-                    ? "Не удалось открыть браузер. Страница релизов — " + ReleaseUpdates.ReleasesUrl
-                    : ex is UserInputException || ex is InvalidDataException || ex is TimeoutException
-                        ? ex.Message
-                        : "Не удалось прочитать KompasDrawingTools.exe. Проверьте доступ к папке и файл обновления.");
-        }
-        finally
-        {
-            FormClosed -= StopCheck;
-            if (folderCheck == request)
-            {
-                folderCheck = null;
-                if (!IsDisposed && !Disposing)
-                {
-                    updates.Text = "Проверить обновления";
-                    updates.Size = updates.GetPreferredSize(Size.Empty);
-                }
-            }
+            e.Cancel = true;
+            ContentDialog.Inform(this, "Не удалось начать обновление", ex.Message);
         }
     }
 }

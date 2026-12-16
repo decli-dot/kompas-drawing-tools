@@ -25,11 +25,22 @@ internal sealed partial class SheetLayoutPreview
     private readonly OptionCheck allow=new("Разрешить в вырезах") { Dock=DockStyle.None };
     private readonly ContextMenuStrip destinations=new();
     private readonly CommandButton transfer=new("На другой лист…");
-    private readonly CommandButton save=new("Выгрузить DXF",style:CommandStyle.Accent)
-        { DialogResult=DialogResult.OK,AccessibleName="Выгрузить все листы из предпросмотра в DXF" };
+    private readonly CommandButton saveCurrent=new("Текущий лист в DXF")
+        { AccessibleName="Выгрузить текущий лист из предпросмотра в DXF" };
+    private readonly CommandButton save=new("Все листы в DXF",style:CommandStyle.Accent)
+        { AccessibleName="Выгрузить все листы из предпросмотра в DXF" };
+    internal int? RequestedSheet { get; private set; }
     private int sourceSheet=-1;
     private int[] sourceParts=Array.Empty<int>();
     private bool Transferring => sourceSheet>=0;
+
+    private void RequestDxf(bool current)
+    {
+        if (Transferring || viewer.Moving || recalculating!=null || sheets.SelectedIndex<0 ||
+            (decimal)ActivePlan.Gap!=gap.Value) return;
+        RequestedSheet = current ? sheets.SelectedIndex + 1 : null;
+        DialogResult=DialogResult.OK;
+    }
 
     private void AddEditor(TableLayoutPanel body)
     {
@@ -45,6 +56,9 @@ internal sealed partial class SheetLayoutPreview
         tips.SetToolTip(redo,"Повторить действие (Ctrl + Y)");
         tips.SetToolTip(reset,"Восстановить автоматическое расположение на всех листах. Это действие можно отменить.");
         tips.SetToolTip(save,"Выгрузить все листы из этого окна в папку выгрузки с учётом правок.");
+        tips.SetToolTip(saveCurrent,"Выгрузить только показанный лист с учётом правок. Номер листа в имени файла сохранится.");
+        saveCurrent.Click+=(_,_)=>RequestDxf(true);
+        save.Click+=(_,_)=>RequestDxf(false);
         tips.SetToolTip(openProject,"Открыть раскрой для текущей сборки (Ctrl + O)");
         tips.SetToolTip(saveProject,"Сохранить раскрой с историей правок. Ctrl + S — сохранить, Ctrl + Shift + S — сохранить как.");
         openProject.Click+=(_,_)=>RequestFile();
@@ -62,35 +76,41 @@ internal sealed partial class SheetLayoutPreview
         mode.AccessibleName="Состояние раскроя";
         var tools=new Control[]{step,degrees,clockwise,counter,undo,redo,reset,allow,transfer};
         strip.Controls.AddRange(tools);
-        strip.Controls.AddRange(new Control[]{manual,mode,openProject,saveProject,save,help});
+        strip.Controls.AddRange(new Control[]{manual,mode,openProject,saveProject,saveCurrent,save,help});
         void Arrange()
         {
-            int D(int value)=>strip.Dp(value);
+            int D(int value)=>LayoutPixels(value);
             manual.SetBounds(D(16),D(8),D(150),D(34));
             allow.SetBounds(manual.Right,D(8),D(195),D(34));
             transfer.SetBounds(allow.Right,D(8),D(176),D(34));
             int start=manual.Checked ? transfer.Right+D(16) : manual.Right;
-            // Reserve the status before expanding the file commands. On the
-            // smallest widths the status has its own line below the tools.
-            int space=strip.Width-start-D(16+18+4);
-            bool compact=space<D(178+162+144+180);
-            bool shortDxf=space<D(40+40+144+180);
-            save.Text=shortDxf ? "DXF" : "Выгрузить DXF";
+            // Keep both DXF scopes explicit even when the file tools need their own row.
+            int dxf=save.GetPreferredSize(Size.Empty).Width;
+            int one=saveCurrent.GetPreferredSize(Size.Empty).Width;
+            int space=strip.Width-start-D(16+24+4)-one-dxf;
+            bool ownRow=space<D(80);
+            bool compact=space<D(178+162+180);
+            int h=manual.Checked ? 94 : 50;
+            int fileTop=ownRow ? D(h) : D(8);
+            int fileHeight=Math.Max(D(34),save.Font.Height+D(4));
             int right=strip.Width-D(16);
             void FileButton(Control button,int width)
             {
-                right-=D(width);
-                button.SetBounds(right,D(8),D(width),D(34));
+                right-=width;
+                button.SetBounds(right,fileTop,width,fileHeight);
                 right-=D(6);
             }
-            FileButton(save,shortDxf ? 68 : 144);
-            FileButton(saveProject,compact ? 40 : 178);
-            FileButton(openProject,compact ? 40 : 162);
-            int h=manual.Checked ? 94 : 50;
-            bool below=right-start-D(4)<D(180);
-            body.RowStyles[1].Height=D(h+(below ? 23 : 0));
-            if (below) mode.SetBounds(D(16),D(h-6),Math.Max(0,strip.Width-D(32)),D(23));
-            else mode.SetBounds(start,D(8),right-start-D(4),D(34));
+            FileButton(save,dxf);
+            FileButton(saveCurrent,one);
+            FileButton(saveProject,D(compact ? 40 : 178));
+            FileButton(openProject,D(compact ? 40 : 162));
+            int statusStart=ownRow ? D(16) : start;
+            bool below=right-statusStart-D(4)<D(180);
+            int bottom=Math.Max(D(h),fileTop+fileHeight+D(8));
+            int statusHeight=Math.Max(D(23),mode.Font.Height);
+            body.RowStyles[1].Height=bottom+(below ? statusHeight : 0);
+            if (below) mode.SetBounds(D(16),bottom-D(6),Math.Max(0,strip.Width-D(32)),statusHeight);
+            else mode.SetBounds(statusStart,fileTop,right-statusStart-D(4),fileHeight);
             foreach (var c in tools) c.Visible=manual.Checked;
             int x=D(16),y=D(51);
             void Place(Control control,int w,int space=6)
@@ -110,6 +130,7 @@ internal sealed partial class SheetLayoutPreview
             help.SetBounds(x,y,Math.Max(0,strip.Width-x-D(8)),D(34));
         }
         strip.SizeChanged+=(_,_)=>Arrange();
+        Load+=(_,_)=>Arrange();
         manual.CheckedChanged+=(_,_)=>{
             viewer.CancelMove();
             viewer.Editable=manual.Checked;
@@ -157,7 +178,7 @@ internal sealed partial class SheetLayoutPreview
         mode.ForeColor=autosaveFailed ? Error : Transferring || edits.IsSaved || copied ? Accent : dirty ? Warning : Muted;
         openProject.Enabled=saveProject.Enabled=!Transferring;
         manual.ForeColor=edits.Changed ? Accent : Ink;
-        manual.Enabled=allow.Enabled=save.Enabled=parts.Enabled=sheets.Enabled=degrees.Enabled=!Transferring;
+        manual.Enabled=allow.Enabled=parts.Enabled=sheets.Enabled=degrees.Enabled=!Transferring;
         previous.Enabled=!Transferring && sheets.SelectedIndex>0;
         next.Enabled=!Transferring && sheets.SelectedIndex+1<edits.Count;
         clockwise.Enabled=counter.Enabled=!Transferring && parts.SelectedIndices.Count==1;

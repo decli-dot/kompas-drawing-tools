@@ -49,6 +49,9 @@ internal static partial class Program
             T Find<T>(string title) where T : Control =>
                 Descendants(builder).OfType<T>().Single(c => c.AccessibleName == title);
             var combo = Find<ComboBox>("Вид изделия");
+            var input = combo.Parent!.Parent!;
+            Check(input is InputField && input.Height >= builder.Dp(27) && input.Height <= builder.Dp(40),
+                "Generated builder cards must scale only once");
             combo.Focus();
             combo.SelectedItem = combo.Items.Cast<FilterValue>().Single(i => i.Name == "Деталь");
             typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!

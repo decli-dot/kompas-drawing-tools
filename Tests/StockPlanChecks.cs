@@ -47,7 +47,60 @@ internal static partial class Program
         });
 
         var exact=Sheet(known,1490,2990);
+        var fullWidthPair=Sheet(known,1243.5,1240,2);
+        var alternative=Plan(fullWidthPair);
+        Check(alternative.FormatWarnings.Single().Note.Contains("1250 × 2500") &&
+            alternative.FormatWarnings.Single().Note.Contains("2 шт.") && alternative.Missed==0 &&
+            alternative.Sheets==1 && alternative.Groups.Single().Format=="1500 × 3000" &&
+            alternative.Groups.Single().Pieces==2 && fullWidthPair.Row.Material==known,
+            "A format warning must leave the production order and original board intact");
+        Check(!alternative.WithGap(3.1,Array.Empty<SheetEdits>(),default).FormatWarnings.Any() &&
+            alternative.FormatWarnings.Any(),"Two parts fit exactly at 3 mm but not at 3.1 mm");
+        Check(!Plan(Sheet(known,1300,700,2)).FormatWarnings.Any() &&
+            !Plan(Sheet(known,1100,900,2),Sheet(known,1100,900)).FormatWarnings.Any() &&
+            !Plan(Sheet(known,100,100),exact).FormatWarnings.Any() &&
+            !Plan(Sheet(known,100,100),new ProductionItem(exact.Row)).FormatWarnings.Any(),
+            "A partial group, single part, or sufficient area alone is not proof of a fit");
+        var thin=Sheet("Лист$d1.0x3000x1500;Ст3$",1240,2490);
+        Check(Plan(thin).FormatWarnings.Single().Item==thin && !Plan(Sheet(known,1240,2490.1)).FormatWarnings.Any() &&
+            !Plan(Sheet(known,200,2700)).FormatWarnings.Any() && !Plan(Sheet(known,900,4000)).FormatWarnings.Any(),
+            "Use the rotated usable rectangle of 1240 × 2490, rejecting overlong or omitted blanks");
+        Check(Plan(Sheet(known,300,300),Sheet(known,100,100),
+            Sheet(known.Replace("1,5","1"),300,300),Sheet(known.Replace("08Х18Н10","12Х18Н10"),300,300),
+            Sheet(known.Replace("1,5","2"),300,300),Sheet(known.Replace("3000","3100"),300,300),Pipe(400))
+            .FormatWarnings.Count()==3,"One warning per eligible sheet material and gauge, even on a one-board order");
+        Check(!StockPlan.Make(new[]{fullWidthPair},new[]{fullWidthPair.Row,exact.Row},
+            new ProductionOptions { Subset=true },default).FormatWarnings.Any(),
+            "A partial selection must not certify the entire material");
+        var border=Sheet(known,2490,1240);
+        Window(border.Layout!.Preview!,100,100,106,106);
+        border.SetLayout(border.Layout);
+        var offcut=Sheet(known,100,100);
+        Check(!Plan(border,offcut).FormatWarnings.Any() &&
+            StockPlan.Make(new[]{border,offcut},new[]{border.Row,offcut.Row},
+                new ProductionOptions { UseCutouts=true },default).FormatWarnings.Count()==1,
+            "Only allow nesting the insert in the opening when cutouts are enabled");
+        CheckFormatWarningView(alternative,folder);
         CheckFlatReuse(exact);
+        CheckPerformanceCaches(folder);
+        var groups = new[] { 4, 1, 3, 2 }.SelectMany(t => new[] {
+            Sheet("Лист " + t + "х1500х3000" + standard, 320, 560, 2),
+            Sheet("Лист " + t + "х1500х3000" + standard, 3010, 1610)
+        }).ToArray();
+        var concurrent = Plan(groups);
+        Check(concurrent.Groups.Count == 4 && concurrent.Missed == 4 && concurrent.Sheets == 4 &&
+            concurrent.Groups.All(g => g.Pieces == 2) &&
+            concurrent.Notes.Where(n=>n.Omitted).Select(n=>n.Item.Row.Spec.Thickness)
+                .SequenceEqual(new double?[] { 1, 2, 3, 4 }), "Parallel nesting and ordered omitted items");
+        for (int iteration = 0; iteration < 3; iteration++)
+        {
+            var repeated = Plan(groups);
+            Check(concurrent.Notes.SequenceEqual(repeated.Notes) &&
+                concurrent.Groups.Select(g=>g.Name).SequenceEqual(repeated.Groups.Select(g=>g.Name)) &&
+                concurrent.SheetLayouts().SelectMany(s=>s.Board.Parts.Select(p=>(s.Number,p.X,p.Y,p.Shape.Item)))
+                    .SequenceEqual(repeated.SheetLayouts().SelectMany(s=>s.Board.Parts.Select(p=>(s.Number,p.X,p.Y,p.Shape.Item)))),
+                "Independent groups retain deterministic boards and positions");
+        }
         CheckTubeSizes();
         var size=exact.Row.Spec;
         Check(size.SheetSize==(1500,3000) && size.Thickness==1.5 && size.Grade=="08Х18Н10 (AISI 304)" &&

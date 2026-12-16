@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace KompasDrawingTools;
 
@@ -34,12 +35,24 @@ internal sealed class StockGroup
     internal StockGroup(string name, double width, double length) => (Name,Width,Length)=(name,width,length);
 }
 
+internal readonly struct StockNote
+{
+    internal readonly ProductionItem Item;
+    internal readonly string Note;
+    internal readonly bool Omitted, FormatWarning;
+    internal StockNote(ProductionItem item,string note,bool omitted,bool formatWarning=false) =>
+        (Item,Note,Omitted,FormatWarning)=(item,note,omitted,formatWarning);
+}
+
 internal sealed class StockPlan
 {
     internal SheetEdits? Edits;
     internal const double Edge = 5;
     internal readonly List<StockGroup> Groups = new();
-    internal readonly List<(ProductionItem Item,string Note,bool Omitted)> Notes = new();
+    internal readonly List<StockNote> Notes = new();
+    internal IEnumerable<StockNote> FormatWarnings => Notes.Where(n=>n.FormatWarning);
+    private static readonly SheetFormat SmallerSheet=new("",1250,2500);
+    internal static string FormatNotice=>"Подходит "+SmallerSheet.Size;
     internal readonly List<ProductionItem> Additional = new();
     internal readonly List<ComponentRow> Supplies = new();
     internal readonly bool Subset, Volume, UseCutouts;
@@ -51,12 +64,17 @@ internal sealed class StockPlan
     private readonly ProductionItem[] input;
     private readonly ComponentRow[] sourceRows;
     internal int Sheets => Groups.Sum(g=>g.Boards.Count);
-    internal IEnumerable<(int Number,StockGroup Group,SheetNester.Board Board)> SheetLayouts()
+    internal IEnumerable<(int Number,StockGroup Group,SheetNester.Board Board)> SheetLayouts(int? sheetNumber = null)
     {
+        if (sheetNumber.HasValue && (sheetNumber < 1 || sheetNumber > Sheets))
+            throw new UserInputException("Выбранный лист отсутствует в текущем раскрое.");
         int number=0;
         foreach (var group in Groups)
         foreach (var board in group.Boards)
-            yield return (++number,group,board);
+        {
+            number++;
+            if (!sheetNumber.HasValue || number==sheetNumber) yield return (number,group,board);
+        }
     }
     internal int Nested => Groups.Sum(g=>g.Boards.Sum(b=>b.Parts.Count(p=>p.Host!=null)));
     internal bool HasCutouts => UseCutouts || Nested>0;
@@ -108,9 +126,7 @@ internal sealed class StockPlan
         ProductionOptions options, CancellationToken token)
     {
         var plan = new StockPlan(options,items,source);
-        var formats = plan.sourceRows.Where(r=>r.IsItem && r.Spec.SheetSize.HasValue)
-            .GroupBy(r=>r.Spec.StockKey).ToDictionary(g=>g.Key,
-                g=>g.GroupBy(r=>r.Spec.SheetSize!.Value).Select(f=>f.First()).ToArray());
+        var formats = SheetFormat.ModelFormats(plan.sourceRows);
         var groups = new Dictionary<(string,double,double),StockGroup>();
         foreach (var item in items)
         {
@@ -128,7 +144,7 @@ internal sealed class StockPlan
                 plan.Additional.Add(item);
                 continue;
             }
-            void Skip(string message) => plan.Notes.Add((item,message,true));
+            void Skip(string message) => plan.Notes.Add(new(item,message,true));
             double width=0, length=0;
             string name=Material(row);
             if (row.Problem.Length!=0)
@@ -159,12 +175,12 @@ internal sealed class StockPlan
                 {
                     if (!formats.TryGetValue(spec.StockKey,out var known) || known.Length!=1)
                     {
-                        Skip("Не задан однозначный формат листа. Откройте «Производство → Габариты листа».");
+                        Skip("Не задан однозначный формат листа. Откройте «Раскрой → Габариты листа».");
                         continue;
                     }
                     size=known[0].Spec.SheetSize;
                     name=Material(known[0]);
-                    plan.Notes.Add((item,"Подставлен единственный формат "+ProductMaterial.Mm(size!.Value.Width)+
+                    plan.Notes.Add(new(item,"Подставлен единственный формат "+ProductMaterial.Mm(size!.Value.Width)+
                         " × "+ProductMaterial.Mm(size.Value.Length)+" мм по материалу "+known[0].ExportMarking,false));
                 }
                 (width,length)=size.Value;
@@ -191,14 +207,54 @@ internal sealed class StockPlan
             if (!groups.TryGetValue(key,out var group)) groups.Add(key,group=new StockGroup(name,width,length));
             group.Items.Add(item);
         }
-        foreach (var group in groups.Values.OrderByDescending(g=>g.Sheet)
-            .ThenBy(g=>g.Items[0].Row.Spec.Grade).ThenBy(g=>g.Items[0].Row.Spec.Thickness).ThenBy(g=>g.Name))
+        // Geometry is fully managed here. Each worker owns a disjoint group.
+        // Merge only after all workers finish, in the same order as the serial plan.
+        var ordered = groups.Values.OrderByDescending(g=>g.Sheet)
+            .ThenBy(g=>g.Items[0].Row.Spec.Grade).ThenBy(g=>g.Items[0].Row.Spec.Thickness).ThenBy(g=>g.Name).ToArray();
+        var notes = ordered.Select(_ => new List<StockNote>()).ToArray();
+        // A missing flat or a partial selection cannot establish a fit for
+        // the complete order. Use the same stock key as the main calculation.
+        var ready=new HashSet<ComponentRow>(ordered.SelectMany(g=>g.Items).Select(i=>i.Row));
+        var incomplete=new HashSet<string>(plan.sourceRows.Concat(items.Select(i=>i.Row))
+            .Where(r=>r.IsItem && r.Spec.Sheet && !ready.Contains(r) &&
+                (r.Spec.SheetSize==null || r.Spec.SheetSize==(1500,3000)))
+            .Select(r=>r.Spec.StockKey));
+        void Arrange(int index)
         {
             token.ThrowIfCancellationRequested();
+            var group = ordered[index];
             group.Items.Sort((a,b)=>string.CompareOrdinal(a.Row.ExportMarking,b.Row.ExportMarking));
-            if (group.Sheet) SheetNester.Arrange(group,plan,token);
-            else PipeNester.Arrange(group,plan.Kerf,token);
-            if (group.Count>0) plan.Groups.Add(group);
+            if (!group.Sheet) { PipeNester.Arrange(group,plan.Kerf,token); return; }
+            var first=group.Items[0];
+            var spec=first.Row.Spec;
+            SheetNester.Arrange(group,plan,notes[index],token);
+            if (group.Width==1500 && group.Length==3000 && notes[index].Count==0 && !spec.MeasuredSheet &&
+                spec.Thickness is 1 or 1.5 && !incomplete.Contains(spec.StockKey) &&
+                SheetNester.FitsOneSheet(group,SmallerSheet,plan,token))
+            {
+                notes[index].Add(new(first,$"{FormatNotice} мм. Все детали ({group.Pieces} шт.) помещаются на один лист "+
+                    $"вместо 1500 × 3000 мм. Материал — {group.Name}",false,formatWarning:true));
+            }
+        }
+        if (ordered.Length < 2 || Workload.Workers == 1)
+        {
+            for (int i = 0; i < ordered.Length; i++) Arrange(i);
+        }
+        else
+        {
+            var workers = new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Workload.Workers };
+            try { Parallel.For(0, ordered.Length, workers, Arrange); }
+            catch (AggregateException ex)
+            {
+                token.ThrowIfCancellationRequested();
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.Flatten().InnerExceptions[0]).Throw();
+                throw;
+            }
+        }
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            plan.Notes.AddRange(notes[i]);
+            if (ordered[i].Count > 0) plan.Groups.Add(ordered[i]);
         }
         // Match the actual blank options supplied to nesting for every path
         // (preview, gap change, report and export).

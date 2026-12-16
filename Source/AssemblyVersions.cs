@@ -113,14 +113,14 @@ internal sealed class AssemblyVersion
         return Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*.kdt.json")
             .OrderByDescending(Path.GetFileName, StringComparer.Ordinal).FirstOrDefault() : null;
     }
-    internal void Save(string target, ExportResult output)
+    internal void Save(string target, ExportResult output, Action? beforePublish = null)
     {
         string path = ProductionOptions.Next(DirectoryName(target), DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff"), ".kdt.json");
         ExportFiles.Write(output, path, temp =>
         {
             using var stream = File.Create(temp);
             new DataContractJsonSerializer(typeof(AssemblyVersion)).WriteObject(stream, this);
-        });
+        }, beforePublish);
     }
 
     internal static AssemblyVersion Open(string path)
@@ -138,19 +138,43 @@ internal sealed class AssemblyVersion
 
 internal sealed partial class KompasAssembly
 {
+    private string Signature(AssemblyComposition tree, ComponentRow row, bool verified,
+        CancellationToken token, out PreviewMesh? model)
+    {
+        model = null;
+        if (verified && tree.Geometry.Signature(row) is string known) return known;
+        model = ReadPreview(tree,row,token);
+        var signature = model.Signature();
+        if (verified) tree.Geometry.Remember(row,signature);
+        return signature;
+    }
+
     internal AssemblyVersion Snapshot(AssemblyComposition tree, Dictionary<ComponentRow,ExportOptions> options,
         CancellationToken token, Action<string> status)
     {
-        tree.CheckCurrent(Read(token));
+        var current = Read(token, tree);
+        tree.CheckCurrent(current);
+        bool readGeometry = false;
         var version = AssemblyVersion.Capture(tree, row =>
         {
             token.ThrowIfCancellationRequested();
             status("Сравнение геометрии · " + row.Description);
             if (row.Problem.Length > 0) return "";
-            try { return ReadPreview(tree, row, token).Signature(); }
-            catch (Exception ex) when (!row.CanDxf && !row.CanIges && ex is not OperationCanceledException) { return ""; }
+            try
+            {
+                var signature = Signature(tree,row,tree.VerifiedSource(row,current),token,out var model);
+                readGeometry |= model != null;
+                return signature;
+            }
+            catch (Exception ex) when (!row.CanDxf && !row.CanIges && ex is not OperationCanceledException)
+            {
+                readGeometry = true;
+                return "";
+            }
         }, options);
-        tree.CheckCurrent(Read(token));
+        // A cache-only capture used the walk above and made no further CAD calls.
+        if (readGeometry) tree.CheckCurrent(Read(token, tree));
+        token.ThrowIfCancellationRequested();
         return version;
     }
 }

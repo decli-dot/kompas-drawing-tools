@@ -9,8 +9,8 @@ namespace KompasDrawingTools;
 internal sealed class BlockedPassageException : UserInputException
 {
     internal BlockedPassageException(ExportOptions options) : base(
-        "IGES заблокирован. После упрощения перекрыт сквозной проход. Снимите «" +
-        (options.HasFlag(ExportOptions.RemoveThreads) ? "Без резьб" : "Без фасок") + "» или выгрузите исходную деталь.") { }
+        "IGES заблокирован. После упрощения перекрыт сквозной проход. Отключите «" +
+        (options.HasFlag(ExportOptions.RemoveThreads) ? "Убрать резьбу" : "Убрать фаски") + "» или выгрузите исходную деталь.") { }
 }
 
 internal sealed partial class PreviewMesh

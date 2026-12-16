@@ -10,11 +10,12 @@ namespace KompasDrawingTools;
 
 internal static class ReleaseUpdates
 {
-    internal const string ProjectUrl = "https://github.com/decli-dot/kompas-drawing-tools";
+    internal const string Repository = "decli-dot/kompas-drawing-tools";
+    internal const string ProjectUrl = "https://github.com/" + Repository;
     internal const string ReleasesUrl = ProjectUrl + "/releases";
     internal const string FileName = "KompasDrawingTools.exe";
     internal static readonly Version Installed = typeof(ReleaseUpdates).Assembly.GetName().Version!;
-    private const int MaxPackageBytes = 16 * 1024 * 1024;
+    internal const int MaxPackageBytes = 16 * 1024 * 1024;
 
     internal static bool ValidDigest(string digest) => digest.Length == 64 && digest.All(Uri.IsHexDigit);
 
@@ -29,14 +30,17 @@ internal static class ReleaseUpdates
     }
 
     // The first read is only for comparing versions. A recommendation to install
-    // requires a fresh read with an independently obtained digest. Never load
-    // executable code, open a network folder in the shell, or replace an EXE.
+    // requires a fresh read with an independently obtained digest.
     private static Version Inspect(string folder, Version? expectedVersion, string? expectedSha256)
     {
         if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder) ||
             !string.Equals(Path.GetFullPath(folder), folder, StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("Выберите полный путь к папке обновлений.");
-        var path = Path.Combine(folder, FileName);
+        return InspectFile(Path.Combine(folder, FileName), expectedVersion, expectedSha256);
+    }
+
+    internal static Version InspectFile(string path, Version? expectedVersion, string? expectedSha256)
+    {
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length == 0 || input.Length > MaxPackageBytes)
             throw new InvalidDataException("Файл обновления пуст или больше 16 МБ.");
@@ -59,7 +63,7 @@ internal static class ReleaseUpdates
     // queuing unbounded background work or publishing a late result.
     private static readonly SemaphoreSlim Readers = new SemaphoreSlim(2, 2);
 
-    internal static async Task<Version> ReadWithDeadline(Func<Version> read, CancellationToken token,
+    internal static async Task<T> ReadWithDeadline<T>(Func<T> read, CancellationToken token,
         int timeoutMs = 8000)
     {
         token.ThrowIfCancellationRequested();
@@ -85,4 +89,14 @@ internal static class ReleaseUpdates
         token.ThrowIfCancellationRequested();
         throw new TimeoutException("Папка не ответила вовремя. Проверьте подключение и повторите проверку.");
     }
+
+    internal static Task<byte[]> ReadPackageAsync(string folder, Version version, string sha256, CancellationToken token) =>
+        ReadWithDeadline(() =>
+        {
+            if (!ValidDigest(sha256)) throw new InvalidDataException("Не задан SHA-256.");
+            using var locked = File.OpenRead(Path.Combine(folder, FileName));
+            Inspect(folder, version, sha256);
+            using var reader = new BinaryReader(locked);
+            return reader.ReadBytes(checked((int)locked.Length));
+        }, token);
 }

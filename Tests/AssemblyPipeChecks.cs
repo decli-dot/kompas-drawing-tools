@@ -170,12 +170,14 @@ internal static partial class Program
         if (snapshot.Rows.Count > 2)
             controls.OfType<TextBox>().Single(t => t.AccessibleName == "Поиск по дереву").Text = row.Marking;
         var tube = grid.Rows.Cast<DataGridViewRow>().Single(r => ((ComponentNode)r.Tag).Item == row);
-        grid.CurrentCell = tube.Cells["mark"];
+        grid.CurrentCell = tube.Cells["name"];
+        page.ChangeParameters(AssemblyPage.ParameterView.Tubes);
         tube.Cells[0].Value = true;
         Check(grid.Columns["chamfers"].Visible && grid.Columns["threads"].Visible &&
             !tube.Cells["threads"].ReadOnly && !tube.Cells["chamfers"].ReadOnly &&
             tube.Cells["threads"].Value is false && tube.Cells["chamfers"].Value is false,
             "Tube controls unavailable or selected by default");
+        page.ChangeParameters(AssemblyPage.ParameterView.Off);
         var export = controls.OfType<CommandButton>().Single(b => b.Text == "Выгрузить выбранное (1)");
         void WaitUntil(Func<bool> ready)
         {
@@ -205,7 +207,7 @@ internal static partial class Program
             // Stay on the assembly tab. Pausing for a tab switch here would also
             // suspend the next IGES preview while the test waits for it.
             WaitUntil(() => !page.Measuring);
-            string info = tube.Cells["result"].ToolTipText;
+            string info = tube.Cells["select"].ToolTipText;
             Console.WriteLine(info);
             Check(info.Contains("До ·") && info.Contains("После ·"),"Missing IGES size comparison");
             Check(info.Contains("по материалу") || info.Contains("Сечение отличается") ||

@@ -1,0 +1,127 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+
+namespace KompasDrawingTools;
+
+internal enum Symbol
+{
+    None, Assembly, Drawing, Details, List, Sheets, Pipe, Round, Bolt, Layers,
+    Check, Cut, Report, Excel, Arrow, Back, Folder, Download, Stop, Pen, Filter, Clock, Down,
+    Info, Cloud, Refresh, Restart, Warning, Person, Copy, Done, Bug, Windows
+}
+
+// All command and section symbols share the same 24-unit drawing grid. No
+// extra font or image files are needed when the EXE is copied to another PC.
+internal static class WorkshopIcons
+{
+    internal static void Draw(Graphics g,Symbol symbol,Rectangle bounds,Color color)
+    {
+        if (symbol==Symbol.None || bounds.Width<4 || bounds.Height<4) return;
+        var state=g.Save();
+        try
+        {
+            float size=Math.Min(bounds.Width,bounds.Height);
+            g.TranslateTransform(bounds.X+(bounds.Width-size)/2f,bounds.Y+(bounds.Height-size)/2f);
+            g.ScaleTransform(size/24f,size/24f);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            using var pen=new Pen(color,1.75f) { LineJoin=LineJoin.Round, StartCap=LineCap.Round, EndCap=LineCap.Round };
+            void Line(float a,float b,float c,float d)=>g.DrawLine(pen,a,b,c,d);
+            void Circle(float x,float y,float r)=>g.DrawEllipse(pen,x-r,y-r,r*2,r*2);
+            void Path(params Point[] vertices)=>g.DrawLines(pen,vertices);
+            switch (symbol)
+            {
+                case Symbol.Assembly:
+                    Path(new(3,7),new(12,2),new(21,7),new(21,17),new(12,22),new(3,17),new(3,7),new(12,12),new(21,7));
+                    Line(12,12,12,22); Line(7.5f,4.5f,16.5f,9.5f); break;
+                case Symbol.Drawing:
+                    Path(new(5,3),new(15,3),new(20,8),new(20,21),new(5,21),new(5,3));
+                    Path(new(15,3),new(15,8),new(20,8));
+                    Path(new(8,17),new(15,10),new(15,17),new(8,17)); break;
+                case Symbol.Details:
+                    g.DrawRectangle(pen,3,3,7,5); Path(new(6,8),new(6,18),new(13,18));
+                    Line(6,12,13,12); Line(13,12,21,12); Line(13,18,21,18); break;
+                case Symbol.List:
+                    g.DrawRectangle(pen,4,3,16,18); Line(4,8,20,8); Line(4,14,20,14); Line(10,8,10,21); break;
+                case Symbol.Sheets:
+                    g.DrawRectangle(pen,2,4,20,16); Line(10,4,10,20); Line(10,11,22,11); Line(2,15,10,15); break;
+                case Symbol.Pipe:
+                    g.DrawEllipse(pen,2,5,7,14); g.DrawEllipse(pen,4.7f,9,1.6f,6);
+                    Line(5.5f,5,18,5); Line(5.5f,19,18,19); g.DrawArc(pen,14,5,8,14,-90,180); break;
+                case Symbol.Round:
+                    Circle(12,12,9); Circle(12,12,4.5f);break;
+                case Symbol.Bolt:
+                    Path(new(6,6),new(9,2),new(15,2),new(18,6),new(15,10),new(9,10),new(6,6));
+                    Path(new(9,10),new(9,20),new(12,22),new(15,20),new(15,10));
+                    Line(9,15,15,13); Line(9,19,15,17); break;
+                case Symbol.Layers:
+                    Path(new(2,8),new(12,3),new(22,8),new(12,13),new(2,8));
+                    Path(new(2,12),new(12,17),new(22,12)); Path(new(2,16),new(12,21),new(22,16));break;
+                case Symbol.Check:
+                    Path(new(12,2),new(20,5),new(20,12),new(18,17),new(12,22),new(6,17),new(4,12),new(4,5),new(12,2));
+                    Path(new(8,11),new(11,14),new(16,9));break;
+                case Symbol.Cut:
+                    Circle(6,6,3); Circle(6,18,3); Line(8,8,20,20); Line(8,16,20,4);break;
+                case Symbol.Report:
+                    Path(new(4,3),new(4,21),new(21,21)); Line(9,11,9,16); Line(14,5,14,16); Line(19,8,19,16);break;
+                case Symbol.Excel:
+                    Path(new(7,9),new(7,2),new(16,2),new(21,7),new(21,22),new(7,22),new(7,19));
+                    Path(new(16,2),new(16,7),new(21,7));
+                    g.DrawRectangle(pen,2,9,11,10); Line(5.5f,12,9.5f,16); Line(5.5f,16,9.5f,12);
+                    Line(16,11,18,11);Line(16,15,18,15);break;
+                case Symbol.Back:
+                case Symbol.Arrow:
+                    int tip=symbol==Symbol.Arrow?20:4;
+                    Line(4,12,20,12);Path(new(12,4),new(tip,12),new(12,20));break;
+                case Symbol.Folder:
+                    Path(new(2,5),new(9,5),new(12,8),new(22,8),new(22,20),new(2,20),new(2,5));Line(2,11,22,11);break;
+                case Symbol.Download:
+                    Path(new(3,15),new(3,21),new(21,21),new(21,15));
+                    Line(12,3,12,16); Path(new(6,10),new(12,16),new(18,10));break;
+                case Symbol.Stop:
+                    g.DrawRectangle(pen,5,5,14,14); break;
+                case Symbol.Pen:
+                    Path(new(3,21),new(4,16),new(17,3),new(21,7),new(8,20),new(3,21));Line(14,6,18,10);break;
+                case Symbol.Filter:
+                    Path(new(2,4),new(22,4),new(14,13),new(14,19),new(10,21),new(10,13),new(2,4));break;
+                case Symbol.Clock:
+                    Circle(12,12,9); Path(new(12,6),new(12,12),new(16,14));break;
+                case Symbol.Down:
+                    Path(new(6,9),new(12,15),new(18,9));break;
+                case Symbol.Info:
+                    Circle(12,12,9.5f); Line(12,7,12,7.4f); Line(12,11,12,17); break;
+                case Symbol.Cloud:
+                    g.DrawArc(pen,2,10,9,9,90,175);
+                    g.DrawArc(pen,6,5,12,12,184,180);
+                    g.DrawArc(pen,14,11,8,8,270,180);
+                    Line(6.5f,19,18,19); break;
+                case Symbol.Refresh:
+                    g.DrawArc(pen,3,3,18,18,202,134); Path(new(20,3),new(20,9),new(14,9));
+                    g.DrawArc(pen,3,3,18,18,22,134); Path(new(4,21),new(4,15),new(10,15)); break;
+                case Symbol.Restart:
+                    g.DrawArc(pen,3,3,18,18,180,320); Path(new(2,5),new(3,12),new(9,9)); break;
+                case Symbol.Warning:
+                    Path(new(12,3),new(22,20),new(2,20),new(12,3));
+                    Line(12,9,12,13); Line(12,16.5f,12,16.6f); break;
+                case Symbol.Person:
+                    Circle(12,7.5f,4); g.DrawArc(pen,4,14,16,12,180,180); break;
+                case Symbol.Copy:
+                    using (var sheet=InterfaceStyle.Rounded(new RectangleF(8,8,13,13),2)) g.DrawPath(pen,sheet);
+                    Path(new(5,16),new(3,16),new(3,3),new(16,3),new(16,5)); break;
+                case Symbol.Done:
+                    Path(new(4,12),new(10,18),new(20,6)); break;
+                case Symbol.Bug:
+                    g.DrawArc(pen,8,4,8,8,180,180); Line(9,5,7,2); Line(15,5,17,2);
+                    using (var bug=InterfaceStyle.Rounded(new RectangleF(6,8,12,13),5)) g.DrawPath(pen,bug);
+                    Line(12,14,12,20); Line(2,14,6,14); Line(18,14,22,14);
+                    Line(3,7,7,10); Line(17,10,21,7); Line(3,21,7,18); Line(17,18,21,21); break;
+                case Symbol.Windows:
+                    using (var fill=new SolidBrush(color))
+                        foreach (int x in new[] {2,13})
+                            foreach (int y in new[] {2,13}) g.FillRectangle(fill,x,y,9,9);
+                    break;
+            }
+        }
+        finally { g.Restore(state); }
+    }
+}

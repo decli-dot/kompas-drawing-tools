@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
@@ -25,6 +26,15 @@ internal sealed class ComDispatch : IDisposable
     private const int LocaleId = 0;
 
     private IntPtr pointer;
+    // Share only within the same dual interface or a single, homogeneous
+    // drawing collection. Other IDispatch results can have unrelated IDs.
+    private Dictionary<string, int>? memberIds;
+    private Dictionary<string, int>? drawingItemIds;
+
+    // ILineSegments, IArcs, ICircles and INurbses each return just one
+    // drawing type. Avoid QueryInterface for every segment of the same view.
+    internal void BindDrawingItem(ComDispatch item) =>
+        item.memberIds = drawingItemIds ??= new Dictionary<string, int>();
 
     private ComDispatch(IntPtr pointer) => this.pointer = pointer;
 
@@ -51,6 +61,13 @@ internal sealed class ComDispatch : IDisposable
 
     internal ComDispatch QueryInterface(Guid id) => QueryInterface(pointer, id);
 
+    internal ComDispatch QueryInterface(Guid id, Dictionary<string, int> members)
+    {
+        var typed = QueryInterface(pointer, id);
+        typed.memberIds = members;
+        return typed;
+    }
+
     internal object RuntimeObject => Marshal.GetObjectForIUnknown(pointer);
 
     // Marshal supplies a proxy for the calling apartment. Raw interface pointers
@@ -61,7 +78,7 @@ internal sealed class ComDispatch : IDisposable
     internal ComDispatch Retain()
     {
         Marshal.AddRef(pointer);
-        return new ComDispatch(pointer);
+        return new ComDispatch(pointer) { memberIds = memberIds };
     }
 
     private static ComDispatch QueryInterface(IntPtr value, Guid id)
@@ -153,15 +170,20 @@ internal sealed class ComDispatch : IDisposable
 
     internal object? Call(string name, params object?[] arguments) => Invoke(name, Method, arguments);
 
+    internal object? CallById(int id, string name, params object?[] arguments) => Invoke(id, name, Method, arguments);
+
     internal bool GetBool(string name) => Convert.ToBoolean(Get<object>(name), CultureInfo.InvariantCulture);
 
     internal int GetInt(string name) => Convert.ToInt32(Get<object>(name), CultureInfo.InvariantCulture);
 
     private object? Invoke(string name, short flags, object?[] arguments)
     {
+        if (memberIds != null && memberIds.TryGetValue(name, out int cached))
+            return Invoke(cached, name, flags, arguments);
         Guid iidNull = Guid.Empty;
         int result = VTable<GetIdsOfNamesDelegate>(5)(pointer, ref iidNull, new[] { name }, 1, LocaleId, out int id);
         CheckResult(result, name);
+        if (memberIds != null) memberIds[name] = id;
         return Invoke(id, name, flags, arguments);
     }
 

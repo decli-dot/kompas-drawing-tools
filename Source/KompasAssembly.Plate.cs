@@ -20,9 +20,9 @@ internal sealed class PlateBlank
     {
         const string number = @"([0-9]+(?:[.,][0-9]+)?)";
         int start = name.LastIndexOf("@/", StringComparison.Ordinal);
-        if (start < 0) return null;
-        var m = Regex.Match(name.Substring(start + 2),
-            @"^\s*" + number + @"\s*[xх×]\s*" + number + @"\s*S\s*=\s*" + number + @"\s*(?:мм)?\s*$",
+        var field = start < 0 ? name : name.Substring(start + 2);
+        var m = Regex.Match(field,
+            (start < 0 ? @"(?:^|(?<![\dх×x.,]))" : @"^\s*") + number + @"\s*[xх×]\s*" + number + @"\s*[SЅ]\s*=\s*" + number + @"\s*(?:мм)?\s*$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!m.Success) return null;
         var v = new double[3];
@@ -197,6 +197,7 @@ internal sealed partial class KompasAssembly
             {
                 row.FlatIssue = "";
                 row.Rectangle = true;
+                row.Dimensions = row.Plate.Size;
                 return row.Plate.Outline();
             }
             var front = ReadProfile(caps[a], main);
@@ -204,15 +205,14 @@ internal sealed partial class KompasAssembly
             string issue = front.Check(back, main.Area, opposite.Area, depth, m3);
             if (issue != "") return Reject(issue);
             var layout = new SheetLayout(front.Flat);
-            if (row.Plate != null && !row.Plate.Fits(layout.Width, layout.Height, depth))
-                return Reject("Размеры контура расходятся с записью БЧ " + row.Plate.Description);
+            row.CaptionIssue = StockChecks.PlateIssue(row, layout);
             if (candidate || row.Spec.MeasuredSheet)
             {
                 if (depth>=Math.Min(layout.Width,layout.Height)-.0001)
                     return Reject("Толщина не меньше поперечного габарита детали");
                 row.ConfirmFlatMaterial(depth);
             }
-            row.Dimensions = row.Plate?.Size ?? layout.Dimensions;
+            row.Dimensions = row.CaptionIssue == "" ? row.Plate?.Size ?? layout.Dimensions : layout.Dimensions;
             row.ProfileKey = front.Key;
             row.FlatIssue = "";
             return front.Flat;

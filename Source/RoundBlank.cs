@@ -34,7 +34,7 @@ internal sealed class RoundBlank
     internal readonly SolidProfile Profile;
     internal string Key => FormattableString.Invariant($"{Depth:F5}/{Stepped}/{Chamfers}/{Profile.Key}");
     internal ExportOptions Flag => Stepped ? ExportOptions.MaxThickness : ExportOptions.RemoveChamfers;
-    internal string Option => Stepped ? "Макс. S" : "Без фасок";
+    internal string Option => Stepped ? "Макс. толщина" : "Убрать фаски";
     internal string Description => (Stepped ? "По максимальной толщине" : "По цилиндрическим стенкам") +
         " · " + SizeAndCuts;
     internal string SizeAndCuts => $"Ø{ProductMaterial.Mm(Diameter)} × {ProductMaterial.Mm(Depth)} мм · отверстий {Openings}" +

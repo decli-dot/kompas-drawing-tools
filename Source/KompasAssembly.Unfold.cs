@@ -17,7 +17,8 @@ internal sealed partial class KompasAssembly
         using var sheet = As(part, "ISheetMetalContainer");
         using var parameters = sheet.RequireObject("SheetMetalBendUnfoldParameters");
         bool angles = options.HasFlag(ExportOptions.BendAngles);
-        if (parameters.GetBool("Unfold"))
+        result.SourceUnfolded = parameters.GetBool("Unfold");
+        if (result.SourceUnfolded)
         {
             using var model = As(doc, "IKompasDocument3D");
             parameters.Set("Unfold", false);
@@ -32,6 +33,8 @@ internal sealed partial class KompasAssembly
             try { result.Solid = SolidMesh(part, row); }
             catch (Exception ex) { result.Warnings.Add("Без изометрии · " + ex.Message); }
         }
+        if (row.RolledShell)
+            return UnrollShell(doc, parameters, bodyId, row);
         double[] matrix;
         if (parameters.GetBool("IsCreated"))
             matrix = UnfoldMatrix(doc);
@@ -194,7 +197,7 @@ internal sealed partial class KompasAssembly
         finally { fixedFace?.Dispose(); }
     }
 
-    private static CuttingDxf ReadCurves(ComDispatch geometry, List<double[]>? deferred = null)
+    private CuttingDxf ReadCurves(ComDispatch geometry, List<double[]>? deferred = null)
     {
         var dxf = new CuttingDxf();
         foreach (string collection in new[] { "Ellipses", "EllipseArcs", "Beziers", "NurbsesByPoints",
@@ -207,11 +210,13 @@ internal sealed partial class KompasAssembly
 
         foreach (string collection in new[] { "LineSegments", "Arcs", "Circles", "Nurbses" })
         {
-            using var curves = geometry.RequireObject(collection);
+            using var source = geometry.RequireObject(collection);
+            using var curves = As(source, "I" + collection);
             int count = curves.GetInt("Count");
             for (int i = 0; i < count; i++)
             {
                 using var curve = curves.RequireObject("Item", i);
+                curves.BindDrawingItem(curve);
                 int style = curve.GetInt("Style");
                 if (style != 1 && !(style == 8 && collection == "LineSegments"))
                     throw new UserInputException($"Неожиданный стиль линии на развёртке ({style}).");

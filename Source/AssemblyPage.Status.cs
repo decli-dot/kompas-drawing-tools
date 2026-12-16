@@ -11,11 +11,13 @@ internal sealed partial class AssemblyPage
 {
     private readonly Dictionary<ComponentRow, ExportResult> results = new();
     private readonly List<(ComponentRow Item, string Text)> warnings = new(), errors = new();
+    private readonly Dictionary<ComponentRow, (bool Error, string[] Messages)> operationIssues = new();
+    private readonly Dictionary<ComponentRow, string> sizeErrors = new();
     private readonly LinkLabel warningLink = new(), errorLink = new();
 
     private TableLayoutPanel BuildFeedback()
     {
-        var panel = Grid(3, 1);
+        var panel = Grid(4, 1);
         Rows(panel, 0);
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         panel.Controls.Add(status, 0, 0);
@@ -44,6 +46,12 @@ internal sealed partial class AssemblyPage
         }
         Add(warningLink, 1, Warning, warnings);
         Add(errorLink, 2, Error, errors);
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        panel.Controls.Add(backToProduct, 3, 0);
+        backToProduct.LinkClicked += (_, _) =>
+        {
+            if (composition != null) OpenInKompas(composition.Root, resume: true);
+        };
         return panel;
     }
 
@@ -51,6 +59,7 @@ internal sealed partial class AssemblyPage
     {
         errors.Clear();
         warnings.Clear();
+        operationIssues.Clear();
         errorLink.Visible = warningLink.Visible = false;
     }
 
@@ -65,7 +74,8 @@ internal sealed partial class AssemblyPage
     private void GoToIssue(ComponentRow item)
     {
         if (Busy) return;
-        if (onlyIssues.Checked && !HasIssue(item)) onlyIssues.Checked = false;
+        if (SpecificGroup && !InGroup(item)) ChangeParameters(ParameterView.Off);
+        if (onlyIssues.Checked && !Occurrences(item).Any(HasIssue)) onlyIssues.Checked = false;
         if (filtering && !FoundItems().Contains(item)) search.Clear();
         var row = RowsInTable.Where(r => Node(r).Item == item).OrderByDescending(r => r.Visible).FirstOrDefault();
         if (row == null) return;
@@ -76,24 +86,70 @@ internal sealed partial class AssemblyPage
         }
         table.CurrentCell = row.Cells["result"];
         table.Focus();
-        detail.Text = item.Description + "  ·  " + string.Join("  ·  ",
-            errors.Concat(warnings).Where(x => x.Item == item).Select(x => x.Text));
+        ShowDetail(false);
     }
 
-    private void ShowResult(DataGridViewRow row, ExportResult result)
+    private static bool HasIssue(DataGridViewRow row) => row.Cells["result"].Value is string { Length: > 0 };
+
+    private void RefreshChecks()
     {
-        var component = Node(row).Item;
+        // Reports and cutting plans can add messages without producing an export file.
+        operationIssues.Clear();
+        var failed = new HashSet<ComponentRow>(errors.Select(x => x.Item));
+        foreach (var group in errors.Concat(warnings).GroupBy(x => x.Item, x => x.Text))
+            operationIssues[group.Key] = (failed.Contains(group.Key), group.ToArray());
+        foreach (var row in RowsInTable) ShowPartCheck(row);
+        UpdateIssueCount();
+    }
+
+    private void ShowPartCheck(DataGridViewRow row)
+    {
+        var item = Node(row).Item;
+        var messages = new List<string>();
+        if (results.TryGetValue(item, out var result)) messages.AddRange(result.Errors);
+        if (sizeErrors.TryGetValue(item, out var sizeError)) messages.Add(sizeError);
+        if (item.PreviewProblem.Length != 0) messages.Add(item.PreviewProblem);
+        bool failure = messages.Count != 0 || item.ReportProblem;
+        if (operationIssues.TryGetValue(item, out var latest))
+        {
+            failure |= latest.Error;
+            messages.AddRange(latest.Messages);
+        }
+        messages.AddRange(ProductionItem.ModelIssues(item));
+        messages.AddRange(item.SheetIssues);
+        if (review.TryGetValue(item, out var found)) messages.AddRange(found);
+        if (result != null) messages.AddRange(result.Warnings);
+
         var cell = row.Cells["result"];
-        cell.Value = result.Summary + (component.Warning.Length > 0 ? "  ·  " + component.Warning : "");
-        cell.ToolTipText = (component.Warning + "\r\n" + result.Details).Trim();
-        cell.Style.ForeColor = result.Errors.Count > 0 ? Error :
-            result.Warnings.Count > 0 || component.Warning.Length > 0 ? Warning : Accent;
+        string text = string.Join("\n", messages.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
+        if (!Equals(cell.Value, text)) cell.Value = text;
+        cell.ToolTipText = text.Length==0 && verified.Contains(item) ? "Проверено без замечаний" : text;
+        cell.Style.SelectionForeColor = cell.Style.ForeColor = failure ? Error : Warning;
+
+        // Keep successful files and regular dimensions out of the diagnostics column.
+        string details = result?.Details ?? "";
+        row.Cells["select"].ToolTipText = details.Length != 0 ? details :
+            item.CanDxf || item.CanIges ? ExportFiles.Stem(item) + (item.CanDxf ? ".dxf" : ".igs") : item.BlankHint;
+        if (sizeError != null) row.Cells["size"].ToolTipText = sizeError;
+        else if (item.Flange != null) row.Cells["size"].ToolTipText = item.Flange.Summary(Checked(item,"allowance"));
+        else if (item.Blank != null && item.PrepareBlank) row.Cells["size"].ToolTipText = item.Blank.Description;
+    }
+
+    private void RefreshPartCheck(ComponentRow item)
+    {
+        foreach (var row in Occurrences(item)) ShowPartCheck(row);
+        if (table.CurrentRow?.Tag is ComponentNode current && current.Item == item) ShowDetail(false);
     }
 
     private void UpdateActions()
     {
         int total = composition?.Rows.Count(r => r.CanDxf || r.CanIges) ?? 0;
         bool hasSelection = selected.Count > 0;
+        export.Icon=Symbol.Download;
+        exportAll.Icon=Busy?Symbol.Stop:Symbol.Download;
+        exportMenu.Icon=InReports?Symbol.Folder:Symbol.Down;
+        exportMenu.Style=InReports?CommandStyle.Standard:CommandStyle.Accent;
+        exportMenu.IconColor=Blue;
         export.Style = hasSelection ? CommandStyle.Accent : CommandStyle.Standard;
         exportAll.Style = hasSelection && !Busy ? CommandStyle.Standard : CommandStyle.Accent;
         string label = Width < this.Dp(495) ? "Выбранное" : "Выгрузить выбранное";
@@ -102,7 +158,22 @@ internal sealed partial class AssemblyPage
         export.Size = export.GetPreferredSize(Size.Empty);
         exportAll.Size = exportAll.GetPreferredSize(Size.Empty);
         export.Enabled = !Busy && hasSelection;
-        found.Enabled = !Busy && FoundItems().Any(r => Eligible(r, "select"));
+        markMenu.Visible = !Busy && !InReports;
+        export.Visible = hasSelection && !Busy && !InReports;
+        exportAll.Visible = !hasSelection && !InReports || Busy;
+        CaptionButton(exportMenu,InReports?"Папка ▾":"");
+        exportMenu.Enabled = !Busy && composition != null;
+        exportMenu.Visible = !Busy;
+        report.Visible = !Busy && log.Count != 0 && Width >= this.Dp(580);
+        UpdateIssueCount();
+    }
+
+    private void UpdateIssueCount()
+    {
+        int count = rowsByItem.Count(p => p.Value.Any(HasIssue));
+        string label = Width < this.Dp(600) ? "Замечания" : "С замечаниями";
+        onlyIssues.Text = count > 0 ? label + " (" + count + ")" : label;
+        onlyIssues.Size = new Size(TextRenderer.MeasureText(onlyIssues.Text,this.UiFont(Small)).Width+this.Dp(31),this.Dp(32));
     }
 
     private void ShowSelection()
@@ -113,7 +184,7 @@ internal sealed partial class AssemblyPage
         var items = some ? selected.ToList() : composition.Rows.Where(r => r.CanDxf || r.CanIges).ToList();
         var text = new List<string> { some ? $"Выбрано {items.Count}" : $"Вся сборка · {items.Count}" };
         int hidden = filtering ? selected.Except(FoundItems()).Count() : 0;
-        if (hidden > 0) text.Add($"скрыто поиском {hidden}");
+        if (hidden > 0) text.Add(SpecificGroup ? $"вне списка {hidden}" : $"скрыто поиском {hidden}");
         if (items.Any(r => r.CanDxf)) text.Add($"DXF {items.Count(r => r.CanDxf)}");
         int frw = items.Count(r => Checked(r, "frw"));
         if (frw > 0) text.Add($"FRW {frw}");

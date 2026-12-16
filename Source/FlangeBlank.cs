@@ -53,16 +53,19 @@ internal sealed class FlangeBlank
 
     private static bool Near(double ax,double ay,double bx,double by) =>
         Math.Abs(ax-bx)<Eps && Math.Abs(ay-by)<Eps;
-    private double Outside(bool allowance) => allowance && Inner>=40-Eps ? 1 : 0;
+    private double Outside(bool allowance) => allowance && rim?.Rectangular!=true && Inner>=40-Eps ? 1 : 0;
     internal string Dimensions(bool allowance) => allowance ? stockSize : basicSize;
     internal string Sizes(bool allowance)
     {
         string D(double d) => "Ø"+ProductMaterial.Mm(d);
-        string result="наружный "+D(Outer+2*Outside(allowance));
+        string result=rim is { Rectangular:true }
+            ? ProductMaterial.Mm(2*Math.Max(rim.HalfLength,rim.HalfWidth))+" × "+
+                ProductMaterial.Mm(2*Math.Min(rim.HalfLength,rim.HalfWidth))+" мм"
+            : "наружный "+D(Outer+2*Outside(allowance));
         if (Inner>0 && !holes.Any(h=>h.Central && h.Thread!=null))
             result+=" · проход "+D(Inner-(allowance ? 2 : 0));
-        if (rim!=null) result+=" · лыски "+ProductMaterial.Mm(2*rim.HalfWidth)+" мм"+
-            (rim.Fillet>0 ? " · R"+ProductMaterial.Mm(rim.Fillet) : "");
+        if (rim is { Rectangular:false }) result+=" · лыски "+ProductMaterial.Mm(2*rim.HalfWidth)+" мм";
+        if (rim is { Fillet:>0 }) result+=" · R"+ProductMaterial.Mm(rim.Fillet);
         return result;
     }
 

@@ -16,6 +16,9 @@ internal static partial class Program
     {
         CheckStockPlan(folder);
         CheckFabrication(folder);
+        CheckBlankReport(folder);
+        CheckReportView(folder);
+        CheckManufacturing(folder);
         CheckOrderOptions(folder);
         var flat = new CuttingDxf();
         void Rect(double x,double y,double w,double h)
@@ -208,7 +211,7 @@ internal static partial class Program
     private static void CheckProductionForm(string folder,AssemblyComposition data,ComponentRow sheet,ComponentRow tube,
         bool stockOnly=false,bool fullOnly=false)
     {
-        using var form = new Form { Opacity=0, ShowInTaskbar=false, ClientSize=new Size(1500,755) };
+        using var form = TestWindow(1500,755);
         var tabs = new TabControl { Dock=DockStyle.Fill };
         var page = new AssemblyPage();
         form.Controls.Add(tabs);
@@ -224,14 +227,11 @@ internal static partial class Program
         DataGridViewRow Find(ComponentRow item) => grid.Rows.Cast<DataGridViewRow>().Single(r=>((ComponentNode)r.Tag).Item==item);
         void RunCommand(string caption, bool inMenu=false)
         {
-            if (inMenu)
-            {
-                var menu = (ContextMenuStrip)typeof(AssemblyPage).GetField("commandMenu",
-                    BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(page)!;
-                menu.Opacity=0;
-                controls.OfType<CommandButton>().Single(c=>c.Text.StartsWith("Производство",StringComparison.Ordinal)).PerformClick();
-                menu.Items.OfType<ToolStripMenuItem>().Single(i=>i.Text==caption).PerformClick();
-            }
+            if (caption == "Проверить изделие") ClickAssemblyCommand(page,"inspect",caption);
+            else if (caption.StartsWith("Выгрузить всё",StringComparison.Ordinal))
+                ClickAssemblyCommand(page,"exportMenu",caption);
+            else if (inMenu) ClickAssemblyCommand(page,
+                caption.StartsWith("Отчёт",StringComparison.Ordinal) ? "reportsMenu" : "productionMenu",caption);
             else controls.OfType<CommandButton>().Single(c=>c.Text==caption).PerformClick();
             Check(page.Busy,"Did not start "+caption);
             var watch = Stopwatch.StartNew();
@@ -250,12 +250,12 @@ internal static partial class Program
         {
             Find(tube).Cells["threads"].Value=true;
             RunCommand("Проверить изделие");
-            var only = controls.OfType<CheckBox>().Single(c=>c.Text=="Только с замечаниями");
+            var only = PageField<OptionCheck>(page,"onlyIssues");
             only.Checked=true;
             Application.DoEvents();
             var issues = grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible).ToArray();
             Check(issues.Contains(Find(tube)) && !issues.Contains(Find(sheet)) &&
-                Find(tube).Cells["result"].ToolTipText.Contains("Габариты изменились"),"Check and issue filter");
+                ((string)Find(tube).Cells["result"].Value).Contains("Габариты изменились"),"Check and issue filter");
             timer.Restart();
             while (!preview.Ready && timer.Elapsed.TotalSeconds < 15) { Application.DoEvents(); Thread.Sleep(15); }
             using (var screenshot = new Bitmap(page.Width,page.Height))
@@ -301,6 +301,12 @@ internal static partial class Program
                 Directory.GetFiles(path.Text,"*",SearchOption.AllDirectories).Length==1 &&
                 controls.Any(c=>c.Text.StartsWith("На изделие · листов",StringComparison.Ordinal) && c.Text.Contains("в вырезах")),
                 "Full standalone report with a partial selection");
+            path.Text = Path.Combine(folder,"blank-report");
+            RunCommand("Отчёт по заготовкам · Excel · всё изделие",true);
+            Check(File.Exists(Path.Combine(path.Text,"Отчёт по заготовкам.xlsx")) &&
+                Directory.GetFiles(path.Text,"*",SearchOption.AllDirectories).Length==1 &&
+                controls.Any(c=>c.Text.Contains("штук "+data.Rows.Where(r=>r.IsItem).Sum(r=>r.Quantity)+" · без расчёта массы")),
+                "The blank report must cover the product even with two rows selected");
         }
         settings.SheetDxf=settings.UseCutouts=true;
         path.Text = Path.Combine(folder,"full");

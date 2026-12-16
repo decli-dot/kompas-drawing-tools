@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Numerics;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using static KompasDrawingTools.InterfaceStyle;
 
@@ -17,9 +18,16 @@ internal sealed partial class AssemblyPreview : Control
     private readonly CommandButton fit = new("Вписать", style: CommandStyle.Quiet);
     // A hidden drawing can momentarily be KOMPAS's ActiveDocument.
     // Serialize CAD operations and give the selected row the next slot.
-    internal readonly object DocumentGate = new();
-    private readonly ManualResetEventSlim idle = new(true);
-    internal void WaitForPreview(CancellationToken token) => idle.Wait(token);
+    internal readonly AssemblyWorker Worker = new();
+    private TaskCompletionSource<bool>? waiting;
+    internal Task? PendingPreview => waiting?.Task;
+
+    private void ReleasePreview()
+    {
+        var pending = waiting;
+        waiting = null;
+        pending?.TrySetResult(true);
+    }
     private readonly Dictionary<ComponentRow, PreviewMesh> cache = new();
     private readonly LinkedList<ComponentRow> recent = new();
     private int cachedTriangles;
@@ -37,15 +45,36 @@ internal sealed partial class AssemblyPreview : Control
     private float zoom;
     private Point last;
     private MouseButtons drag;
+    private float PreviewScale => this.Dp(96) / 96f;
+    private int Px(int value) => this.Dp(value);
+    private bool captionBelow;
+    internal bool CaptionBelow
+    {
+        set
+        {
+            if (captionBelow == value) return;
+            captionBelow = value;
+            LocateButtons();
+            Redraw();
+        }
+    }
+    private bool ShowTitle => !captionBelow && Height >= Px(Flat && sheet?.CurrentIssue != null ? 275 : 205) + DimensionRowHeight;
+    private int PreviewHead => (ShowTitle ? Px(68) : Px(6)) +
+        (item?.CanDxf == true || item?.CanIges == true ? Px(36) + DimensionRowHeight : 0);
     private Rectangle Area
     {
         get
         {
-            int margin = this.Dp(6);
-            int head = Height < this.Dp(205) + DimensionRowHeight ? margin : this.Dp(68);
-            if (item?.CanDxf == true || item?.CanIges == true) head += this.Dp(36) + DimensionRowHeight;
-            int foot = Height < this.Dp(260) + DimensionRowHeight ? this.Dp(39) :
-                Flat ? this.Dp(99) : this.Dp(39) + TubeTextHeight;
+            int margin = Px(6);
+            int head = PreviewHead;
+            int foot = Height < Px(260) + DimensionRowHeight ? Px(39) :
+                Flat ? Px(99) : Px(39) + TubeTextHeight;
+            if (Flat && noticeHeight > 0)
+            {
+                if (Height - head - foot - noticeHeight < Px(tool == Instrument.None ? 155 : 60))
+                    foot = Px(39);
+                foot += noticeHeight;
+            }
             return new Rectangle(margin, head, Width - margin * 2, Height - head - foot);
         }
     }
@@ -53,9 +82,12 @@ internal sealed partial class AssemblyPreview : Control
     internal event EventHandler? ExpandRequested;
     internal void ToggleExpand() => ExpandRequested?.Invoke(this, EventArgs.Empty);
     internal bool Ready => Flat ? sheet != null : mesh != null;
+    internal bool WaitingForAssembly { get; set; }
     private int buildingSheets;
     internal bool BuildingSheet => buildingSheets > 0;
     internal event Action? SheetClosed;
+    internal event Action? BendNoticeChanged;
+    internal bool ShowsBendNotice { get; private set; }
     internal bool Interactive => Ready;
     internal bool Expanded
     {
@@ -175,7 +207,7 @@ internal sealed partial class AssemblyPreview : Control
         Cursor = Ready ? Flat && tool != Instrument.None ? Cursors.Cross : Cursors.Hand : Cursors.Default;
         if (!paused && Visible && item != null && !Ready && !attempted && request == null)
         {
-            idle.Reset();
+            waiting ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             delay.Start();
         }
         Invalidate();
@@ -187,7 +219,7 @@ internal sealed partial class AssemblyPreview : Control
         request?.Cancel();
         request?.Dispose();
         request = null;
-        idle.Set();
+        ReleasePreview();
     }
 
     private void Start()
@@ -198,34 +230,39 @@ internal sealed partial class AssemblyPreview : Control
         var job = request = new CancellationTokenSource();
         var token = job.Token;
         bool unfold = Flat;
+        var currentModel = unfold ? mesh : null;
         int tube = TubeMode;
         var flags = PreviewOptions;
         if (unfold || tube != 0) buildingSheets++;
         note = unfold ? "Построение развёртки…" : tube != 0 ? "Подготовка IGES…" : "Загрузка 3D…";
         Invalidate();
-        var worker = new Thread(() =>
+        Worker.Post(() =>
         {
             PreviewMesh? data = null;
             SheetPicture? picture = null;
             ExportResult? tubeResult = null;
             string error = "";
+            bool sessionError = false;
             try
             {
-                lock (DocumentGate)
+                token.ThrowIfCancellationRequested();
+                var session = Worker.Connect();
+                if (unfold)
+                    picture = new SheetPicture(session.PreviewSheet(snapshot, row, flags, interactive: true,
+                        currentModel: currentModel), row);
+                else if (tube != 0)
                 {
-                    token.ThrowIfCancellationRequested();
-                    using var session = new KompasAssembly();
-                    if (unfold)
-                        picture = new SheetPicture(session.PreviewSheet(snapshot, row, flags));
-                    else if (tube != 0)
-                    {
-                        tubeResult = session.PreviewTube(snapshot, row, flags);
-                        data = tube == 2 ? tubeResult.Changes : tubeResult.Solid;
-                    }
-                    else data = session.ReadPreview(snapshot, row, token);
+                    tubeResult = session.PreviewTube(snapshot, row, flags);
+                    data = tube == 2 ? tubeResult.Changes : tubeResult.Solid;
                 }
+                else data = session.ReadPreview(snapshot, row, token);
             }
             catch (OperationCanceledException) { return; }
+            catch (Exception ex) when (AssemblyUnavailableException.Shared(ex))
+            {
+                sessionError = true;
+                error = AssemblyUnavailableException.Explain(ex);
+            }
             catch (Exception ex)
             {
                 error = ex is UserInputException ? ex.Message : unfold ? "Развёртка недоступна. " + ex.Message :
@@ -251,7 +288,7 @@ internal sealed partial class AssemblyPreview : Control
                 {
                     if (job != request || IsDisposed) return;
                     request = null;
-                    idle.Set();
+                    ReleasePreview();
                     job.Dispose();
                     attempted = true;
                     if (unfold) { sheet = picture; ApplySheetTools(); }
@@ -261,13 +298,11 @@ internal sealed partial class AssemblyPreview : Control
                     note = error;
                     ResetView();
                     Schedule();
-                    if (unfold && flags == sheetOptions) SheetStatus?.Invoke(row, picture?.Warning ?? error);
+                    if (unfold && !sessionError && flags == sheetOptions) SheetStatus?.Invoke(row, picture?.Warning ?? error);
                 }));
             }
             catch (InvalidOperationException) when (IsDisposed || Disposing || !IsHandleCreated) { }
-        }) { Name = "КОМПАС — предпросмотр", IsBackground = true };
-        worker.SetApartmentState(ApartmentState.STA);
-        worker.Start();
+        });
     }
 
     private void ResetView()
@@ -317,11 +352,30 @@ internal sealed partial class AssemblyPreview : Control
     private void LocateButtons()
     {
         LocateSheetButtons();
-        int half = Math.Max(1, Width / 2 - this.Dp(2));
-        expand.Font = fit.Font = Width < this.Dp(190) ? Small : Body;
-        int y = Height - this.Dp(37);
-        expand.SetBounds(Width / 2, y, half, this.Dp(34));
-        fit.SetBounds(this.Dp(2), y, half, this.Dp(34));
+        int half = Math.Max(1, Width / 2 - Px(2));
+        expand.Font = fit.Font = this.UiFont(Width < Px(190) ? Small : Body);
+        int y = Height - Px(37);
+        expand.SetBounds(Width / 2, y, half, Px(34));
+        fit.SetBounds(Px(2), y, half, Px(34));
+        bool notice = Flat && sheet?.CurrentIssue != null && noticeHeight > 0;
+        if (notice != ShowsBendNotice)
+        {
+            ShowsBendNotice = notice;
+            BendNoticeChanged?.Invoke();
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        LocateButtons();
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        LocateButtons();
+        Redraw();
     }
 
     protected override void OnResize(EventArgs e)
@@ -347,7 +401,11 @@ internal sealed partial class AssemblyPreview : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (Flat && sheet != null && !Capture && sheet.Hover(e.Location, Area, tool)) Invalidate();
+        if (Flat && sheet != null && !Capture && sheet.Hover(e.Location, Area, tool))
+        {
+            ShowBendNotice();
+            Invalidate();
+        }
         if (!Capture || drag == MouseButtons.None || !Ready) return;
         var delta = new Vector2(e.X - last.X, e.Y - last.Y);
         if (drag == MouseButtons.Right)
@@ -395,39 +453,40 @@ internal sealed partial class AssemblyPreview : Control
         if (Width < 12 || Height < 12) return;
         using var line = new Pen(InterfaceStyle.Border);
         g.DrawRectangle(line, 0, 0, Width - 1, Height - 1);
-        int pad = this.Dp(6);
+        int pad = Px(6);
         void CaptionAt(string text, Font font, Color ink, int y, int h)
         {
             if (h <= 0) return;
-            TextRenderer.DrawText(g, text, font, new Rectangle(pad, y, Width - 2 * pad, h), ink,
+            TextRenderer.DrawText(g, text, this.UiFont(font), new Rectangle(pad, y, Width - 2 * pad, h), ink,
                 TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
         }
         var area = Area;
         if (area.Width <= 0 || area.Height <= 0) return;
         if (item == null) { CaptionAt("Выберите компонент", Small, Muted, area.Y, area.Height); return; }
-        if (Height >= this.Dp(205) + DimensionRowHeight)
+        if (ShowTitle)
         {
-            CaptionAt(item.DisplayName, Strong, Ink, pad, this.Dp(37));
-            CaptionAt(item.Marking, Small, Muted, this.Dp(43), this.Dp(24));
+            CaptionAt(item.DisplayName, Strong, Ink, pad, Px(37));
+            CaptionAt(item.Marking, Small, Muted, Px(43), Px(24));
         }
         if (Flat && sheet != null)
         {
-            sheet.Draw(g, area, zoom, pan, DeviceDpi / 96f, showDimensions.Checked);
-            if (Height >= this.Dp(260) + DimensionRowHeight)
-                CaptionAt(sheet.ToolCaption(tool) ?? (Width < this.Dp(235) ? sheet.CompactCaption : sheet.Caption), Small,
-                    sheet.Warning.Length > 0 ? Warning : Muted, area.Bottom, this.Dp(59));
+            sheet.Draw(g, area, zoom, pan, PreviewScale, showDimensions.Checked);
+            if (Height - noticeHeight - area.Bottom >= Px(98))
+                CaptionAt(sheet.ToolCaption(tool) ?? (Width < Px(235) ? sheet.CompactCaption : sheet.Caption), Small,
+                    sheet.Warning.Length > 0 ? Warning : Muted, area.Bottom, Px(59));
         }
         else if (!Flat && mesh != null)
         {
             frame ??= MeshRenderer.Draw(mesh, area.Size, Rotation, pivot, span, pan, zoom, Subtle, moving);
             g.InterpolationMode = InterpolationMode.HighQualityBilinear;
             g.DrawImage(frame, area);
-            if (Height >= this.Dp(260))
+            if (Height >= Px(260))
                 CaptionAt(TubeCaption, Small, TubeMode == 2 || HasTubeSizes && tubePicture!.Warnings.Count>0 ?
                     Warning : Muted, area.Bottom, TubeTextHeight);
         }
-        else CaptionAt(note.Length > 0 ? note : "Загрузка…", Small, Muted, area.Y, area.Height);
+        else CaptionAt(WaitingForAssembly ? "Для предпросмотра нажмите «К сборке»." :
+            note.Length > 0 ? note : "Загрузка…", Small, Muted, area.Y, area.Height);
     }
 
     protected override void Dispose(bool disposing)
@@ -435,6 +494,7 @@ internal sealed partial class AssemblyPreview : Control
         if (disposing)
         {
             Cancel();
+            Worker.Dispose();
             delay.Dispose();
             settle.Dispose();
             frame?.Dispose();

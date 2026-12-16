@@ -116,8 +116,12 @@ internal static partial class Program
             Check(prefs.LayoutAutosave??true,"Autosave on by default");
             prefs.LayoutAutosave=false;
             prefs.HideExportColumns=true;
+            prefs.AssemblyPreview=false;
+            prefs.AssemblySummary=prefs.AssemblyVolume=prefs.AssemblyDetails=true;
             storage.Save(prefs);
-            Check(storage.Load().LayoutAutosave==false && storage.Load().HideExportColumns,"Persist assembly preferences");
+            var view=storage.Load();
+            Check(view.LayoutAutosave==false && view.HideExportColumns && view.AssemblyPreview==false &&
+                view.AssemblySummary && view.AssemblyVolume && view.AssemblyDetails,"Persist assembly preferences");
             var b=Fixture();
             var choices=file.Resolve(b.Tree);
             Check(file.Subset && file.Gap==3.2 && !file.AutomaticCutouts && choices.Count==2 &&

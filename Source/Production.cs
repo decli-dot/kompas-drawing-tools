@@ -11,7 +11,8 @@ internal sealed class ProductionOptions
 {
     internal SheetEdits[] Corrections = Array.Empty<SheetEdits>();
     internal SheetFormat[] Formats = Array.Empty<SheetFormat>();
-    internal bool Workbook, Cards, Report, A3;
+    internal bool Workbook, BlankReport, Cards, Report, A3, DetailedWorkbook;
+    internal bool Pdo => Workbook && !Subset && !DetailedWorkbook;
     internal bool FullWorkbook, Subset, Volume, UseCutouts, SheetDxf;
     internal bool LayoutAutosave = true;
     internal double SheetGap = 3, Kerf = 2;
@@ -61,7 +62,8 @@ internal sealed class ProductionItem
     internal ExportOptions LayoutOptions;
     internal readonly List<string> Issues = new();
     internal ExportResult? Layout;
-    internal double? Area;
+    internal double? Area, OutsideArea, ProfileSectionMm2;
+    internal ComponentRow? VerifiedStock;
     internal readonly List<FlatArea.Loop> Contours = new();
     internal string Size => Layout?.Dimensions ?? Row.Dimensions;
     internal double? Millimeters => Row.TubeLengthMm ?? (Row.CanIges && double.TryParse(Row.Dimensions.Replace(',', '.'),
@@ -70,16 +72,26 @@ internal sealed class ProductionItem
     internal ProductionItem(ComponentRow row)
     {
         Row = row;
-        if (row.ReportProblem) Issues.Add(row.Problem);
-        if (row.PurchaseIssue != "") Issues.Add(row.PurchaseIssue);
-        if (row.Purchased || row.Section == SpecificationSection.Materials || row.Problem.Length>0) return;
-        if (row.Warning.Length > 0 && row.PurchaseIssue == "") Issues.Add(row.Warning);
-        if (!row.IsItem) return;
-        if (row.Material.Length == 0) Issues.Add("Не задан материал");
-        if (row.ExportMarking.Length == 0) Issues.Add("Нет обозначения");
-        if (row.Spec.Sheet && !row.BaseDxf && row.FlatIssue == "") Issues.Add("Нет листовой геометрии для развёртки");
+        Issues.AddRange(ModelIssues(row));
+        if (!row.IsItem || row.Problem.Length > 0) return;
         if (row.CanIges && !Length.HasValue) Issues.Add("Не определена длина трубы");
         if ((row.CanIges || row.CanDxf) && !row.Amount.Kg.HasValue) Issues.Add("Нет массы в модели");
+    }
+
+    // Available immediately after reading the composition, before inspecting geometry.
+    internal static IEnumerable<string> ModelIssues(ComponentRow row)
+    {
+        if (row.ReportProblem) yield return row.Problem;
+        var purchase = row.PurchaseIssue;
+        if (purchase.Length != 0) yield return purchase;
+        if (row.Purchased || row.Section == SpecificationSection.Materials || row.Problem.Length != 0) yield break;
+        var warning = row.Warning;
+        if (warning.Length != 0 && purchase.Length == 0) yield return warning;
+        if (!row.IsItem) yield break;
+        foreach (var issue in StockChecks.Issues(row)) yield return issue;
+        if (row.Material.Length == 0) yield return "Не задан материал";
+        if (row.ExportMarking.Length == 0) yield return "Нет обозначения";
+        if (row.Spec.Sheet && !row.BaseDxf && row.FlatIssue == "") yield return "Нет листовой геометрии для развёртки";
     }
 
     internal void SetLayout(ExportResult result)
@@ -87,10 +99,10 @@ internal sealed class ProductionItem
         Layout = result;
         var flat = result.Preview!;
         Contours.Clear();
-        Area = FlatArea.Measure(flat,Contours);
-        Issues.AddRange(result.Warnings);
+        Area = FlatArea.Measure(flat,Contours,out OutsideArea);
+        Issues.AddRange(result.Warnings.Except(Issues));
         if (!Area.HasValue) Issues.Add("Не удалось определить площадь по замкнутым контурам");
-        if (result.Bends.Any(b => b.InnerRadius == null)) Issues.Add("Не определён внутренний радиус гиба");
+        Issues.AddRange(result.CheckBends(Row).Except(Issues));
         if (flat.Geometry.Any(c => c.Marking) && FlatArea.MarkIntersects(flat))
             Issues.Add("Маркировка пересекает контур или гиб");
     }
@@ -103,11 +115,13 @@ internal sealed class ProductionBatch
     internal readonly ComponentRow Product;
     private readonly IEnumerable<ComponentRow>? source;
     internal StockPlan? Plan;
+    internal ProductionReports? Reports;
     internal ProductionBatch(ComponentRow product, IEnumerable<ComponentRow>? source = null) =>
         (Product,this.source)=(product,source);
 
     internal void PlanStock(ProductionOptions options,CancellationToken token)
     {
+        Reports=null;
         Plan=StockPlan.Make(Items,source ?? Items.Select(i=>i.Row),options,token);
         Output.StockSummary=Plan.Summary;
         Output.StockDetails=Plan.Details;
@@ -153,18 +167,36 @@ internal sealed class ProductionBatch
         }
     }
 
-    internal void WriteDocuments(string target, ProductionOptions options, CancellationToken token, bool summary = false)
+    internal void WriteDocuments(string target, ProductionOptions options, CancellationToken token, bool summary = false,
+        Action? beforePublish = null)
     {
+        if (options.BlankReport)
+        {
+            var report = BlankReportRow.Build(Items,token);
+            if (report.Count == 0) Output.Errors.Add("В составе изделия нет деталей для отчёта по заготовкам.");
+            else
+            {
+                int missing = report.Count(r=>!r.MassKg.HasValue);
+                Output.StockSummary = $"Заготовки · позиций {report.Count} · штук {report.Sum(r=>r.Quantity)} · без расчёта массы {missing}";
+                ExportFiles.Write(Output,ProductionOptions.Next(target,"Отчёт по заготовкам",".xlsx"),
+                    file=>StockWorkbook.WriteBlankReport(file,Product,report,token),beforePublish);
+            }
+        }
         if (options.Workbook || options.SheetDxf || options.Report || summary) PlanStock(options,token);
         if (options.Workbook)
         {
             if (Items.Count == 0) Output.Errors.Add("Нет позиций для ведомости");
+            else if (options.Pdo)
+            {
+                Reports=new ProductionReports(this,token);
+                Reports.WriteExcel(target,true,Output,token,beforePublish);
+            }
             else ExportFiles.Write(Output, ProductionOptions.Next(target,
-                !options.Subset ? "Отчёт ПДО" : Items.All(i => i.Row.Section == SpecificationSection.Materials)
+                !options.Subset ? "Подробная ведомость с раскроем" : Items.All(i => i.Row.Section == SpecificationSection.Materials)
                     ? "Ведомость материала" : "Ведомость выбранных заготовок", ".xlsx"),
-                file => StockWorkbook.Write(file, this, token));
+                file => StockWorkbook.Write(file, this, token),beforePublish);
         }
-        if (options.SheetDxf && Plan!.Sheets>0) WriteSheetFiles(target,Plan,token);
+        if (options.SheetDxf && Plan!.Sheets>0) WriteSheetFiles(target,Plan,token,beforePublish:beforePublish);
         if (options.Cards)
         {
             var dir = Path.Combine(target, "Карты гибов");
@@ -182,30 +214,43 @@ internal sealed class ProductionBatch
                 }
                 string name = item.Row.ExportMarking + " " + item.Row.DisplayName;
                 ExportFiles.Write(Output, ProductionOptions.Next(dir, name, ".pdf"),
-                    file => ShopPdf.Card(file, item, Product, options.A3));
+                    file => ShopPdf.Card(file, item, Product, options.A3),beforePublish);
             }
         }
         if (options.Report)
             ExportFiles.Write(Output, ProductionOptions.Next(target, "Отчёт о проверке", ".pdf"),
-                file => ShopPdf.Report(file, this));
+                file => ShopPdf.Report(file, this),beforePublish);
     }
 
-    internal void WritePreview(string target,StockPlan plan,CancellationToken token)
+    internal void WritePreview(string target,StockPlan plan,CancellationToken token,int? sheetNumber=null,
+        Action? beforePublish = null)
     {
-        Output.StockSummary=plan.Summary;
-        Output.StockDetails=plan.Details;
-        WriteSheetFiles(target,plan,token);
+        if (sheetNumber is int n)
+        {
+            var sheet=plan.SheetLayouts(n).Single();
+            Output.StockSummary=$"Лист № {n} из {plan.Sheets} · заготовок {sheet.Board.Parts.Count}";
+            Output.StockDetails=Output.StockSummary+" · "+sheet.Group.Name+" · "+sheet.Group.Format+" мм"+Environment.NewLine+plan.Parameters;
+        }
+        else
+        {
+            Output.StockSummary=plan.Summary;
+            Output.StockDetails=plan.Details;
+        }
+        WriteSheetFiles(target,plan,token,sheetNumber,beforePublish);
     }
 
-    private void WriteSheetFiles(string target,StockPlan plan,CancellationToken token)
+    private void WriteSheetFiles(string target,StockPlan plan,CancellationToken token,int? sheetNumber=null,
+        Action? beforePublish = null)
     {
-        foreach (var (number,group,board) in plan.SheetLayouts())
+        var layouts=plan.SheetLayouts(sheetNumber).ToArray();
+        foreach (var (number,group,board) in layouts)
         {
             token.ThrowIfCancellationRequested();
             if (!SheetNester.Valid(board,group.Length-2*StockPlan.Edge,group.Width-2*StockPlan.Edge,plan.Gap,plan.HasCutouts))
                 throw new UserInputException($"Лист {number} не прошёл проверку границ и зазоров.");
         }
         string name=plan.Subset ? "Раскрой DXF (выбор)" : "Раскрой DXF";
+        if (sheetNumber.HasValue) name+=$" (лист {sheetNumber:D2})";
         if (plan.Notes.Any(n=>n.Omitted && n.Item.Row.Spec.Sheet)) name+=" (неполный)";
         string folder=Path.Combine(target,name);
         // Keep each run together. A shorter rerun must not leave previous
@@ -213,14 +258,14 @@ internal sealed class ProductionBatch
         for (int n=2;Directory.Exists(folder) || File.Exists(folder);n++)
             folder=Path.Combine(target,name+" ("+n+")");
         int before=Output.Files.Count;
-        foreach (var (number,group,board) in plan.SheetLayouts())
+        foreach (var (number,group,board) in layouts)
         {
             token.ThrowIfCancellationRequested();
             string title=$"{number:D2} _ {group.Name}";
             try
             {
                 string file=ProductionOptions.Next(folder,title,".dxf");
-                ExportFiles.Write(Output,file,temp=>CuttingDxf.SaveSheet(temp,group,board,token));
+                ExportFiles.Write(Output,file,temp=>CuttingDxf.SaveSheet(temp,group,board,token),beforePublish);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -236,36 +281,66 @@ internal sealed partial class KompasAssembly
 {
     internal ProductionBatch InspectProduct(AssemblyComposition data, Dictionary<ComponentRow,ExportOptions> choices,
         bool check, bool sheets, CancellationToken token, Action<string> status,
-        Dictionary<ComponentRow,ExportResult>? exported = null, bool cards = false)
+        Dictionary<ComponentRow,ExportResult>? exported = null, bool cards = false, bool blankReport = false,
+        bool prepareVersion = false, Action<string,string,int,int>? progress = null)
     {
         status("Сверка состава перед подготовкой…");
-        data.CheckCurrent(Read(token));
+        var current = Read(token, data);
+        data.CheckCurrent(current);
         var batch = new ProductionBatch(data.Product,data.Rows);
-        int total=choices.Keys.Count(r=>r.CanDxf), number=0, initialHits=data.Flats.Hits;
+        int total=choices.Keys.Count(r=>r.CanDxf && r.IsItem && r.Problem.Length==0), number=0, initialHits=data.Flats.Hits;
+        void StartItem(string stage,ComponentRow item,int index,int count)
+        {
+            if (progress!=null) progress(stage,item.Description,index-1,count);
+            else status($"{stage} · {index} из {count} · {item.Description}");
+        }
         foreach (var pair in choices)
         {
             token.ThrowIfCancellationRequested();
             var row = pair.Key;
             var i = new ProductionItem(row) { LayoutOptions=pair.Value | row.Preparation };
             batch.Items.Add(i);
-            if (check) status($"Проверка позиций · {batch.Items.Count} из {choices.Count} · {row.Description}");
+            if (check) StartItem("Проверка позиций",row,batch.Items.Count,choices.Count);
             if (!row.IsItem || row.Problem.Length != 0) continue;
-            try
+            bool verified = data.VerifiedSource(row,current);
+            PreviewMesh? model = null;
+            // Collect signatures inside the existing pair of tree checks.
+            // Snapshot still verifies the live tree after the documents are
+            // written and retries any missing signature under its normal rules.
+            if (check || prepareVersion && verified)
             {
-                if (check) i.Geometry = ReadPreview(data, row, token).Signature();
+                try
+                {
+                    if (!check) status("Подготовка версии · " + row.Description);
+                    i.Geometry = Signature(data,row,verified,token,out model);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (check) i.Issues.Add("Проверка геометрии · " + ex.Message);
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add("Проверка геометрии · " + ex.Message); }
             try
             {
                 if (row.CanDxf && (check || sheets))
                 {
-                    status($"Подготовка развёрток · {++number} из {total} · {row.Description}");
-                    if (!cards && !check && exported!=null && exported.TryGetValue(row,out var saved) &&
-                        saved.Preview!=null) i.SetLayout(saved);
-                    else i.SetLayout(PreviewSheet(data, row, pair.Value, cards || check, useCache: !cards && !check));
+                    if (!check || progress==null) StartItem("Подготовка развёрток",row,++number,total);
+                    // The export already has the native contour, bends and markings.
+                    // Only bend cards need the folded solid in addition to the flat.
+                    ExportResult? saved = null;
+                    if (verified) exported?.TryGetValue(row,out saved);
+                    // A checked batch may be used to write cards later.
+                    bool solid = (check || cards) && row.HasBends && !row.FromSolid;
+                    i.SetLayout(PreviewSheet(data,row,i.LayoutOptions,solid,useCache:verified,
+                        currentModel:model,exported:saved));
                 }
                 if (check && row.RoundPart)
-                    i.Issues.AddRange(PreviewTube(data, row, pair.Value).Warnings);
+                {
+                    var section = verified ? data.Geometry.Section(row,pair.Value) : null;
+                    i.Issues.AddRange(section ?? PreviewTube(data, row, pair.Value).Warnings);
+                }
+                if (blankReport && (row.Spec.Pipe && !row.Spec.RoundPipe ||
+                    row.Spec.Sheet && !row.Sheet && !row.BaseDxf && row.ModelThickness!=null))
+                    InspectBlankStock(data,i,token);
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add(ex.Message); }
         }
@@ -282,7 +357,7 @@ internal sealed partial class KompasAssembly
         int reused=data.Flats.Hits-initialHits;
         status(reused>0 ? $"Повторная сверка состава · использовано готовых развёрток {reused} из {total}" :
             "Повторная сверка состава…");
-        data.CheckCurrent(Read(token));
+        data.CheckCurrent(Read(token, data));
         return batch;
     }
 }
@@ -330,15 +405,18 @@ internal static class FlatArea
         return area;
     }
 
-    internal static double? Measure(CuttingDxf flat, List<Loop>? rings = null)
+    internal static double? Measure(CuttingDxf flat, List<Loop>? rings = null) => Measure(flat,rings,out _);
+
+    internal static double? Measure(CuttingDxf flat, List<Loop>? rings, out double? outsideArea)
     {
+        outsideArea=null;
         if (!flat.Closed) return null;
         var edges = flat.Geometry.Where(c => c.Style == CuttingDxf.Cut).Select(c =>
         {
             var points = SheetLayout.Sample(c).ToArray();
             return (Points:points, Area:TwiceArea(c,points), Curve:c);
         }).ToList();
-        var loops = new List<(Loop Path, double Area)>();
+        var loops = new List<(Loop Path, double Area, double Left, double Bottom, double Right, double Top)>();
         while (edges.Count > 0)
         {
             var first = edges[edges.Count-1];
@@ -364,27 +442,35 @@ internal static class FlatArea
             // sin(2π) is slightly negative. A tiny gap at the seam of a
             // circle changes the crossing parity for other holes in its row.
             ring[ring.Count-1] = ring[0];
-            loops.Add((path,Math.Abs(area)));
+            loops.Add((path,Math.Abs(area),ring.Min(p=>p.X),ring.Min(p=>p.Y),ring.Max(p=>p.X),ring.Max(p=>p.Y)));
             rings?.Add(path);
         }
-        double sum = 0;
-        foreach (var (path,area) in loops)
+        double sum = 0, outside = 0;
+        foreach (var (path,area,_,_,_,_) in loops)
         {
             var p = path.Points[0];
-            bool hole = false;
-            foreach (var (other,_) in loops)
+            int depth = 0;
+            foreach (var (other,_,left,bottom,right,top) in loops)
             {
-                if (other == path) continue;
+                // Most holes on perforated sheets cannot contain this point.
+                if (other == path || p.X < left || p.X > right || p.Y < bottom || p.Y > top) continue;
                 var ring = other.Points;
+                bool inside = false;
                 for (int k=1; k<ring.Count; k++)
                 {
                     var a = ring[k-1]; var b = ring[k];
-                    if ((a.Y > p.Y) != (b.Y > p.Y) && p.X < (p.Y-a.Y)*(b.X-a.X)/(b.Y-a.Y)+a.X) hole = !hole;
+                    if ((a.Y > p.Y) != (b.Y > p.Y) && p.X < (p.Y-a.Y)*(b.X-a.X)/(b.Y-a.Y)+a.X) inside = !inside;
                 }
+                // Two ray crossings of the same hole leave the point outside.
+                if (inside) depth++;
             }
-            path.Hole=hole;
-            sum += area * (hole ? -1 : 1);
+            path.Hole=(depth & 1)!=0;
+            sum += area * (path.Hole ? -1 : 1);
+            // Count the outer envelope once, including material inside holes.
+            // Any island inside a hole is already covered by that envelope.
+            if (depth == 0) outside += area;
         }
+        if (sum > 0 && outside > 0) outsideArea=outside / 2e6;
         return sum > 0 ? sum / 2e6 : null;
     }
 

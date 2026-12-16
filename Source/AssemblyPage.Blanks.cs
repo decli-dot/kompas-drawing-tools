@@ -24,19 +24,20 @@ internal sealed partial class AssemblyPage
         var grid=Grid(1,4);
         Rows(grid,74,0,54,64);
         dialog.Controls.Add(grid);
-        var info=Caption("Отметьте нужные операции. Фаски труб исключаются в копии для IGES. «Макс. S» убирает ступени. На фланцах припуски по диаметрам +2 и −2 мм. При проходе менее 40 мм меняется только внутренний диаметр.",Body);
+        var info=Caption("Отметьте нужные операции. Фаски труб исключаются в копии для IGES. «Макс. толщина» убирает ступени. На фланцах припуски по диаметрам +2 и −2 мм. При проходе менее 40 мм меняется только внутренний диаметр.",Body);
         info.Margin=new Padding(16,4,16,4);
         grid.Controls.Add(info,0,0);
         var list=new ListView { Dock=DockStyle.Fill, View=View.Details, CheckBoxes=true, FullRowSelect=true,
             HideSelection=false, ShowItemToolTips=true, HeaderStyle=ColumnHeaderStyle.Nonclickable,
             AccessibleName="Подготовка деталей", BackColor=Input, ForeColor=Ink, Margin=new Padding(16,0,16,0) };
         list.Columns.Add("Деталь",280);
-        list.Columns.Add("Способ",142);
-        list.Columns.Add("Заготовка",450);
-        string Column(ComponentRow r) => r.Flange!=null ? "allowance" : r.Blank?.Stepped==true ? "maximum" : "chamfers";
+        list.Columns.Add("Способ",180);
+        list.Columns.Add("Заготовка",412);
+        string Column(ComponentRow r) => r.Flange!=null ? "allowance" : r.Blank==null ? "chamfers" :
+            r.Blank.Stepped ? "maximum" : "sheetChamfers";
         foreach (var r in rows)
         {
-            string mode=r.Flange!=null ? "DXF · Припуски" : r.Blank==null ? "IGES · Без фасок" : "DXF · "+r.Blank.Option;
+            string mode=r.Flange!=null ? "DXF · Припуск на Ø" : r.Blank==null ? "IGES · Убрать фаски" : "DXF · "+r.Blank.Option;
             string note=r.Flange?.Sizes(true) ?? r.Blank?.SizeAndCuts ?? $"Операций фаски {r.TubeFeatures.Chamfers} · {r.Spec.Stock}";
             list.Items.Add(new ListViewItem(new[]{r.Description,mode,note})
                 { Checked=Checked(r,Column(r)), ToolTipText=r.Description+" · "+mode+" · "+note });
@@ -57,6 +58,7 @@ internal sealed partial class AssemblyPage
         table.EndEdit();
         for (int i=0;i<rows.Length;i++) SetCheck(rows[i],Column(rows[i]),list.Items[i].Checked);
         SyncChecks("chamfers");
+        SyncChecks("sheetChamfers");
         SyncChecks("maximum");
         SyncChecks("allowance");
         Message($"Подготовка заготовок · включено {list.CheckedItems.Count} из {rows.Length}. Проверьте предпросмотр перед выгрузкой.");

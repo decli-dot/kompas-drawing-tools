@@ -11,8 +11,19 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        using var config = DisplayScale.ConfigureWinForms();
+        Run(args);
+    }
+
+    private static void Run(string[] args)
+    {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args.Length == 1 && args[0] == UpdateInstaller.Apply)
+        {
+            UpdateInstaller.RunHelper();
+            return;
+        }
         if (Array.Exists(args, arg => string.Equals(arg, "--admin", StringComparison.OrdinalIgnoreCase)))
         {
             var local = new PreferencesStore(PreferencesStore.DefaultPath);
@@ -33,6 +44,9 @@ internal static class Program
             ContentDialog.Inform(null, "Инструменты для КОМПАС-3D", "Приложение уже открыто.");
             return;
         }
-        Application.Run(new MainForm());
+        using var form = new MainForm();
+        if (args.Length == 2 && args[0] == UpdateInstaller.Updated)
+            form.Shown += (_, _) => UpdateInstaller.ConfirmStartup(args[1]);
+        Application.Run(form);
     }
 }

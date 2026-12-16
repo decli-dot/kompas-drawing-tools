@@ -39,16 +39,27 @@ internal static partial class Program
         }
     }
 
+    // UI fixtures use the same logical client sizes on a laptop and a HiDPI desktop.
+    private static Form TestWindow(int width, int height)
+    {
+        var form = new Form { Opacity = 0, ShowInTaskbar = false };
+        form.ClientSize = new Size(form.Dp(width), form.Dp(height));
+        return form;
+    }
+
     private static void CheckWorkspace(MainForm form)
     {
+        form.Opacity = 0;
+        form.ShowInTaskbar = false;
+        form.Show();
         var tabs = Descendants(form).OfType<TabControl>().Single();
         var drawing = tabs.TabPages[0];
         Check(tabs.SelectedTab == drawing && drawing.Text == "Заполнение чертежа", "Default drawing tab");
         var buttons = Descendants(drawing).OfType<Button>().Select(b => b.Text).ToArray();
         foreach (string caption in new[] { "Обновить", "Подписи…", "Конструктор ТТ", "Шаблоны…", "Применить к чертежу" })
             Check(buttons.Contains(caption), "Missing drawing command " + caption);
-        Check(!buttons.Contains("Проверить обновления") && Descendants(form).OfType<Button>().Any(b => b.Text == "Проверить обновления"),
-            "The update command must belong to the application");
+        Check(!Descendants(form).OfType<Button>().Any(b => b.Name == "updates" || b.Text == "Проверить обновления"),
+            "Update controls belong in About only");
         var workspace = Descendants(drawing).OfType<DrawingWorkspace>().Single();
         var content = workspace.Controls[0];
         var cards = content.Controls.Cast<Control>().ToArray();
@@ -56,6 +67,25 @@ internal static partial class Program
         var stamp = cards[0];
         var roughness = cards[1];
         var demands = cards[2];
+
+        using (var graphics = form.CreateGraphics())
+            Check(Math.Abs(form.Dp(96) - graphics.DpiY) < 1, "Window and WinForms disagree about DPI");
+        var area = Screen.FromControl(form).WorkingArea;
+        Check(form.Width >= Math.Min(area.Width, form.Dp(1050)) && form.Width <= area.Width &&
+              form.Height >= Math.Min(area.Height, form.Dp(780)) && form.Height <= area.Height,
+            "Initial window must scale once and fit the working area");
+        var stampRows = ((TableLayoutPanel)stamp.Controls[0]).GetRowHeights();
+        Check(Math.Abs(stampRows[1] - form.Dp(24)) <= 1 && stampRows[1] >= form.Font.Height &&
+              Math.Abs(stampRows[2] - form.Dp(32)) <= 1, "Clipped stamp label or input at current DPI");
+        foreach (var toggle in Descendants(drawing).OfType<OptionCheck>().Where(c => c.Text.Length == 0))
+            Check(toggle.Width >= form.Dp(42), "Cropped switch at current DPI");
+        foreach (var button in Descendants(drawing).OfType<CommandButton>().Where(b => b.Visible))
+            Check(Math.Abs(button.Height - form.Dp(34)) <= 1 && button.Parent!.ClientRectangle.Contains(button.Bounds),
+                "Drawing action clipped or scaled twice: " + button.Text);
+        foreach (int dpi in new[] { 96, 120, 144, 168, 192, 240 })
+            Check(DisplayScale.Pixels(32,dpi) == dpi / 3 && DisplayScale.Pixels(48,dpi) == dpi / 2,
+                "Incorrect logical layout units at " + dpi + " DPI");
+        Console.WriteLine($"PASS: startup size, stamp, inputs, toggles and command bounds at {form.Dp(96)} DPI.");
 
         form.ClientSize = new Size(form.Dp(1050), form.Dp(780));
         workspace.PerformLayout();
@@ -84,6 +114,7 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        using var dpiConfig = DisplayScale.ConfigureWinForms();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Length == 3 && args[0] == "--assembly-cad")
@@ -212,6 +243,7 @@ internal static partial class Program
             CheckTransfer(dir);
             CheckBuilder(second, store, prefs, legacy, first, args);
             CheckLocalUpdates(store.Read()!.UpdateFolder!);
+            CheckGitHubUpdates(dir);
             CheckPasswordChange(dir);
         }
         finally
