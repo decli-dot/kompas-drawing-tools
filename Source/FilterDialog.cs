@@ -138,8 +138,11 @@ internal sealed class FilterDialog : Form
             { ContentDialog.Inform(this, "Подбор требований", "Выберите значение в каждом открытом фильтре."); return; }
             Result = preset; DialogResult = DialogResult.OK;
         };
-        Display(initial.Filter);
-        saved.SelectedItem = list.Find(p => p.Label == initial.Label);
+        Load += (_, _) =>
+        {
+            Display(initial.Filter);
+            saved.SelectedItem = list.Find(p => p.Label == initial.Label);
+        };
     }
 
     private FilterPreset GetPreset()

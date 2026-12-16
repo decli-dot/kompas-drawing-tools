@@ -13,9 +13,13 @@ internal sealed partial class KompasAssembly
         internal readonly double[] Axis;
         internal readonly bool Inward;
         internal readonly string Angle;
-        private readonly double degrees;
-        internal BendLocation OtherSide(double[] axis) => new(axis,!Inward,degrees,InnerRadius,From,To);
-        internal string Label(bool rightAngles) => !rightAngles && Angle=="90" ? "" : Angle;
+        // Mirroring changes the direction, never the included angle.
+        private readonly double sweep;
+        internal double Sweep => sweep;
+        internal double IncludedAngle => Math.Max(0, 180 - sweep);
+        internal bool IsRightAngle => Math.Abs(IncludedAngle - 90) <= 1e-6;
+        internal BendLocation OtherSide(double[] axis) => new(axis,!Inward,sweep,InnerRadius,From,To);
+        internal string Label(bool rightAngles) => !rightAngles && IsRightAngle ? "" : Angle;
         internal readonly double? InnerRadius;
         internal readonly Vector3 From, To;
         internal string Direction => Inward ? "вовнутрь" : "наружу";
@@ -24,8 +28,10 @@ internal sealed partial class KompasAssembly
         {
             Axis = axis;
             Inward = inward;
-            this.degrees = degrees;
-            Angle = ProductMaterial.Mm(degrees);
+            sweep = degrees;
+            Angle = IsRightAngle ? "90" : ProductMaterial.Mm(IncludedAngle);
+            if (!IsRightAngle && Angle == "90")
+                Angle = IncludedAngle.ToString("0.######", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
             InnerRadius = radius > 0 ? radius : null;
             From = from;
             To = to;

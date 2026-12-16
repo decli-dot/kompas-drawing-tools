@@ -34,7 +34,7 @@ internal sealed class SpecificationRows
     internal void Add(int section, string position, string code, string name, string quantity, string note)
     {
         if (!int.TryParse(position, out int number) || number <= 0) return;
-        code = ExportFiles.CleanMarking(code);
+        code = AssemblyNumber(code);
         string units = section == 35 ? Key(note) : "";
         // The materials section can carry the complete amount in the note.
         // Never treat part dimensions or an arbitrary comment as a quantity.
@@ -112,11 +112,14 @@ internal sealed class SpecificationRows
         .Select(s => s + (blanks.Contains(s) && drawing.blanks.Contains(s) ? " в обоих документах" :
             blanks.Contains(s) ? " в A3D" : " в CDW"));
 
-    internal static bool MatchesCode(string text, string code)
-    {
-        string value = Regex.Replace(Key(ExportFiles.CleanMarking(text)), @"\s+Э?СБ$", "", RegexOptions.IgnoreCase);
-        return code.Length > 0 && value.Equals(Key(code), StringComparison.OrdinalIgnoreCase);
-    }
+    // Model numbers come from IEmbodimentsManager without the document code.
+    // Filenames, stamp text and specification columns can be flattened strings.
+    internal static string AssemblyNumber(string text) =>
+        Regex.Replace(Key(ExportFiles.CleanMarking(text)), @"(?:\s+|(?<=\d))Э?СБ$", "",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool MatchesCode(string text, string code) =>
+        code.Length > 0 && AssemblyNumber(text).Equals(Key(code), StringComparison.OrdinalIgnoreCase);
 }
 
 // Build the drawing index once per comparison. Keep archive copies out of
@@ -150,7 +153,7 @@ internal sealed class SpecificationDrawings
                     if (!folder.Extension.Equals(".cdw", StringComparison.OrdinalIgnoreCase)) continue;
                     var stem = Path.GetFileNameWithoutExtension(folder.Name);
                     string code = Regex.Split(stem, @"\s+[-_–—]\s*|\s*_\s+")[0];
-                    code = Regex.Replace(ExportFiles.CleanMarking(code), @"\s+Э?СБ$", "", RegexOptions.IgnoreCase);
+                    code = SpecificationRows.AssemblyNumber(code);
                     if (!byCode.TryGetValue(code, out var files)) byCode.Add(code, files = new List<string>());
                     files.Add(folder.FullName);
                 }

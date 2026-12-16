@@ -39,56 +39,171 @@ internal static class SupportMail
 
 internal sealed class AboutDialog : Form
 {
-    internal AboutDialog(bool assembly, Func<AssemblyAnalysis>? analysis=null)
+    internal AboutDialog(bool assembly, Func<AssemblyAnalysis>? analysis=null, UpdateSession? updates=null)
     {
-        Configure(this, "О программе", new Size(522, 260), new Size(380, 230));
+        Configure(this, "О программе", new Size(612, 376), new Size(510, 354));
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ShowInTaskbar = MaximizeBox = MinimizeBox = false;
-        BackColor = Surface;
-        var body = Grid(1, 3);
-        Rows(body, 101, 0, 64);
+        var body = Grid(1, 4);
+        Rows(body, 0, 112, 94, 58);
         Controls.Add(body);
-        var top = Grid(2, 2);
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        top.Padding = new Padding(24, 18, 20, 14);
-        Rows(top, 37, 0);
-        var icon = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.CenterImage,
-            Margin = new Padding(0, 0, 16, 0) };
-        if (AppIcon != null)
+        body.Controls.Add(AboutArtwork.Header(), 0, 0);
+
+        if (updates == null)
         {
-            using var image = new Icon(AppIcon, 48, 48);
-            icon.Image = image.ToBitmap();
-            icon.Disposed += (_, _) => icon.Image?.Dispose();
+            updates = new UpdateSession();
+            Disposed += (_, _) => updates.Dispose();
         }
-        top.Controls.Add(icon, 0, 0);
-        top.SetRowSpan(icon, 2);
-        top.Controls.Add(Caption("Инструменты для КОМПАС-3D v23", Section), 1, 0);
-        top.Controls.Add(Caption("Версия " + SupportMail.Version + "    ·    Windows x64", Body, Muted), 1, 1);
-        body.Controls.Add(top, 0, 0);
+        body.Controls.Add(UpdatePanel(updates), 0, 1);
+        body.Controls.Add(ContactPanel(), 0, 2);
 
-        var contact = Grid(2, 2);
-        contact.Padding = new Padding(24, 6, 20, 12);
-        contact.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        contact.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        Rows(contact, 32, 0);
-        contact.Controls.Add(Caption("Автор   ·   " + SupportMail.Author, Strong), 0, 0);
-        contact.Controls.Add(Caption(SupportMail.Address, Body), 0, 1);
-        var copy = new CommandButton("Копировать адрес", style: CommandStyle.Quiet) { Anchor = AnchorStyles.Right };
-        copy.Click += (_, _) => { if (SupportMail.Copy(this, SupportMail.Address)) copy.Text = "Скопировано"; };
-        contact.Controls.Add(copy, 1, 1);
-        body.Controls.Add(contact, 0, 1);
-
-        var close = new CommandButton("Закрыть") { DialogResult = DialogResult.Cancel };
-        var report = new CommandButton("Сообщить об ошибке…", style: CommandStyle.Accent);
+        var footer = Grid(2, 1);
+        footer.Padding = new Padding(14, 0, 22, 4);
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        FixedLastColumn(footer, 98);
+        var report = new CommandButton("Сообщить об ошибке…", style: CommandStyle.Quiet)
+        {
+            Icon = Symbol.Bug, IconColor = Blue, Anchor = AnchorStyles.Left, Name = "reportIssue"
+        };
         report.Click += (_, _) =>
         {
-            using var dialog = new IssueDialog(assembly,analysis:analysis);
+            using var dialog = new IssueDialog(assembly, analysis: analysis);
             dialog.ShowDialog(this);
         };
-        body.Controls.Add(Actions(close, report), 0, 2);
+        var close = new CommandButton("Закрыть")
+        {
+            Anchor = AnchorStyles.Left | AnchorStyles.Right, DialogResult = DialogResult.Cancel
+        };
+        footer.Controls.Add(report, 0, 0);
+        footer.Controls.Add(close, 1, 0);
+        body.Controls.Add(footer, 0, 3);
         CancelButton = close;
+    }
+
+    private Control ContactPanel()
+    {
+        var copy = new CommandButton("Копировать адрес")
+        {
+            Icon = Symbol.Copy, IconColor = Blue, Name = "copyAddress"
+        };
+        var card = new InfoCard(copy, 10);
+        card.SetIcon(Symbol.Person, Violet);
+        card.Heading.Text = "Автор  ·  " + SupportMail.Author;
+        card.Detail.Text = SupportMail.Address;
+        var feedback = new System.Windows.Forms.Timer { Interval = 2200 };
+        void Copied(bool done)
+        {
+            feedback.Stop();
+            copy.Icon = done ? Symbol.Done : Symbol.Copy;
+            copy.IconColor = done ? Positive : Blue;
+            copy.Text = done ? "Скопировано" : "Копировать адрес";
+            if (done) feedback.Start();
+        }
+        feedback.Tick += (_, _) => Copied(false);
+        copy.Disposed += (_, _) => feedback.Dispose();
+        copy.Click += (_, _) => { if (SupportMail.Copy(this, SupportMail.Address)) Copied(true); };
+        return card.Panel;
+    }
+
+    private Control UpdatePanel(UpdateSession updates)
+    {
+        var action = new CommandButton("Проверить обновления") { Name = "updates" };
+        var card = new InfoCard(action, 16);
+        var meter = new OperationMeter { PercentOnly = true };
+        card.Detail.Controls.Add(meter);
+
+        void RefreshPanel()
+        {
+            bool ready = updates.Ready, busy = updates.Busy, error = updates.Error;
+            bool verified = ready || updates.UpToDate;
+            var icon = error ? Symbol.Warning : verified ? Symbol.Check : updates.Local ? Symbol.Folder :
+                updates.Percent >= 0 ? Symbol.Download : busy ? Symbol.Refresh : Symbol.Cloud;
+            card.SetIcon(icon, error ? Error : verified ? Positive : Blue);
+            card.Heading.Text = ready ? "Готова версия " + updates.Available!.ToString(3) :
+                updates.Local ? "Обновления организации" : "Обновления с GitHub";
+            card.Heading.ForeColor = verified ? Positive : Ink;
+            card.WideDetail(busy || error);
+            action.Icon = busy ? Symbol.Stop : ready ? Symbol.Restart : Symbol.Refresh;
+            action.Style = busy ? CommandStyle.Standard : CommandStyle.Accent;
+            action.Text = busy ? "Отменить" : ready ? "Установить и перезапустить" : "Проверить обновления";
+            card.Detail.ForeColor = error ? Error : Muted;
+            SetLiveText(card.Detail, busy ? "" : ready ? "КОМПАС останется открыт." : updates.Status, error);
+            if (!busy) meter.Stop();
+            else
+            {
+                if (!meter.Running) meter.Start(updates.Status);
+                meter.Report(updates.Status, Math.Max(0, updates.Percent), updates.Percent >= 0 ? 100 : 0);
+            }
+        }
+
+        action.Click += async (_, _) =>
+        {
+            if (updates.Busy) updates.Cancel();
+            else if (updates.Ready) DialogResult = DialogResult.OK;
+            else await updates.CheckAsync(this);
+        };
+        updates.Changed += RefreshPanel;
+        Disposed += (_, _) => updates.Changed -= RefreshPanel;
+        RefreshPanel();
+        return card.Panel;
+    }
+
+    private sealed class InfoCard
+    {
+        internal readonly SurfacePanel Panel = new(Surface, 10)
+        {
+            Dock = DockStyle.Fill, Padding = new Padding(16, 8, 16, 8)
+        };
+        internal readonly Label Heading = Caption("", Strong);
+        internal readonly Label Detail = Caption("", Body, Muted);
+        private readonly TableLayoutPanel grid = Grid(3, 2);
+        private readonly CommandButton action;
+        private readonly Panel badge = new() { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 12, 0) };
+        private Symbol symbol;
+
+        internal InfoCard(CommandButton button, int top)
+        {
+            Panel.Margin = new Padding(22, top, 22, 0);
+            Panel.Controls.Add(grid);
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 56));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            badge.Paint += (_, e) => AboutArtwork.Badge(e.Graphics, badge, symbol);
+            grid.Controls.Add(badge, 0, 0);
+            grid.SetRowSpan(badge, 2);
+            Heading.TextAlign = ContentAlignment.BottomLeft;
+            Heading.Padding = new Padding(0, 0, 0, 2);
+            Detail.TextAlign = ContentAlignment.TopLeft;
+            Detail.Padding = new Padding(0, 2, 0, 0);
+            grid.Controls.Add(Heading, 1, 0);
+            grid.Controls.Add(Detail, 1, 1);
+            action = button;
+            action.Anchor = AnchorStyles.Right;
+            action.Margin = new Padding(8, 0, 0, 0);
+            grid.Controls.Add(action, 2, 0);
+            grid.SetRowSpan(action, 2);
+        }
+
+        internal void SetIcon(Symbol icon, Color color)
+        {
+            if (symbol == icon && badge.ForeColor == color) return;
+            symbol = icon;
+            badge.ForeColor = color;
+            badge.Invalidate();
+        }
+
+        internal void WideDetail(bool wide)
+        {
+            if (wide == (grid.GetColumnSpan(Detail) == 2)) return;
+            grid.SuspendLayout();
+            grid.SetRowSpan(action, wide ? 1 : 2);
+            grid.SetColumnSpan(Detail, wide ? 2 : 1);
+            Heading.TextAlign = wide ? ContentAlignment.MiddleLeft : ContentAlignment.BottomLeft;
+            grid.ResumeLayout(true);
+        }
     }
 
     internal static Control Actions(params CommandButton[] buttons)

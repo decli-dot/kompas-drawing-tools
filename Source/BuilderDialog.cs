@@ -80,7 +80,7 @@ internal sealed class BuilderDialog : Form
         var header = Grid(2, 1);
         Rows(header, 0);
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 172));
+        FixedLastColumn(header, 172);
         header.Controls.Add(count, 0, 0);
         ClientSizeChanged += (_, _) => UpdateCount();
         header.Controls.Add(explain, 1, 0);
@@ -114,7 +114,9 @@ internal sealed class BuilderDialog : Form
         forget.Click += (_, _) => ForgetSet();
         Testing = testing;
         ReloadSets();
-        LoadSet(initial ?? (BuilderPreset)sets.Items[0]);
+        // Generated cards already use device pixels. Build them after the fixed
+        // part of the dialog has completed its initial scale pass.
+        Load += (_, _) => LoadSet(initial ?? (BuilderPreset)sets.Items[0]);
         Shown += (_, _) => FitCards();
     }
 
@@ -269,8 +271,8 @@ internal sealed class BuilderDialog : Form
                     int lines = (choices.Count + columns - 1) / columns;
                     var checks = Grid(columns, lines);
                     checks.AccessibleName = field.Name;
-                    for (int i = 0; i < columns; i++) checks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / columns));
-                    for (int i = 0; i < lines; i++) checks.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / lines));
+                    for (int i = checks.ColumnStyles.Count; i < columns; i++) checks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / columns));
+                    for (int i = checks.RowStyles.Count; i < lines; i++) checks.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / lines));
                     var selected = new HashSet<string>(field.Selected(value).Select(v => v.Id));
                     for (int i = 0; i < choices.Count; i++)
                     {
@@ -346,6 +348,7 @@ internal sealed class BuilderDialog : Form
             area.Controls.Add(grid);
             filters.Controls.Add(area);
         }
+        FitFonts(filters, initial: true);
         FitCards();
         filters.ResumeLayout(true);
         filters.AutoScrollPosition = new Point(0, offset);

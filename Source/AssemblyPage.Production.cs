@@ -10,60 +10,61 @@ namespace KompasDrawingTools;
 
 internal sealed partial class AssemblyPage
 {
-    private readonly CommandButton inspect = new("Проверить изделие");
-    private readonly CommandButton showLayout = new("Предпросмотр раскроя");
+    private readonly CommandButton inspect = new("Проверить ▾", style:CommandStyle.Quiet);
+    private readonly CommandButton reportsMenu = new("Отчёты ▾", style:CommandStyle.Quiet);
     private StockPlan? lastLayout;
     private readonly List<SheetEdits> corrections=new();
-    private readonly CommandButton productionMenu = new("Производство ▾");
-    private readonly OptionCheck onlyIssues = new("Только с замечаниями");
+    private readonly CommandButton productionMenu = new("Раскрой ▾", style:CommandStyle.Quiet);
+    private readonly OptionCheck onlyIssues = new("С замечаниями") { AccessibleName = "Только с замечаниями" };
     private readonly ProductionOptions production = new() { FullWorkbook = true };
     private readonly Dictionary<ComponentRow,List<string>> review = new();
+    private readonly HashSet<ComponentRow> verified = new();
 
-    private void AddProductionCommands(TableLayoutPanel path)
+    private void ShowExportReport() =>
+        ContentDialog.Inform(this, "Отчёт о выгрузке", string.Join("\r\n\r\n", log));
+
+    private void ShowCommands(CommandButton source)
     {
-        foreach (Control command in new Control[]{ onlyIssues, inspect, showLayout, productionMenu })
+        if (Busy) return;
+        table.EndEdit();
+        var menu = PrepareMenu();
+        void ActionItem(string text, Action action, bool active = false, bool enabled = true)
         {
-            path.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            command.Margin = new Padding(8, 2, 0, 0);
-            command.Dock = DockStyle.None;
-            command.Anchor = AnchorStyles.Right;
-            path.Controls.Add(command, path.ColumnStyles.Count - 1, 0);
+            var command = new ToolStripMenuItem(text) { Checked = active, Enabled = enabled };
+            command.Click += (_,_) => { if (!Busy) action(); };
+            menu.Items.Add(command);
         }
-        onlyIssues.Font = Small;
-        onlyIssues.Size = new Size(this.Dp(176), this.Dp(30));
-        path.SizeChanged += (_,_) =>
+        string scope = selected.Count == 0 ? "вся сборка" : "выбрано " + selected.Count;
+        if (source == open)
         {
-            onlyIssues.Visible = path.Width >= this.Dp(1010);
-            inspect.Visible = path.Width >= this.Dp(750);
-            showLayout.Visible = path.Width >= this.Dp(1140);
-            productionMenu.Text = path.Width < this.Dp(585) ? "Ещё ▾" : "Производство ▾";
-            productionMenu.Size = productionMenu.GetPreferredSize(Size.Empty);
-        };
-        onlyIssues.CheckedChanged += (_,_) => { if (!filling) UpdateTree(); };
-        inspect.Click += (_,_) => Review();
-        showLayout.Click += (_,_) => PreviewLayout();
-        productionMenu.Click += (_,_) =>
-        {
-            var menu = PrepareMenu();
-            void ActionItem(string text, Action action, bool active = false)
+            ActionItem("Открыть сборку…", ChooseAssembly);
+            ActionItem("Обновить состав", RefreshComposition);
+            if (composition != null)
             {
-                var command = new ToolStripMenuItem(text) { Checked = active };
-                command.Click += (_,_) => action();
-                menu.Items.Add(command);
+                menu.Items.Add(new ToolStripSeparator());
+                ActionItem("Восстановить связи…", FindLinks);
+                ActionItem("Сверить спецификации A3D и CDW…", CompareSpecifications);
+                ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
+                if (composition is { Omitted.Length: >0 } variant)
+                    ActionItem("Вернуть полный состав",()=>ApplyVariant(variant.Complete));
+                menu.Items.Add(new ToolStripSeparator());
+                ActionItem("Сохранить версию", () => VersionAction(true));
+                ActionItem("Сравнить с последней версией…", () => VersionAction(false));
+                ActionItem("Сравнить с файлом версии…", ChooseVersion);
             }
+        }
+        else if (source == inspect)
+        {
             ActionItem("Проверить изделие", () => Review());
+            if (composition is { } data)
+                foreach (var node in data.UniqueComponents.Append(data.Root).Where(n=>n.Item.CanRebuild))
+                    ActionItem("Перестроить сборку "+node.Item.ExportMarking+"…",()=>OfferRebuild(data,node));
             ActionItem("Проверить и сообщить об ошибке…",()=>Review(offerReport:true));
             ActionItem("Только с замечаниями", () => onlyIssues.Checked = !onlyIssues.Checked, onlyIssues.Checked);
             ActionItem("Отчёт о проверке · PDF", () => Review(new ProductionOptions { Report = true }));
-            menu.Items.Add(new ToolStripSeparator());
-            string scope = selected.Count == 0 ? "вся сборка" : "выбрано " + selected.Count;
-            ActionItem("Восстановить связи…", FindLinks);
-            ActionItem("Сверить спецификации A3D и CDW…", CompareSpecifications);
-            ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
-            if (composition is { Omitted.Length: >0 } variant)
-                ActionItem("Вернуть полный состав",()=>ApplyVariant(variant.Complete));
-            ActionItem("Подготовка заготовок…",ConfigureBlanks);
-            ActionItem("Габариты листа…", ConfigureFormats,production.Formats.Length!=0);
+        }
+        else if (source == productionMenu)
+        {
             ActionItem("Предпросмотр раскроя · " + scope, PreviewLayout);
             ActionItem("Открыть раскрой…", () =>
             {
@@ -76,33 +77,79 @@ internal sealed partial class AssemblyPage
                 ActionItem("Последний раскрой · " + (previous.Subset ? "по выбору" : "вся сборка") +
                     " · листов " + previous.Sheets + (previous.Edits?.Changed==true ? " · ручная правка" : ""),
                     () => ShowLayout(previous));
+            menu.Items.Add(new ToolStripSeparator());
+            ActionItem("Подготовка заготовок…",ConfigureBlanks);
+            ActionItem("Габариты листа…", ConfigureFormats,production.Formats.Length!=0);
+            ActionItem("Раскрой листов · DXF · " + scope,
+                () => Review(new ProductionOptions { SheetDxf = true, Subset = selected.Count>0 }));
+        }
+        else if (source == reportsMenu)
+        {
             ActionItem("Отчёт ПДО · Excel · всё изделие", () => Review(new ProductionOptions { Workbook = true }));
+            ActionItem("Отчёт по заготовкам · Excel · всё изделие", () => Review(new ProductionOptions { BlankReport = true }));
+            ActionItem("Подробная ведомость с раскроем · Excel", () => Review(new ProductionOptions { Workbook = true, DetailedWorkbook = true }));
             if (table.CurrentRow?.Tag is ComponentNode current && current.Item.Section == SpecificationSection.Materials)
                 ActionItem("Ведомость текущего материала · Excel", () =>
                     Review(new ProductionOptions { Workbook = true, Subset = true }, material: current.Item));
             if (selected.Count>0)
                 ActionItem("Ведомость заготовок · Excel · " + scope,
                     () => Review(new ProductionOptions { Workbook = true, Subset = true }));
-            ActionItem("Раскрой листов · DXF · " + scope,
-                () => Review(new ProductionOptions { SheetDxf = true, Subset = selected.Count>0 }));
             ActionItem("Карты гибов · PDF · " + scope, () => Review(new ProductionOptions { Cards = true, A3 = production.A3 }));
-            menu.Items.Add(new ToolStripSeparator());
-            ActionItem("Сохранить версию", () => VersionAction(true));
-            ActionItem("Сравнить с последней версией…", () => VersionAction(false));
-            ActionItem("Сравнить с файлом версии…", ChooseVersion);
-            menu.Items.Add(new ToolStripSeparator());
+            ActionItem("Отчёт о проверке · PDF", () => Review(new ProductionOptions { Report = true }));
+            ActionItem("Отчёт о выгрузке", ShowExportReport, enabled:log.Count > 0);
+        }
+        else if (source == markMenu)
+        {
+            ActionItem("Выбрать все", () => SetColumn("select", true));
+            ActionItem("Все листы", () => SelectParts(true));
+            ActionItem("Все трубы", () => SelectParts(false));
+            if (filtering)
+            {
+                int count = FoundItems().Count(r => Eligible(r, "select"));
+                ActionItem($"Выбрать найденные ({count})", () => SetColumn("select", true, true), enabled:count>0);
+                ActionItem("Снять у найденных", () => SetColumn("select", false, true), enabled:count>0);
+            }
+            ActionItem("Снять все", () => SetColumn("select", false));
+            if (!Summary && !filtering)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                ActionItem(collapsed.Count == 0 ? "Свернуть" : "Развернуть", ToggleAll);
+            }
+        }
+        else if (source == exportMenu)
+        {
+            if (!InReports)
+            {
+                ActionItem("Выгрузить выбранное (" + selected.Count + ")", () => Export(false), enabled:selected.Count>0);
+                ActionItem(exportAll.Text, () => Export(true), enabled:exportAll.Enabled);
+                menu.Items.Add(new ToolStripSeparator());
+            }
+            ActionItem("Папка выгрузки…", () =>
+            {
+                editFolder = true;
+                resizeTools();
+                folder.Focus();
+                folder.SelectAll();
+            }, editFolder);
+            menu.Items[menu.Items.Count - 1].ToolTipText = folder.Text;
+            UpdateOpenFolder();
+            ActionItem("Открыть папку в Проводнике",OpenOutputFolder,enabled:openFolder.Enabled);
             ActionItem("Настроить выгрузку и папки…", ConfigureProduction);
-            menu.Show(productionMenu, new Point(productionMenu.Width,0),ToolStripDropDownDirection.AboveLeft);
-        };
+            ActionItem("Отчёт о выгрузке", ShowExportReport, enabled:log.Count>0);
+        }
+        if (source == exportMenu)
+            menu.Show(source, new Point(source.Width,0), ToolStripDropDownDirection.AboveLeft);
+        else if (source == markMenu)
+            menu.Show(source, new Point(0,0), ToolStripDropDownDirection.AboveRight);
+        else menu.Show(source,0,source.Height);
     }
-
     private void CompareSpecifications()
     {
         var data = composition;
         if (data == null || Busy) return;
         Run("Чтение спецификаций…", token =>
         {
-            using var session = new KompasAssembly();
+            var session = preview.Worker.Connect();
             string? Choose(string code, string[] paths) => (string?)Invoke(new Func<string?>(() =>
                 closeAfter || token.IsCancellationRequested ? null : ProductionDialog.ChooseDrawing(this, code, paths)));
             return session.CompareSpecifications(data, token, s => Post(() => Message(s)), Choose);
@@ -114,17 +161,16 @@ internal sealed partial class AssemblyPage
         });
     }
 
-    private bool HasIssue(ComponentRow item) => review.ContainsKey(item) || item.ReportProblem ||
-        item.PurchaseIssue != "" || item.IsItem && item.Warning != "" ||
-        item.PreviewProblem != "" || item.IsItem && (item.Material.Length == 0 ||
-        item.ExportMarking.Length == 0 || item.Spec.Sheet && !item.CanDxf) ||
-        results.TryGetValue(item,out var r) && (r.Errors.Count > 0 || r.Warnings.Count > 0);
-
     private Dictionary<ComponentRow,ExportOptions> CurrentOptions(AssemblyComposition data) =>
         data.Rows.Skip(1).ToDictionary(i => i,OptionsFor);
 
-    private string? Target(AssemblyComposition tree)
+    private string? Target(AssemblyComposition tree, bool write = true)
     {
+        if (write && tree.Complete.SourceNotice.Length != 0)
+        {
+            Message(tree.Complete.SourceNotice,true);
+            return null;
+        }
         if (string.IsNullOrWhiteSpace(folder.Text)) ChooseFolder();
         if (string.IsNullOrWhiteSpace(folder.Text)) return null;
         try { return folder.Text = ExportFiles.ProductFolder(Path.GetFullPath(folder.Text.Trim()),tree.Product); }
@@ -151,25 +197,23 @@ internal sealed partial class AssemblyPage
         var previous=production.Formats;
         if (dialog.ShowDialog(this)!=DialogResult.OK || SheetFormat.Same(previous,production.Formats)) return;
         lastLayout=null;
+        InvalidateReports();
         review.Clear();
+        verified.Clear();
         ClearIssues();
         log.Clear();
         results.Clear();
-        foreach (var row in RowsInTable)
-        {
-            var item=Node(row).Item;
-            row.Cells["result"].Value=InitialStatus(item);
-            row.Cells["result"].ToolTipText=item.Status;
-            row.Cells["result"].Style.ForeColor=HasIssue(item) ? Warning : item.CanDxf || item.CanIges ? Accent : Ink;
-        }
+        RefreshChecks();
         UpdateTree();
-        Message("Габариты листа обновлены. Откройте предпросмотр раскроя для пересчёта.");
+        if (InReports) CalculateReports();
+        else Message("Габариты листа обновлены. Откройте предпросмотр раскроя для пересчёта.");
     }
 
     private void PreviewLayout() => Review(new ProductionOptions { Subset=selected.Count>0 },previewLayout:true);
 
     private void Remember(StockPlan plan)
     {
+        if (plan!=lastLayout && !plan.Subset) InvalidateReports();
         lastLayout=plan;
         if (plan.Edits is not SheetEdits edits) return;
         corrections.RemoveAll(e=>e.SameJob(edits));
@@ -186,8 +230,8 @@ internal sealed partial class AssemblyPage
             var file=SheetLayoutFile.Read(path);
             var choices=file.Resolve(data);
             var settings=new ProductionOptions { Formats=file.Formats ?? Array.Empty<SheetFormat>(), SheetGap=file.Gap,UseCutouts=file.AutomaticCutouts,Subset=file.Subset };
-            using var session=new KompasAssembly();
-            var batch=session.InspectProduct(data,choices,false,true,token,s=>Post(()=>Message(s)));
+            var session = preview.Worker.Connect();
+            var batch=session.InspectProduct(data,choices,false,true,token,s=>Post(()=>Message(s)),progress:InspectProgress);
             Post(()=>Message("Проверка развёрток и восстановление правок…"));
             batch.PlanStock(settings,token);
             SheetEdits.Open(batch.Plan!,file,path,token,recovery);
@@ -217,7 +261,8 @@ internal sealed partial class AssemblyPage
             SyncChecks("angles");
             SyncChecks("marking");
             SyncChecks("allowance");
-            foreach (var item in batch.Items.Where(i=>i.Layout!=null)) SetDimensions(item.Row,item.Size,"");
+            foreach (var item in batch.Items.Where(i=>i.Layout!=null))
+                SetDimensions(item.Row,item.Size,"",item.Layout!.CheckSheet(item.Row));
             Remember(plan);
             Message(recovery ? $"Раскрой восстановлен · листов {plan.Sheets} · сохраните проект через Ctrl + S" :
                 $"Раскрой проверен · листов {plan.Sheets} · "+Path.GetFileName(path));
@@ -229,6 +274,7 @@ internal sealed partial class AssemblyPage
     {
         var data=composition;
         if (data==null || Busy || closeAfter || IsDisposed) return;
+        var previous=reports?.Plan==plan ? reports : null;
         using var window=new SheetLayoutPreview(plan,data.Product,folder.Text,
             production.LayoutAutosave ? RecoveryFolder(data.Product) : null,corrections);
         window.LeavingPlan+=Remember;
@@ -238,21 +284,34 @@ internal sealed partial class AssemblyPage
             plan=window.ActivePlan;
             production.SheetGap=plan.Gap;
             production.UseCutouts=plan.UseCutouts;
+            if (previous==null) InvalidateReports();
         }
         Remember(plan);
+        if (previous!=null)
+        {
+            reports=previous.WithLayout(plan);
+            reportView?.RefreshLayout(reports);
+            if (InReports && reportView==null) PresentReports();
+            UpdateReportTabs(ClientSize.Width);
+            Message(plan.Summary,plan.Missed!=0);
+        }
+        else if (!plan.Subset) InvalidateReports();
         if (window.RequestedFile is string path) { OpenLayout(path);return; }
         if (plan.Edits?.IsSaved==true) Message("Раскрой сохранён · "+plan.Edits.FileName);
         else if (plan.Edits?.Unsaved==true)
             Message($"Раскрой · {plan.Sheets} лист. · "+(window.Autosaved ? "создана автокопия" : "правки только в памяти"));
         if (decision!=DialogResult.OK || Target(data) is not string target) return;
+        int? sheetNumber=window.RequestedSheet;
         Run("Сверка состава перед выгрузкой раскроя…",token=>
         {
-            using var session=new KompasAssembly();
-            data.CheckCurrent(session.Read(token));
-            session.CheckLayoutSources(plan,token);
-            Post(()=>Message($"Выгрузка раскроя в DXF · листов {plan.Sheets}…"));
+            var session = preview.Worker.Connect();
+            data.CheckCurrent(session.Read(token, data));
+            session.CheckLayoutSources(plan,token,sheetNumber);
+            session.CheckOutputSources(data,token);
+            Post(()=>Message(sheetNumber is int n ? $"Выгрузка листа № {n} в DXF…" :
+                $"Выгрузка раскроя в DXF · листов {plan.Sheets}…"));
             var result=new ProductionBatch(data.Product);
-            result.WritePreview(target,plan,token);
+            result.WritePreview(target,plan,token,sheetNumber,()=>session.CheckOutputSources(data,token));
             return result.Output;
         },result=>{ log.Clear(); ClearIssues(); CompleteFiles(result); });
     }
@@ -273,7 +332,9 @@ internal sealed partial class AssemblyPage
         parameters.UseCutouts=production.UseCutouts;
         parameters.Kerf=production.Kerf;
         parameters.Volume=Volume;
-        if (material != null)
+        if (parameters.BlankReport)
+            options = options.Where(p=>p.Key.IsItem).ToDictionary(p=>p.Key,p=>p.Value & ExportOptions.Allowance);
+        else if (material != null)
             options = options.Where(p => p.Key.SameSupply(material)).ToDictionary(p => p.Key, p => p.Value);
         else if (!check && (!parameters.Workbook || parameters.Subset))
         {
@@ -289,24 +350,32 @@ internal sealed partial class AssemblyPage
         parameters.Corrections=corrections.ToArray();
         Run(check ? "Проверка изделия…" : previewLayout ? "Подготовка развёрток…" : "Подготовка документов…", token =>
         {
-            using var session = new KompasAssembly();
-            var batch = session.InspectProduct(data,options,check,true,token,s=>Post(()=>Message(s)),cards:parameters.Cards);
+            var session = preview.Worker.Connect();
+            if (write) session.CheckOutputSources(data,token);
+            var batch = session.InspectProduct(data,options,check,true,token,s=>Post(()=>Message(s)),
+                cards:parameters.Cards,blankReport:parameters.BlankReport || parameters.Pdo,progress:InspectProgress);
             Post(()=>Message(previewLayout ? "Размещение заготовок на листах…" :
+                parameters.BlankReport ? "Расчёт массы заготовок…" :
                 parameters.Cards && !parameters.Workbook && !parameters.Report && !parameters.SheetDxf ?
                 "Создание карт гибов…" : "Расчёт раскроя листов и труб…"));
-            if (write) batch.WriteDocuments(target!,parameters,token);
+            if (write)
+            {
+                session.CheckOutputSources(data,token);
+                batch.WriteDocuments(target!,parameters,token,beforePublish:()=>session.CheckOutputSources(data,token));
+            }
             else batch.PlanStock(parameters,token);
             token.ThrowIfCancellationRequested();
             return batch;
         }, batch =>
         {
             if (batch.Plan is { Sheets: >0 }) Remember(batch.Plan);
+            if (batch.Reports!=null) AcceptReports(batch.Reports);
             if (previewLayout)
             {
                 // Previewing must not replace the previous export report.
                 var plan=batch.Plan!;
                 foreach (var item in batch.Items.Where(i=>i.Layout!=null))
-                    SetDimensions(item.Row,item.Size,"");
+                    SetDimensions(item.Row,item.Size,"",item.Layout!.CheckSheet(item.Row));
                 if (plan.Sheets==0)
                 {
                     Message("Нет размещённых заготовок. " + plan.Notes.FirstOrDefault().Note,true);
@@ -322,17 +391,18 @@ internal sealed partial class AssemblyPage
             if (check)
             {
                 review.Clear();
+                verified.Clear();
                 results.Clear();
                 coverage=$"Проверка изделия · {DateTime.Now:HH:mm:ss} · позиций {batch.Items.Count} · " +
                     $"контуров {batch.Items.Count(i=>i.Layout!=null)} · вне раскроя {batch.Plan?.Missed}";
             }
-            if (batch.Plan!=null)
-                foreach (var note in batch.Plan.Notes.Where(n=>!n.Omitted)) warnings.Add((note.Item.Row,note.Note));
+            var notices=batch.Plan?.Notes.Where(n=>!n.Omitted).ToLookup(n=>n.Item,n=>n.Note);
             foreach (var entry in batch.Items)
             {
                 var row = entry.Row;
-                if (entry.Layout != null) SetDimensions(row,entry.Size,"");
-                var list = entry.Issues.Distinct().ToList();
+                if (entry.Layout != null) SetDimensions(row,entry.Size,"",entry.Layout.CheckSheet(row));
+                var list = entry.Issues.Concat(notices?[entry] ?? Enumerable.Empty<string>()).Distinct().ToList();
+                if (check && list.Count == 0) verified.Add(row);
                 if (list.Count == 0) continue;
                 if (check) review[row] = list;
                 log.Add(row.Description + "\r\n" + string.Join("\r\n",list));
@@ -340,15 +410,6 @@ internal sealed partial class AssemblyPage
             }
             if (check)
             {
-                foreach (var row in RowsInTable)
-                {
-                    var item = Node(row).Item;
-                    var cell = row.Cells["result"];
-                    cell.Value = InitialStatus(item);
-                    cell.ToolTipText = review.TryGetValue(item,out var notes) ? string.Join("\r\n",notes) : (string)cell.Value;
-                    cell.Style.ForeColor = HasIssue(item) ? Warning : item.CanDxf || item.CanIges ? Accent : Ink;
-                }
-                UpdateTree();
                 log.Insert(0,$"Проверено позиций {batch.Items.Count} · С замечаниями {review.Count}");
             }
             if (output == null)
@@ -373,17 +434,21 @@ internal sealed partial class AssemblyPage
     private void VersionAction(bool save, string? file = null)
     {
         var data = composition;
-        if (data == null || Busy || Target(data) is not string target) return;
+        if (data == null || Busy || Target(data,save) is not string target) return;
         table.EndEdit();
         var options = CurrentOptions(data);
         Run(save ? "Сохранение версии…" : "Сравнение версий…",token =>
         {
-            using var session = new KompasAssembly();
+            var session = preview.Worker.Connect();
             var output = new ExportResult();
             var before = save ? null : AssemblyVersion.Open(file ?? AssemblyVersion.Latest(target)
                 ?? throw new UserInputException("В папке нет версии. Выберите файл версии или сохраните текущий состав."));
             var now = session.Snapshot(data,options,token,s=>Post(()=>Message(s)));
-            if (save) now.Save(target,output);
+            if (save)
+            {
+                session.CheckOutputSources(data,token);
+                now.Save(target,output,()=>session.CheckOutputSources(data,token));
+            }
             return (before, changes:before == null ? null : now.Compare(before), output);
         },result =>
         {

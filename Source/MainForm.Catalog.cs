@@ -17,8 +17,6 @@ internal sealed partial class MainForm
     private readonly CommandButton rememberFilters = new CommandButton("Запомнить", style: CommandStyle.Quiet);
     private readonly CommandButton signatures = new CommandButton("Подписи…");
     private readonly OptionCheck autoRough = new OptionCheck("Общая шероховатость на основе типа изделия", toggle: true);
-    private readonly CommandButton updates = new CommandButton("Проверить обновления", style: CommandStyle.Quiet)
-        { CompactGlyph = Glyph.Refresh };
     private string?[] signers = new string?[4];
     private string manualParameter = "Ra", manualValue = "6,3";
     private int manualSign;
@@ -42,6 +40,7 @@ internal sealed partial class MainForm
             catalog = new CatalogData();
             preferencesError = "Не удалось открыть каталог ТТ." + Environment.NewLine + ex.Message;
         }
+        updateSession.SetSource(catalog.UpdateFolder);
         LoadPeople(preferences.RememberAuthor ? preferences.RememberedDeveloper : null);
     }
 
@@ -84,6 +83,7 @@ internal sealed partial class MainForm
             string? variant = SelectedTemplate?.Name;
             bool insert = fillDemand.Checked;
             catalog = latest ?? CatalogData.FromLegacy(preferences);
+            updateSession.SetSource(catalog.UpdateFolder);
             LoadPeople(selected);
             if (author.SelectedIndex < 0) fillAuthor.Checked = false;
             if (builderSelection != null) SetBuilder(builderSelection);

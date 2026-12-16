@@ -328,7 +328,27 @@ internal static partial class SheetNester
         return true;
     }
 
-    internal static void Arrange(StockGroup group,StockPlan plan,CancellationToken token)
+    internal static bool FitsOneSheet(StockGroup source,SheetFormat format,StockPlan plan,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        double width=format.Width-2*StockPlan.Edge,length=format.Length-2*StockPlan.Edge;
+        // The original placement has already passed clearance and cutout
+        // validation. Reuse it if its envelope fits, including a quarter turn.
+        if (source.Boards.Count==1)
+        {
+            var board=source.Boards[0];
+            if (Math.Min(board.Top,board.Right)<=width+Eps && Math.Max(board.Top,board.Right)<=length+Eps)
+                return true;
+        }
+        if (source.Items.Sum(i=>i.Area!.Value*i.Row.Quantity)*1e6>width*length+Eps) return false;
+        var trial=new StockGroup(source.Name,format.Width,format.Length);
+        trial.Items.AddRange(source.Items);
+        Arrange(trial,plan,new List<StockNote>(),token,singleSheet:true);
+        return trial.Boards.Count==1;
+    }
+
+    internal static void Arrange(StockGroup group, StockPlan plan,
+        List<StockNote> notes, CancellationToken token,bool singleSheet=false)
     {
         double length=group.Length-2*StockPlan.Edge,width=group.Width-2*StockPlan.Edge;
         var types=new List<Part>();
@@ -339,8 +359,9 @@ internal static partial class SheetNester
             if (part.Views.Count>0) types.Add(part);
             else
             {
+                if (singleSheet) return;
                 group.Items.Remove(item);
-                plan.Notes.Add((item,"Развёртка не помещается в рабочую зону "+group.Usable+" мм",true));
+                notes.Add(new(item,"Развёртка не помещается в рабочую зону "+group.Usable+" мм",true));
             }
         }
         if (types.Count==0) return;
@@ -350,6 +371,7 @@ internal static partial class SheetNester
         var tried=new List<(Part[] Parts,bool Vertical,bool Nest,bool Compact)>();
         bool Trial(int order,bool vertical,bool detailed,bool nest,bool compact=false)
         {
+            if (singleSheet && best!=null) return true;
             double Rank(Part p)
             {
                 var a=p.Views[0];
@@ -381,7 +403,7 @@ internal static partial class SheetNester
                         if (placed!=null) { boards[start].Add(placed);break; }
                     }
                     if (start<boards.Count) continue;
-                    if (best!=null && boards.Count>=best.Count) return false;
+                    if ((singleSheet && boards.Count!=0) || (best!=null && boards.Count>=best.Count)) return false;
                     var fresh=new Board();
                     fresh.Add(Find(fresh,p,length,width,plan.Gap,detailed,vertical,token)!);
                     boards.Add(fresh);
@@ -407,6 +429,7 @@ internal static partial class SheetNester
         int quantity=types.Sum(p=>p.Item.Row.Quantity);
         for (int stage=0;stage<4;stage++)
         {
+            if (singleSheet && best!=null) break;
             bool atMinimum=best!=null && best.Count<=minimum;
             if (stage==2 && (quantity>150 || atMinimum && quantity>48)) break;
             if (stage==3 && atMinimum) break;
@@ -437,7 +460,10 @@ internal static partial class SheetNester
             }
         }
         if (best==null || best.Sum(b=>b.Parts.Count)!=quantity || best.Any(b=>!Valid(b,length,width,plan.Gap,plan.UseCutouts)))
+        {
+            if (singleSheet) return;
             throw new UserInputException("Раскладка не прошла контроль границ и зазоров. "+group.Name);
+        }
         group.Minimum=best.Count==minimum;
         group.Boards.AddRange(best);
     }

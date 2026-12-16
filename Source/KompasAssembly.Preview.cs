@@ -117,10 +117,12 @@ internal sealed partial class KompasAssembly
         using var feature = As(part, "IFeature7");
         if (depth > 100) throw new UserInputException("Слишком много уровней сборки.");
         if (feature.GetBool("Excluded") || feature.GetBool("IsRollBacked")) return;
+        bool hasSolid=false;
         foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
         {
             using var body = As(obj, "IBody7");
             if (!body.GetBool("IsSolid")) continue;
+            hasSolid=true;
             if (selected != null && (body.GetInt("BodyId") != selected.BodyId ||
                 body.Get<string>("Name").Trim() != selected.BodyName)) continue;
             if (selected == null && body.GetBool("Hidden")) continue;
@@ -134,20 +136,25 @@ internal sealed partial class KompasAssembly
                 using var points = new ComDispatch.OutValue();
                 using var indexes = new ComDispatch.OutValue();
                 using var normals = new ComDispatch.OutValue();
-                if (facets == null || !Convert.ToBoolean(facets.Call("GetFacetPoints", points, indexes, normals)) ||
+                // ITessellation7, v23 SDK. Avoid a second COM round trip per face.
+                if (facets == null || !Convert.ToBoolean(facets.CallById(2006, "GetFacetPoints", points, indexes, normals)) ||
                     points.Variant is not double[] xyz || indexes.Variant is not int[] indices)
                     throw new UserInputException("Нет сетки для предпросмотра.");
                 data.Append(xyz, indices, normals.Variant as double[], position);
             }
         }
-        if (selected != null || part.GetBool("Detail")) return;
+        if (selected != null) return;
+        // Before the first machining operation a part can have no resulting
+        // solid of its own. Once it does, never overlay the unmachined stock.
+        bool detail=part.GetBool("Detail");
+        if (detail && hasSolid) return;
         using var children = part.RequireObject("Parts");
         int count = children.GetInt("Count");
         for (int i = 0; i < count; i++)
         {
             token.ThrowIfCancellationRequested();
             using var child = children.RequireObject("Part", i);
-            if (child.GetBool("Hidden")) continue;
+            if (child.GetBool("Hidden") || detail && !child.GetBool("IsBillet")) continue;
             var m = Array.ConvertAll(Matrix(child), v => (float)v);
             var local = new Matrix4x4(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
                 m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace KompasDrawingTools;
@@ -18,12 +19,15 @@ internal sealed partial class KompasAssembly
 {
     internal void Export(AssemblyComposition snapshot, IReadOnlyList<ExportChoice> choices, string folder,
         CancellationToken token, Action<ExportChoice, ExportResult> completed, ProductionOptions? folders = null,
-        Func<ExportChoice,bool>? confirmKeepThreads = null)
+        Func<ExportChoice,bool>? confirmKeepThreads = null,ExportTargets? targets = null)
     {
         using var original = ActiveAssembly();
-        snapshot.CheckCurrent(Read(token));
-        Directory.CreateDirectory(folder);
         using var docs = application.RequireObject("Documents");
+        CheckOutputSources(snapshot, original, docs, token);
+        var current = Read(token, snapshot);
+        snapshot.CheckCurrent(current);
+        CheckOutputSources(current, original, docs, token);
+        targets ??= new ExportTargets(choices,folder,folders,keepBoth:true);
         foreach (var choice in choices.Where(c => c.Selected))
         {
             token.ThrowIfCancellationRequested();
@@ -33,10 +37,58 @@ internal sealed partial class KompasAssembly
             try
             {
                 var row = choice.Row;
-                string dir = folders?.Folder(folder, row) ?? folder;
-                Directory.CreateDirectory(dir);
-                string destination = ExportFiles.AvailableBase(dir, row);
-                try { ExportComponent(docs, original, choice, destination, result); }
+                var destination = targets[choice];
+                void Verify()
+                {
+                    CheckOutputSources(snapshot, original, docs, token);
+                    CheckSource(null, row);
+                }
+                Verify();
+                bool verified = snapshot.VerifiedSource(row,current) && !original.GetBool("Changed");
+                var ready = verified ? ReusableProjection(snapshot, choice) : null;
+                bool plain = verified && AssemblyGeometryCache.PlainTube(choice);
+                var tube = plain ? snapshot.Geometry.Tube(row) : null;
+                if (ready != null || tube != null)
+                {
+                    using var open = docs.GetObject("Item", row.FileName);
+                    CheckSource(open, row);
+                    WithCurrentPart(original, snapshot, row, token, null);
+                    if (ComponentInspections.HashFile(row.FileName, row.FileTime) != row.SourceDigest)
+                        throw new UserInputException("Файл модели изменился или недоступен. Обновите состав.");
+                    if (ready != null)
+                    {
+                        result = SheetGeometryCache.CopyFlat(ready);
+                        result.Notes.Add("Использована проверенная развёртка текущего сеанса.");
+                        snapshot.Flats.RecordHit();
+                    }
+                }
+                try
+                {
+                    if (tube != null)
+                    {
+                        destination.Publish(result, token, path => tube.Write(path,result), Verify);
+                        result.Notes.Add("Использован проверенный IGES текущего сеанса.");
+                    }
+                    else if (result.Preview != null)
+                        destination.Publish(result, token, path => WriteSheet(docs, original, choice, path, result), Verify);
+                    else
+                    {
+                        AssemblyGeometryCache.IgesFile? converted = null;
+                        destination.Publish(result, token, path =>
+                        {
+                            ExportComponent(docs, original, choice, path, result);
+                            if (plain) converted = snapshot.Geometry.Capture(row,result,path + ".igs");
+                        }, Verify);
+                        if (converted != null && result.Errors.Count == 0 && result.Files.Count == 1)
+                            snapshot.Geometry.Remember(row, converted);
+                        // Bend notices are recalculated from the flat on every use.
+                        // Other converter warnings still disqualify it from caching.
+                        if (verified && result.Preview != null && result.Errors.Count == 0 &&
+                            !result.Warnings.Except(result.CheckBends(row)).Any())
+                            snapshot.Flats.Put(row, choice.Options, false, SheetGeometryCache.CopyFlat(result));
+                    }
+                    if (verified) snapshot.Geometry.RememberSection(choice,result);
+                }
                 catch (BlockedPassageException) when (choice.Iges && !choice.Dxf &&
                     choice.Options.HasFlag(ExportOptions.RemoveThreads) && result.Files.Count == 0 && confirmKeepThreads != null)
                 {
@@ -49,50 +101,127 @@ internal sealed partial class KompasAssembly
                     // pass the same checks, including the remaining chamfer option.
                     var retry = new ExportChoice(row, true, false, choice.Options & ~ExportOptions.RemoveThreads);
                     result = new ExportResult();
-                    ExportComponent(docs, original, retry, ExportFiles.AvailableBase(dir, row), result);
+                    Verify();
+                    destination.Publish(result,token,path=>ExportComponent(docs, original, retry, path, result),Verify);
                     if (result.Files.Count != 0 && result.Errors.Count == 0)
                     {
                         effective = retry;
+                        if (verified) snapshot.Geometry.RememberSection(retry,result);
                         result.Warnings.Add("Резьба сохранена при повторной выгрузке IGES. Её удаление перекрывало проход.");
                     }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException) { result.Errors.Add(ex.Message); }
+            catch (Exception ex) when (ex is not (OperationCanceledException or AssemblySourceException)) { result.Errors.Add(ex.Message); }
+            result.Warnings.AddRange(StockChecks.Issues(choice.Row).Except(result.Warnings));
             completed(effective, result);
         }
     }
 
+    // Reuse only native projections built from live CAD in this session.
+    // Solid contours, multi-body, rolled and simplified geometry still go
+    // through their independent face/feature verification during export.
+    internal static ExportResult? ReusableProjection(AssemblyComposition snapshot, ExportChoice choice)
+    {
+        var row = choice.Row;
+        if (!choice.Dxf || choice.Iges || row.Kind != ComponentKind.Part || !row.Sheet || row.FromSolid ||
+            row.SourceDigest == null || row.RolledShell || row.HasBodies || row.SourceChanged) return null;
+        foreach (bool detailed in new[] { false, true })
+            if (snapshot.Flats.Find(row, choice.Options, detailed) is ExportResult candidate &&
+                !candidate.FromPreviewStore && candidate.Preview?.Closed == true &&
+                candidate.Errors.Count == 0 && candidate.Warnings.Count == 0) return candidate;
+        return null;
+    }
+
+    private void WriteSheet(ComDispatch docs, ComDispatch previous, ExportChoice choice,
+        string destination, ExportResult result)
+    {
+        var flat = result.Preview!;
+        result.Warnings.AddRange(result.CheckBends(choice.Row));
+        ExportFiles.Write(result, destination + ".dxf", flat.Save);
+        if (choice.Options.HasFlag(ExportOptions.DebugFragment) && result.Files.Count > 0)
+            ExportFiles.Write(result, destination + ".frw", path => WriteFragment(docs, previous, flat, path));
+    }
+
     // Use exactly the same private copy, embodiment and projection as export.
     // A null destination returns geometry to the viewer without publishing files.
-    internal string MeasureSheet(AssemblyComposition snapshot, ComponentRow row) =>
-        PreviewSheet(snapshot, row, ExportOptions.None, false).Dimensions;
+    internal (string Size, string[] SheetIssues, BlankKind Kind) MeasureSheet(AssemblyComposition snapshot, ComponentRow row)
+    {
+        var flat = PreviewSheet(snapshot, row, ExportOptions.None, false, interactive: true);
+        return (flat.Dimensions, flat.CheckSheet(row), BlankTypes.For(row,flat.HasFolds));
+    }
 
     internal ExportResult PreviewSheet(AssemblyComposition snapshot, ComponentRow row, ExportOptions options,
-        bool details = true, bool useCache = true)
+        bool details = true, bool useCache = true, bool interactive = false, PreviewMesh? currentModel = null,
+        ExportResult? exported = null)
     {
         using var original = ActiveAssembly();
-        if (original.GetInt("Reference") != snapshot.Reference || !row.CanDxf)
+        if (original.GetInt("Reference") != snapshot.Reference)
         {
-            snapshot.Flats.Forget();
-            throw new UserInputException("Обновите состав.");
+            snapshot.ForgetGeometry();
+            throw new AssemblyUnavailableException("Сменилась активная сборка. Вернитесь к нужной сборке и нажмите «Обновить состав».");
         }
+        if (!row.CanDxf) throw new UserInputException("Обновите состав.");
         using var docs = application.RequireObject("Documents");
-        if (useCache && snapshot.Flats.Find(row, options, details) is ExportResult cached)
+        // Saved previews never become a production input, even when promoted
+        // to the in-memory cache. Cutting and reports require live CAD geometry.
+        bool cleanPreview = interactive && useCache && !row.SourceChanged && !original.GetBool("Changed");
+        if (!useCache || interactive && !cleanPreview) currentModel = null;
+        ExportResult? Memory(bool detailed)
+        {
+            var value = useCache ? snapshot.Flats.Find(row, options, detailed) : null;
+            if (!cleanPreview && value?.FromPreviewStore == true) return null;
+            // A model saved unfolded needs the folded solid from a private copy.
+            if (!interactive && details && value?.SourceUnfolded == true) return null;
+            return value;
+        }
+        var cached = Memory(details);
+        bool otherView = useCache && cached == null;
+        if (otherView) cached = Memory(!details);
+        if (useCache && exported?.Preview != null && !exported.FromPreviewStore &&
+            exported.Errors.Count == 0 && exported.FlatOptions == SheetGeometryCache.Flags(options) &&
+            !(details && exported.SourceUnfolded))
+        {
+            cached = exported;
+            otherView = details;
+        }
+        var store = cleanPreview && SheetGeometryCache.Flags(options) == ExportOptions.None ? snapshot.Flats.Storage : null;
+        if (cached == null && snapshot.Flats.ReadStoredPreviews && store?.Find(row) is ExportResult stored)
+        {
+            snapshot.Flats.Put(row, options, false, stored);
+            cached = stored;
+            otherView = details;
+        }
+        if (cached != null)
         {
             try
             {
                 using var open = docs.GetObject("Item", row.FileName);
                 CheckSource(open, row);
-                WithCurrentPart(original, snapshot, row, default, null);
+                var view = otherView ? SheetGeometryCache.CopyFlat(cached) : cached;
+                if (otherView) view.Warnings.AddRange(cached.Warnings);
+                WithCurrentPart(original, snapshot, row, default, otherView && details ? part =>
+                {
+                    // Same local coordinates as ReadPreview. Keep the geometry
+                    // used for hover separate from the cached 1:1 projection.
+                    try { view.Solid = currentModel ?? SolidMesh(part, row); }
+                    catch (Exception ex) when (ex is UserInputException or COMException)
+                    { view.Warnings.Add("Без изометрии · " + ex.Message); }
+                } : null);
+                if (otherView && details) snapshot.Flats.Put(row, options, true, view);
                 snapshot.Flats.RecordHit();
-                return cached;
+                return view;
             }
             catch { snapshot.Flats.Forget(row); throw; }
         }
+        // On a cache miss read the folded model with the projection. The
+        // occurrence supplied by a review may itself be shown unfolded.
+        if (!interactive) currentModel = null;
         if (useCache && details) WithCurrentPart(original, snapshot, row, default, null);
         var result = new ExportResult();
-        ExportComponent(docs, original, new ExportChoice(row, false, true, options), null, result, details);
+        ExportComponent(docs, original, new ExportChoice(row, false, true, options), null, result, details && currentModel == null);
+        if (details && currentModel != null) result.Solid = currentModel;
         if (useCache) snapshot.Flats.Put(row, options, details, result);
+        store?.Save(row, result);
         return result;
     }
 
@@ -118,15 +247,16 @@ internal sealed partial class KompasAssembly
     private static void CheckSource(ComDispatch? existing, ComponentRow row)
     {
         if (!File.Exists(row.FileName) || File.GetLastWriteTimeUtc(row.FileName) != row.FileTime)
-            throw new UserInputException("Файл компонента изменился или недоступен. Обновите состав.");
+            throw new AssemblySourceException("Файл «"+Path.GetFileName(row.FileName)+"» изменился или недоступен. Обновите состав.");
         if (existing != null && existing.GetBool("Changed"))
-            throw new UserInputException("У компонента есть несохранённые изменения. Сохраните модель и обновите состав.");
+            throw new AssemblySourceException("Есть несохранённые изменения в «"+Path.GetFileName(row.FileName)+
+                "». Проверьте модель и обновите состав.");
     }
 
-    internal void CheckLayoutSources(StockPlan plan, CancellationToken token)
+    internal void CheckLayoutSources(StockPlan plan, CancellationToken token, int? sheetNumber = null)
     {
         using var docs=application.RequireObject("Documents");
-        foreach (var row in plan.SheetLayouts().SelectMany(s=>s.Board.Parts).Select(p=>p.Shape.Item.Row).Distinct())
+        foreach (var row in plan.SheetLayouts(sheetNumber).SelectMany(s=>s.Board.Parts).Select(p=>p.Shape.Item.Row).Distinct())
         {
             token.ThrowIfCancellationRequested();
             using var open=docs.GetObject("Item",row.FileName);
@@ -139,6 +269,114 @@ internal sealed partial class KompasAssembly
     {
         var row = choice.Row;
         var options = choice.Options;
+        WithComponentModel(docs,original,row,ExportSelected);
+
+        void ExportSelected(ComDispatch doc,ComDispatch model,ComDispatch selected,ComDispatch feature,
+            string source,bool privatePart)
+        {
+            using var body = row.Kind == ComponentKind.Body ? FindBody(doc, feature, row) : null;
+            if (choice.Iges && body != null && destination != null)
+                ExportFiles.Write(result, destination + ".igs", path => WriteBody(docs, doc, model, body, path));
+            else if (choice.Iges)
+            {
+                if ((options & ExportOptions.Tube) != 0)
+                {
+                    if (!privatePart || !row.RoundPart || doc.GetBool("ReadOnly"))
+                        throw new UserInputException("Для исключения операций нужна временная копия детали.");
+                    var before = TubeMesh(doc);
+                    SimplifyTube(model, selected, choice, result);
+                    var after = TubeMesh(doc);
+                    before.CheckPassage(after, options);
+                    if (destination == null)
+                    {
+                        result.Changes = before;
+                        result.Solid = after;
+                        before.HighlightDifference(after);
+                        return;
+                    }
+                }
+                else if (row.RoundPart)
+                {
+                    var size=TubeBounds(selected);
+                    CheckTubeSize(selected,row,size,size,result);
+                }
+                if (destination == null)
+                {
+                    using var rebuilt = model.RequireObject("TopPart");
+                    result.Solid = row.RoundPart && privatePart ? TubeMesh(doc) : SolidMesh(rebuilt, row);
+                    return;
+                }
+                ExportFiles.Write(result, destination + ".igs", path => WriteIges(doc, path));
+            }
+            if (choice.Dxf)
+            {
+                CuttingDxf flat;
+                if (row.FromSolid)
+                {
+                    // A single-body M3D is represented by its part row. For
+                    // assemblies use the particular body verified by FindBody.
+                    var check = row.ForBranch(1);
+                    CuttingDxf? verified = null;
+                    if (body != null) verified = InspectFlatBody(selected, body, check, ReadAmount(body).M3);
+                    else
+                    {
+                        int count = 0;
+                        foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
+                        {
+                            using var solid = As(obj, "IBody7");
+                            if (!solid.GetBool("IsSolid")) continue;
+                            count++;
+                            verified = InspectFlatBody(selected, solid, check, ReadAmount(solid).M3);
+                        }
+                        if (count != 1) throw new UserInputException("Изменилось число тел. Обновите состав.");
+                    }
+                    if (verified == null || row.Blank?.Key != check.Blank?.Key ||
+                        check.Blank!=null && (!row.PrepareBlank || (options&check.Blank.Flag)==0) ||
+                        row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
+                        throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
+                    flat = check.Flange?.Build(options.HasFlag(ExportOptions.Allowance),result.Notes) ?? verified;
+                    if (details) result.Solid = SolidMesh(selected, row);
+                    if (check.Flange==null) result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
+                        "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм"));
+                }
+                else
+                {
+                    // Building an unfold can change bend parameters and save a model.
+                    if (!privatePart) throw new UserInputException("Для развёртки нужна временная копия детали.");
+                    flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
+                }
+                var layout = new SheetLayout(flat);
+                result.PlateWarning = StockChecks.PlateIssue(row, layout);
+                if (result.PlateWarning.Length != 0) result.Warnings.Add(result.PlateWarning);
+                result.Dimensions = result.PlateWarning == "" ? row.Plate?.Size ?? layout.Dimensions : layout.Dimensions;
+                if (options.HasFlag(ExportOptions.Mark))
+                {
+                    if (string.IsNullOrWhiteSpace(row.ExportMarking))
+                        result.Warnings.Add("Без маркировки — нет обозначения в модели.");
+                    else
+                    {
+                        var letters = LoadLabel(docs, doc, true, row.ExportMarking, textOnly: true);
+                        string? location = layout.Place(flat, letters);
+                        if (location == null)
+                            result.Warnings.Add("Без маркировки — недостаточно места даже при высоте 2,5 мм.");
+                        else result.Notes.Add(location);
+                    }
+                }
+                // The order report uses exactly the contour sent to the
+                // converter, with no second opening of the part.
+                result.FlatOptions = SheetGeometryCache.Flags(options);
+                result.Preview = flat;
+                if (destination == null) return;
+                WriteSheet(docs, doc, choice, destination, result);
+            }
+        }
+    }
+
+    // Use one path for source stock inspection, preview and publishing: same
+    // saved M3D, same embodiment, no edits to the live document.
+    private void WithComponentModel(ComDispatch docs, ComDispatch original, ComponentRow row,
+        Action<ComDispatch,ComDispatch,ComDispatch,ComDispatch,string,bool> inspect)
+    {
         using var existing = docs.GetObject("Item", row.FileName);
         CheckSource(existing, row);
 
@@ -170,110 +408,28 @@ internal sealed partial class KompasAssembly
             {
                 if (doc.GetInt("DocumentType") != (detail ? PartType : AssemblyType))
                     throw new UserInputException("Тип модели не соответствует составу.");
+                // A referenced A3D can be recalculated as it opens, even read-only.
+                // Inspect the flag here while this temporary editor still exists.
+                if (!detail && owned) CheckSource(doc,row);
                 using var model = As(doc, "IKompasDocument3D");
                 using var part = model.RequireObject("TopPart");
                 using var versions = As(part, "IEmbodimentsManager");
                 if (versions.GetInt("CurrentEmbodimentIndex") != row.Embodiment)
                 {
-                    if (!owned || !Convert.ToBoolean(versions.Call("SetCurrentEmbodiment", row.Embodiment)) ||
+                    if (scratch == null || !owned)
+                        throw new UserInputException("В сборке выбрано другое исполнение. Проверьте его в КОМПАСе.");
+                    if (!Convert.ToBoolean(versions.Call("SetCurrentEmbodiment", row.Embodiment)) ||
                         versions.GetInt("CurrentEmbodimentIndex") != row.Embodiment)
                         throw new UserInputException("Не удалось открыть нужное исполнение.");
-                    if (detail) SaveCopy(doc, source);
+                    SaveCopy(doc, scratch);
                 }
 
                 using var selected = model.RequireObject("TopPart");
                 using var feature = As(selected, "IFeature7");
                 if (!feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
                     throw new UserInputException("Проверьте модель и внешние ссылки компонента.");
-                using var body = row.Kind == ComponentKind.Body ? FindBody(doc, feature, row) : null;
-                if (choice.Iges && body != null && destination != null)
-                    ExportFiles.Write(result, destination + ".igs", path => WriteBody(docs, doc, model, body, path));
-                else if (choice.Iges)
-                {
-                    if ((options & ExportOptions.Tube) != 0)
-                    {
-                        if (scratch == null || !owned || !row.RoundPart || doc.GetBool("ReadOnly"))
-                            throw new UserInputException("Для исключения операций нужна временная копия детали.");
-                        var before = TubeMesh(doc);
-                        SimplifyTube(model, selected, choice, result);
-                        var after = TubeMesh(doc);
-                        before.CheckPassage(after, options);
-                        if (destination == null)
-                        {
-                            result.Changes = before;
-                            result.Solid = after;
-                            before.HighlightDifference(after);
-                            return;
-                        }
-                    }
-                    else if (row.RoundPart)
-                    {
-                        var size=TubeBounds(selected);
-                        CheckTubeSize(selected,row,size,size,result);
-                    }
-                    if (destination == null)
-                    {
-                        using var rebuilt = model.RequireObject("TopPart");
-                        result.Solid = row.RoundPart && scratch != null ? TubeMesh(doc) : SolidMesh(rebuilt, row);
-                        return;
-                    }
-                    ExportFiles.Write(result, destination + ".igs", path => WriteIges(doc, path));
-                }
-                if (choice.Dxf)
-                {
-                    CuttingDxf flat;
-                    if (row.FromSolid)
-                    {
-                        // A single-body M3D is represented by its part row. For
-                        // assemblies use the particular body verified by FindBody.
-                        var check = row.ForBranch(1);
-                        CuttingDxf? verified = null;
-                        if (body != null) verified = InspectFlatBody(selected, body, check, ReadAmount(body).M3);
-                        else
-                        {
-                            int count = 0;
-                            foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
-                            {
-                                using var solid = As(obj, "IBody7");
-                                if (!solid.GetBool("IsSolid")) continue;
-                                count++;
-                                verified = InspectFlatBody(selected, solid, check, ReadAmount(solid).M3);
-                            }
-                            if (count != 1) throw new UserInputException("Изменилось число тел. Обновите состав.");
-                        }
-                        if (verified == null || row.Blank?.Key != check.Blank?.Key ||
-                            check.Blank!=null && (!row.PrepareBlank || (options&check.Blank.Flag)==0) ||
-                            row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
-                            throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
-                        flat = check.Flange?.Build(options.HasFlag(ExportOptions.Allowance),result.Notes) ?? verified;
-                        if (details) result.Solid = SolidMesh(selected, row);
-                        if (check.Flange==null) result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
-                            "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм"));
-                    }
-                    else flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details);
-                    var layout = new SheetLayout(flat);
-                    result.Dimensions = row.Plate?.Size ?? layout.Dimensions;
-                    if (options.HasFlag(ExportOptions.Mark))
-                    {
-                        if (string.IsNullOrWhiteSpace(row.ExportMarking))
-                            result.Warnings.Add("Без маркировки — нет обозначения в модели.");
-                        else
-                        {
-                            var letters = LoadLabel(docs, doc, true, row.ExportMarking, textOnly: true);
-                            string? location = layout.Place(flat, letters);
-                            if (location == null)
-                                result.Warnings.Add("Без маркировки — недостаточно места даже при высоте 2,5 мм.");
-                            else result.Notes.Add(location);
-                        }
-                    }
-                    // The order report uses exactly the contour sent to the
-                    // converter, with no second opening of the part.
-                    result.Preview = flat;
-                    if (destination == null) return;
-                    ExportFiles.Write(result, destination + ".dxf", flat.Save);
-                    if (options.HasFlag(ExportOptions.DebugFragment) && result.Files.Count > 0)
-                        ExportFiles.Write(result, destination + ".frw", path => WriteFragment(docs, doc, flat, path));
-                }
+                inspect(doc,model,selected,feature,source,scratch != null && owned);
+                if (!detail && owned) CheckSource(doc,row);
             }
             finally
             {
@@ -352,7 +508,10 @@ internal sealed partial class KompasAssembly
 
     private static void SaveCopy(ComDispatch doc, string path)
     {
-        if (!string.Equals(doc.Get<string>("PathName"), path, StringComparison.OrdinalIgnoreCase) ||
+        string name = Path.GetFileNameWithoutExtension(path);
+        if (!name.StartsWith("KDT-",StringComparison.Ordinal) || !Guid.TryParseExact(name.Substring(4),"N",out _) ||
+            !path.Equals(Path.Combine(Path.GetTempPath(),name+".m3d"),StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(doc.Get<string>("PathName"), path, StringComparison.OrdinalIgnoreCase) ||
             doc.GetBool("Visible") || doc.GetBool("ReadOnly"))
             throw new UserInputException("Временная копия модели недоступна.");
         doc.Call("Save");

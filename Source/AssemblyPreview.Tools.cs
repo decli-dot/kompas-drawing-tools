@@ -80,18 +80,18 @@ internal sealed partial class AssemblyPreview
     {
         viewTools.Visible = ruler.Visible = Flat;
         if (!Flat) return;
-        bool stack = Width < this.Dp(342);
-        int w = Math.Min(Width - this.Dp(4), this.Dp(172));
-        int buttons = Math.Min(Width - this.Dp(8), this.Dp(153));
-        int x = (Width - (stack ? w : w + buttons + this.Dp(8))) / 2;
-        int y = Area.Top - DimensionRowHeight - this.Dp(2);
-        showDimensions.Font = Width < this.Dp(185) ? Small : Body;
-        showDimensions.SetBounds(x, y, w, this.Dp(28));
-        x = stack ? (Width - buttons) / 2 : x + w + this.Dp(8);
-        if (stack) y += this.Dp(31);
-        ruler.Font = viewTools.Font = Small;
-        ruler.SetBounds(x, y, buttons * 55 / 100, this.Dp(28));
-        viewTools.SetBounds(ruler.Right + this.Dp(3), y, buttons - ruler.Width - this.Dp(3), this.Dp(28));
+        bool stack = Width < Px(342);
+        int w = Math.Min(Width - Px(4), Px(172));
+        int buttons = Math.Min(Width - Px(8), Px(153));
+        int x = (Width - (stack ? w : w + buttons + Px(8))) / 2;
+        int y = Area.Top - DimensionRowHeight - Px(2);
+        showDimensions.Font = this.UiFont(Width < Px(185) ? Small : Body);
+        showDimensions.SetBounds(x, y, w, Px(28));
+        x = stack ? (Width - buttons) / 2 : x + w + Px(8);
+        if (stack) y += Px(31);
+        ruler.Font = viewTools.Font = this.UiFont(Small);
+        ruler.SetBounds(x, y, buttons * 55 / 100, Px(28));
+        viewTools.SetBounds(ruler.Right + Px(3), y, buttons - ruler.Width - Px(3), Px(28));
     }
 
     private void ApplySheetTools()
@@ -147,13 +147,13 @@ internal sealed partial class AssemblyPreview
         private readonly ExportResult source;
         private readonly CuttingDxf.Curve[] curves;
         private Vector2 mapOrigin;
-        private float mapScale;
+        private float mapScale, mapDpi;
         internal bool Overall = true, Bends = true, Holes;
         internal double[]? Datum { get; private set; }
 
         internal SheetPicture Rotate(int quarterTurns)
         {
-            var next = new SheetPicture(source, quarterTurns);
+            var next = new SheetPicture(source, quarterTurns, report) { IssueIndex = IssueIndex };
             var index = Array.FindIndex(curves,c => ReferenceEquals(c.Points,Datum));
             if (index >= 0) next.SetDatum(next.curves[index].Points);
             return next;
@@ -203,12 +203,12 @@ internal sealed partial class AssemblyPreview
             if (mapScale > 0 && area.Contains(location))
             {
                 var pt = (new Vector2(location.X, location.Y) - mapOrigin) / mapScale;
-                float best = mode == Instrument.None ? 6 : 11;
+                float best = (mode == Instrument.None ? 6 : 11) * mapDpi;
                 int bend = -1;
                 void Candidate(Vector2 pos, string name, double[]? line = null, int id = -1)
                 {
                     float distance = Vector2.Distance(pt, pos) * mapScale;
-                    if (line != null && mode == Instrument.Measure) distance += 4;
+                    if (line != null && mode == Instrument.Measure) distance += 4 * mapDpi;
                     if (distance > best) return;
                     best = distance;
                     hotBend = id;
@@ -239,6 +239,8 @@ internal sealed partial class AssemblyPreview
                 }
                 if (mode == Instrument.Measure && cursor == null) cursor = new Snap(pt, "Точка");
             }
+            if (mode == Instrument.None && HasIssue(hotBend) && !CurrentIssue!.Affects(hotBend + 1))
+                IssueIndex = firstIssue[hotBend];
             return old != hotBend || cursor.HasValue || previous.HasValue;
         }
 
@@ -290,9 +292,8 @@ internal sealed partial class AssemblyPreview
                 }
                 return (cursor?.Label ?? "Линейка") + "\nВыберите две точки, кромки или центры";
             }
-            if (hotBend >= 0 && hotBend < source.Bends.Count)
+            if (hotBend >= 0 && report?.Locations[hotBend] is { } b)
             {
-                var b = source.Bends[hotBend];
                 return $"Гиб {hotBend+1} · {b.Direction} {b.Angle}° · R {Radius(b)} мм";
             }
             return Datum != null ? "Выбрана базовая кромка · Сброс через «Вид»" : null;
@@ -416,16 +417,20 @@ internal sealed partial class AssemblyPreview
                 }
                 else if (hotBend == index && cursor == null)
                 {
-                    Line(a, b);
-                    if (source.Solid != null && index < source.Bends.Count && source.Bends.Count == curves.Count(c => c.Style == CuttingDxf.Fold))
+                    if (!HasIssue(index)) Line(a, b);
+                    if (source.Solid != null && report?.Locations[index] is { } location)
                     {
                         int side = (int)Math.Min(186*dpi, Math.Min(area.Width*.44, area.Height*.45));
                         if (side > 48)
                         {
-                            int free = (int)(area.Height - bounds.Height*mapScale)/2 - 12;
-                            if (free >= 68) side=Math.Min(side,free);
-                            var rect = new Rectangle(Map((a+b)/2).X > area.Left+area.Width/2 ? area.Left : area.Right-side, area.Top, side, side);
-                            DrawSolid(g, rect, source.Solid, source.Bends[index], dpi);
+                            bool left = Map((a+b)/2).X > area.Left + area.Width/2;
+                            var first = Map(new Vector2(bounds.Left, bounds.Top));
+                            var last = Map(new Vector2(bounds.Right, bounds.Bottom));
+                            float beside = left ? first.X - area.Left : area.Right - last.X;
+                            int free = (int)(Math.Max(beside, first.Y - area.Top) - 12*dpi);
+                            if (free >= 68*dpi) side=Math.Min(side,free);
+                            var rect = new Rectangle(left ? area.Left : area.Right-side, area.Top, side, side);
+                            DrawSolid(g, rect, source.Solid, location, dpi, HasIssue(index));
                         }
                     }
                 }
@@ -433,7 +438,8 @@ internal sealed partial class AssemblyPreview
             }
         }
 
-        internal static void DrawSolid(Graphics g, Rectangle area, PreviewMesh mesh, KompasAssembly.BendLocation? focus, float dpi)
+        internal static void DrawSolid(Graphics g, Rectangle area, PreviewMesh mesh, KompasAssembly.BendLocation? focus,
+            float dpi, bool hasIssue = false)
         {
             var view = MeshRenderer.InitialView(mesh);
             var (pivot, span) = MeshRenderer.Fit(mesh, view);
@@ -464,7 +470,7 @@ internal sealed partial class AssemblyPreview
                 var xy = Vector3.Transform(p - pivot, view);
                 return new PointF(area.X + area.Width/2 + xy.X*scale, area.Y + area.Height/2 - xy.Y*scale);
             }
-            using var mark = new Pen(Color.OrangeRed, 4*dpi);
+            using var mark = new Pen(hasIssue ? BendError : Color.OrangeRed, 4*dpi);
             g.DrawLine(mark, Project(focus.From), Project(focus.To));
         }
     }

@@ -10,10 +10,10 @@ namespace KompasDrawingTools;
 
 internal static partial class ProductionDialog
 {
-    internal static Form Window(string title,int width,int height) => new()
+    internal static Form Window(string title,int width,int height) => new Form
     {
         Text=title, Font=Body, Icon=AppIcon, ClientSize=new Size(width,height), BackColor=Surface, ForeColor=Ink,
-        FormBorderStyle=FormBorderStyle.FixedDialog, AutoScaleMode=AutoScaleMode.None,
+        FormBorderStyle=FormBorderStyle.FixedDialog, AutoScaleMode=AutoScaleMode.Dpi,
         StartPosition=FormStartPosition.CenterParent, ShowInTaskbar=false, MaximizeBox=false, MinimizeBox=false
     };
 
@@ -21,16 +21,19 @@ internal static partial class ProductionDialog
     // adding its children leaves all SetBounds coordinates at 96 dpi.
     private static Form ScaleWindow(Form form)
     {
-        using var screen=Graphics.FromHwnd(IntPtr.Zero);
-        float scale=screen.DpiX/96f;
+        float scale=form.Dp(96)/96f;
         if (scale!=1)
         {
+            var client=form.ClientSize;
             foreach (var table in form.Controls.OfType<DataGridView>())
                 foreach (DataGridViewColumn column in table.Columns)
                     if (column.AutoSizeMode!=DataGridViewAutoSizeColumnMode.Fill)
                         column.Width=(int)Math.Round(column.Width*scale);
             form.Scale(new SizeF(scale,scale));
+            form.ClientSize=new Size(form.Dp(client.Width),form.Dp(client.Height));
         }
+        form.Load+=(_,_)=>FitFonts(form,true);
+        form.DpiChanged+=(_,_)=>form.BeginInvoke(new Action(()=>{ if (!form.IsDisposed) FitFonts(form); }));
         return form;
     }
 
@@ -48,6 +51,38 @@ internal static partial class ProductionDialog
         b.SetBounds(x,form.ClientSize.Height-54,width,34);
         form.Controls.Add(b);
         return b;
+    }
+
+    internal static Form ExistingFiles(string folder, IReadOnlyCollection<string> files)
+    {
+        const int width = 564;
+        int prefix = folder.TrimEnd(Path.DirectorySeparatorChar).Length + 1;
+        var form = Window("Повторная выгрузка", width, 392);
+        Caption(form, "Файлы уже существуют", 12, Section, 32);
+        Caption(form, $"Выберите действие для всех совпадений ({files.Count})", 44, Body);
+        var names = new TextBox
+        {
+            ReadOnly = true, Multiline = true, WordWrap = true, ScrollBars = ScrollBars.Vertical,
+            AccessibleName = "Папка и существующие файлы", Font = Small, BackColor = Input,
+            BorderStyle = BorderStyle.FixedSingle, ForeColor = Ink,
+            Text = folder + "\r\n\r\n" + string.Join("\r\n", files.Select(path => path.Substring(prefix)))
+        };
+        names.SetBounds(22, 79, width - 44, 114);
+        form.Controls.Add(names);
+        void Choice(string text, int y, DialogResult answer)
+        {
+            var button = new CommandButton(text) { DialogResult = answer };
+            button.SetBounds(22, y, width - 44, 42);
+            form.Controls.Add(button);
+        }
+        Choice("Заменить перечисленные файлы", 208, DialogResult.Yes);
+        Choice("Сохранить обе версии · добавить (1), (2)…", 257, DialogResult.OK);
+        var cancel = Button(form, "Отмена", width - 136, 114, DialogResult.Cancel);
+        var hint = Caption(form, "При отмене выгрузка не начнётся.", 340, Small);
+        hint.Width = width - 178;
+        form.CancelButton = form.AcceptButton = cancel;
+        form.ActiveControl = cancel;
+        return ScaleWindow(form);
     }
 
     internal static void Settings(Control owner,ProductionOptions options)
@@ -158,7 +193,7 @@ internal static partial class ProductionDialog
             list.Items.Add(label);
         }
         list.SelectedIndex=0;
-        Caption(form,"Копии доступны в меню «Производство». Чтобы сохранить проект, нажмите Ctrl + S.",207,Small,38);
+        Caption(form,"Копии доступны в меню «Раскрой». Чтобы сохранить проект, нажмите Ctrl + S.",207,Small,38);
         var delete=Button(form,"Удалить копию",22,148,DialogResult.None);
         form.CancelButton=Button(form,"Позже",299,106,DialogResult.Cancel);
         form.AcceptButton=Button(form,"Восстановить",415,163,DialogResult.OK,true);

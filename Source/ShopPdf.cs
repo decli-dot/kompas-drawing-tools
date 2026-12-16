@@ -99,7 +99,7 @@ internal static class ShopPdf
             picture.Draw(p.G,new Rectangle(42,221,710,520),1,Vector2.Zero,1,true,true);
             p.Text("ИЗОМЕТРИЯ",790,178,390,28,14,Blue,true);
             AssemblyPreview.SheetPicture.DrawSolid(p.G,new Rectangle(800,208,380,154),result.Solid!,null,1);
-            p.Text("ГИБЫ   /   угол от плоского листа",790,367,401,26,14,Blue,true);
+            p.Text("ГИБЫ   /   внутренний угол",790,367,401,26,14,Blue,true);
             p.Box(790,400,410,32,Navy);
             void Cells(int y,string id,string direction,string angle,string radius,Color color,bool bold)
             {

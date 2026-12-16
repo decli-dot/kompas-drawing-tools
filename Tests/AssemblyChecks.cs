@@ -20,7 +20,7 @@ internal static partial class Program
         // No CAD session: the small host hides the preview, all sizes are known
         // and the reader is replaced with controlled completion paths.
         foreach (var row in tree.Rows) row.Dimensions="100 × 100";
-        using var form=new Form { ClientSize=new Size(710,600), Opacity=0, ShowInTaskbar=false };
+        using var form=TestWindow(710,600);
         var tabs=new TabControl { Dock=DockStyle.Fill };
         var page=new AssemblyPage(autosave:false);
         tabs.TabPages.Add(page);
@@ -76,7 +76,7 @@ internal static partial class Program
         Console.WriteLine("PASS: unsaved layout, cancelled close, failed read, preserved choices and confirmed refresh.");
     }
 
-    private static void ClickHeader(DataGridView grid, string name)
+    private static void ClickHeader(DataGridView grid, string name, bool group = false)
     {
         var column = grid.Columns[name];
         var bounds = grid.GetCellDisplayRectangle(column.Index, -1, true);
@@ -86,14 +86,15 @@ internal static partial class Program
             bounds = grid.GetCellDisplayRectangle(column.Index, -1, true);
         }
         Check(bounds.Width > 12, "Header is not visible " + name);
-        var pt = new IntPtr(((bounds.Bottom - grid.Dp(14)) << 16) | (bounds.Left + bounds.Width / 2));
+        int y = group ? ((AssemblyGrid)grid).GroupHeaderHeight / 2 : bounds.Bottom - grid.Dp(14);
+        var pt = new IntPtr((y << 16) | (bounds.Left + bounds.Width / 2));
         PreviewInput(grid.Handle, 0x200, IntPtr.Zero, pt);
         PreviewInput(grid.Handle, 0x201, new IntPtr(1), pt);
         // A transparent test window cannot win WindowFromPoint, so Windows
         // omits the Click between the physical down and up notifications.
         typeof(DataGridView).GetMethod("OnMouseClick", System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.NonPublic)!.Invoke(grid, new object[] {
-                new MouseEventArgs(MouseButtons.Left, 1, bounds.Left + bounds.Width / 2, bounds.Bottom - grid.Dp(14), 0) });
+                new MouseEventArgs(MouseButtons.Left, 1, bounds.Left + bounds.Width / 2, y, 0) });
         PreviewInput(grid.Handle, 0x202, IntPtr.Zero, pt);
         Application.DoEvents();
     }
@@ -102,6 +103,59 @@ internal static partial class Program
         (T)typeof(AssemblyPage).GetField(name, System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
 
+    private static void CheckPartMessages(AssemblyPage page, List<DataGridViewRow> rows)
+    {
+        var item = ((ComponentNode)rows[0].Tag).Item;
+        var results = PageField<Dictionary<ComponentRow,ExportResult>>(page,"results");
+        var review = PageField<Dictionary<ComponentRow,List<string>>>(page,"review");
+        void Refresh() => typeof(AssemblyPage).GetMethod("RefreshChecks", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.Invoke(page,null);
+        var saved = results[item] = new ExportResult();
+        saved.Files.Add(@"C:\Parts\Скоба.dxf");
+        Refresh();
+        Check(rows.All(r=>Equals(r.Cells["result"].Value,"") && r.Cells["select"].ToolTipText == saved.Details),
+            "File names and success markers must stay out of the part check");
+        saved.Errors.Add("Не создан файл");
+        saved.Warnings.Add("Не определён радиус");
+        review[item] = new List<string>{"Не определён радиус","Не замкнут контур"};
+        item.PreviewProblem="Ошибка построения";
+        Refresh();
+        int flagged = rows[0].DataGridView.Rows.Cast<DataGridViewRow>()
+            .Where(r => r.Tag is ComponentNode && r.Cells["result"].Value is string { Length: > 0 })
+            .Select(r => ((ComponentNode)r.Tag).Item).Distinct().Count();
+        Check(PageField<OptionCheck>(page,"onlyIssues").Text.EndsWith($"({flagged})"),
+            "Refresh must immediately count distinct components with issues");
+        foreach (var row in rows)
+        {
+            var cell=row.Cells["result"];
+            var lines=((string)cell.Value).Split('\n');
+            Check(lines.Length==4 && lines[0]==saved.Errors[0] && lines.Contains(item.PreviewProblem) &&
+                review[item].All(lines.Contains) && cell.ToolTipText.Equals(cell.Value) &&
+                cell.Style.ForeColor == InterfaceStyle.Error, "Missing or duplicated issues on repeated part");
+        }
+        rows[0].Cells["marking"].Value = true;
+        Check(rows.All(r=>Equals(r.Cells["result"].Value,"") &&
+            !r.Cells["select"].ToolTipText.Contains(@"C:\Parts")),"Edited options left stale issues or file names");
+        rows[0].Cells["marking"].Value = false;
+        var dimensions = typeof(AssemblyPage).GetMethod("SetDimensions", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!;
+        string original = item.Dimensions;
+        dimensions.Invoke(page,new object[]{item,"н/д","Ошибка измерения",Array.Empty<string>()});
+        Check(rows.All(r=>Equals(r.Cells["result"].Value,"Ошибка измерения")), "Missing measurement error");
+        dimensions.Invoke(page,new object[]{item,original,"",Array.Empty<string>()});
+        Check(rows.All(r=>Equals(r.Cells["result"].Value,"")), "Corrected measurement left a stale issue");
+        string bend="Гиб 1 · до кромки 10 мм, минимум 15 мм";
+        dimensions.Invoke(page,new object[]{item,original,"",new[]{bend}});
+        review[item]=new List<string>{bend};
+        Refresh();
+        Check(rows.All(r=>Equals(r.Cells["result"].Value,bend)), "Bend issue missing or duplicated on repeated parts");
+        rows[0].Cells["marking"].Value=true;
+        Check(rows.All(r=>Equals(r.Cells["result"].Value,bend)), "Changing marking lost the measured bend issue");
+        rows[0].Cells["marking"].Value=false;
+        dimensions.Invoke(page,new object[]{item,original,"",Array.Empty<string>()});
+        Check(rows.All(r=>Equals(r.Cells["result"].Value,"")), "Corrected bend left a stale issue");
+    }
+
     private static void CheckAssemblyMenus(Form form, AssemblyPage page)
     {
         // A click on a hidden item skips ToolStripDropDown's close sequence.
@@ -109,20 +163,25 @@ internal static partial class Program
         var menu = PageField<ContextMenuStrip>(page, "commandMenu");
         menu.Opacity = 0;
         var buttons = Descendants(page).OfType<CommandButton>().ToList();
-        var production = buttons.Single(b => b.Text.StartsWith("Производство", StringComparison.Ordinal));
-        var filter = Descendants(page).OfType<CheckBox>().Single(b => b.Text == "Только с замечаниями");
+        var production = PageField<CommandButton>(page, "inspect");
+        var filter = PageField<OptionCheck>(page,"onlyIssues");
+        const string filterTitle = "Только с замечаниями";
         ToolStripMenuItem Open(CommandButton button, string label)
         {
             button.PerformClick();
             Check(menu.Visible && menu.SourceControl == button, "Missing popup on " + button.Text);
             return menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == label);
         }
-        var first = Open(production, filter.Text);
+        Open(PageField<CommandButton>(page,"reportsMenu"), "Отчёт ПДО · Excel · всё изделие");
+        Check(menu.Items.OfType<ToolStripMenuItem>().Count(i=>i.Text=="Отчёт по заготовкам · Excel · всё изделие")==1,
+            "Missing or duplicate blank report command");
         menu.Close();
         Check(!menu.IsDisposed && !menu.Visible && !filter.Checked, "Dismissing the popup ran a command");
-        Open(production, filter.Text).PerformClick();
+        var first = Open(production, filterTitle);
+        menu.Close();
+        Open(production, filterTitle).PerformClick();
         Check(first.IsDisposed && !menu.Visible && filter.Checked, "Production menu did not run its command");
-        var repeated = Open(production, filter.Text);
+        var repeated = Open(production, filterTitle);
         Check(repeated.Checked, "Stale production menu state");
         repeated.PerformClick();
         Check(!filter.Checked && !menu.Visible, "Repeated production menu command");
@@ -133,7 +192,7 @@ internal static partial class Program
         Check(!menu.Visible && !menu.IsDisposed, "Closing the compact actions menu");
         Open(more, "Снять все").PerformClick();
         form.ClientSize = size;
-        Open(production, filter.Text);
+        Open(production, filterTitle);
         Check(menu.Items.OfType<ToolStripMenuItem>().All(i => i.Text != "Снять все"), "Stale tree action");
         menu.Close();
     }
@@ -147,6 +206,10 @@ internal static partial class Program
 
     private static void CheckAssemblyModel(string folder)
     {
+        CheckComponentOpening(folder);
+        CheckAssemblyConnection();
+        CheckAssemblyActivity();
+        CheckAssemblyWorkspace();
         CheckProductionModel(folder);
         ComponentRow Part(int index = 0) => new ComponentRow
         {
@@ -238,7 +301,7 @@ internal static partial class Program
         Check(contents.Contains("\n50\n0\n51\n180\n") && contents.Contains("\n40\n1.25\n") &&
             contents.Contains("$INSUNITS\n70\n4\n") && contents.Contains("\n8\nBEND\n6\nK5LT_CHAIN_LINE_WITH_2_POINTS\n62\n7\n370\n35\n") &&
             contents.Contains("\n8\n0\n6\nK5LT_BASIC\n62\n150\n420\n33023\n370\n70\n") && contents.EndsWith("0\nEOF\n"), "DXF units, arc or decimal format");
-        Check(ExportFiles.AvailableBase(folder, Part()) == stem + " (2)", "Existing file not protected");
+        Check(ExportFiles.AvailableBase(folder, Part()) == stem + " (1)", "Existing file not protected");
         ExportFiles.Write(result, stem + ".dxf", file => File.WriteAllText(file, "collision"));
         ExportFiles.Write(result, stem + ".igs", file => File.WriteAllText(file, "PK invalid IGES"));
         Check(result.Files.Count == 1 && result.Errors.Count == 2 && !File.Exists(stem + ".igs") &&
@@ -272,7 +335,7 @@ internal static partial class Program
                 .All(r => r.Cells["angles"].ReadOnly && r.Cells["marking"].ReadOnly && r.Cells["frw"].ReadOnly),
             "DXF settings must follow repeated positions and stay unavailable on non-sheets");
         Check(new ExportChoice(pipe, true, true, ExportOptions.Mark).Options == ExportOptions.None, "Marking on pipe");
-        using var form = new Form { Opacity = 0, ShowInTaskbar = false, ClientSize = new Size(1490, 750) };
+        using var form = TestWindow(1490,750);
         var tabs = new TabControl { Dock = DockStyle.Fill };
         form.Controls.Add(tabs);
         tabs.TabPages.Add(page);
@@ -299,7 +362,34 @@ internal static partial class Program
         ClickHeader(grid, "select");
         Check(grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[0].Value is false), "Clear all in header");
         CheckAssemblyMenus(form, page);
-        foreach (string name in new[] { "select", "angles", "marking", "frw" })
+        PageField<OptionCheck>(page,"detailed").Checked = true;
+        page.ChangeParameters(AssemblyPage.ParameterView.All);
+        var sheetGrid = (AssemblyGrid)grid;
+        grid.HorizontalScrollingOffset = 0;
+        var sheetHeader = sheetGrid.GroupHeaderBounds("Листовые заготовки");
+        Check(grid.Columns["result"].HeaderText == "Проверка детали" &&
+            !grid.Columns.Cast<DataGridViewColumn>().Any(c=>c.HeaderText=="Выгрузка") &&
+            sheetGrid.GroupHeaderBounds("Трубные заготовки").IsEmpty &&
+            sheetHeader.Height>0 && sheetHeader.Left==grid.GetCellDisplayRectangle(grid.Columns["angles"].Index,-1,true).Left &&
+            sheetHeader.Right==grid.GetCellDisplayRectangle(grid.Columns["frw"].Index,-1,true).Right,
+            "Sheet heading must span all four options and no other columns");
+        ClickHeader(grid, "angles", group:true);
+        Check(!grid.Columns["angles"].HeaderCell.ContextMenuStrip.Visible && repeated[0].Cells["angles"].Value is false,
+            "Clicking the sheet caption must not run the underlying option");
+        ClickHeader(grid, "angles");
+        Check(repeated.All(r=>r.Cells["angles"].Value is true), "Sheet header checkbox did not select eligible parts");
+        ClickHeader(grid, "angles");
+        var allAngles = (ToolStripMenuItem)grid.Columns["angles"].HeaderCell.ContextMenuStrip.Items[1];
+        Check(allAngles.Text == "Для всех" && allAngles.DropDownItems.Count == 3, "Three bulk bend modes");
+        foreach (int mode in new[] { 2, 1, 0 })
+        {
+            allAngles.DropDownItems[mode].PerformClick();
+            Check(grid.Rows.Cast<DataGridViewRow>().All(r =>
+                (r.Cells["angles"].Value is true) == (mode != 0 && !r.Cells["angles"].ReadOnly) &&
+                (r.Cells["rightAngles"].Value is true) == (mode == 2 && !r.Cells["angles"].ReadOnly)),
+                "Apply bend mode to eligible rows only");
+        }
+        foreach (string name in new[] { "select", "marking", "frw" })
         {
             var header = grid.Columns[name].HeaderCell;
             var menu = header.ContextMenuStrip;
@@ -311,6 +401,7 @@ internal static partial class Program
             Check(grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[name].Value is not true) &&
                 header.ToolTipText.Length < 200, "Header menu mass clearing " + name);
         }
+        CheckPartMessages(page,repeated);
         repeated[0].Cells[0].Value = true;
         var previousOrder = grid.Rows.Cast<DataGridViewRow>().ToArray();
         foreach (string column in new[] { "name", "drawing", "material", "result", "mark" })
@@ -343,7 +434,7 @@ internal static partial class Program
         Check(grid.Rows.Cast<DataGridViewRow>().All(r => !r.Visible), "Unrelated rows in search");
         query.Clear();
         Check(repeated.All(r => r.Visible && r.Cells[0].Value is true), "Search lost selection");
-        var material = new ComponentRow { Kind = ComponentKind.Part, SectionName = "Материалы", Name = "Утеплитель",
+        var material = new ComponentRow { Kind = ComponentKind.Part, SectionName = "Материалы", Name = "Заполнитель",
             Material = "Наполнитель", Amount = MaterialAmount.FromModel(812.3456, 0, 12345.4, 0), Quantity = 2 };
         Check(material.CountText(2, false) == "1,6247 кг" && material.CountText(2, true) == "0,024691 м³" &&
             MaterialAmount.FromModel(1, 2, 1, 2).Format(1, true) == "0,001 м³" &&
@@ -352,12 +443,26 @@ internal static partial class Program
             MaterialAmount.FromModel(null, 0, 1, 3).Format(3, true) == "3 м³" &&
             default(MaterialAmount).Format(1, false) == "н/д", "Mass and volume conversion");
         data.Add(material, branch);
+        var insulation=material.ForBranch(2);
+        insulation.Name="Утеплитель";
+        data.Add(insulation,branch);
+        var hose=new ComponentRow { Kind=ComponentKind.Body, SectionName="Материалы", Name="Рукав FLEXICHEM",
+            Material="Резина", Quantity=3, Amount=new MaterialAmount(3.38,.00214,metres:1.5) };
+        data.Add(hose,branch);
         page.Display(data);
         var mat = grid.Rows.Cast<DataGridViewRow>().Single(r => r.Tag is ComponentNode n && n.Item == material);
         Check(mat.Cells["local"].Value.Equals("0,8123 кг") && mat.Cells["qty"].Value.Equals("1,6247 кг"), "Mass in UI");
+        DataGridViewRow Supply(ComponentRow item) => grid.Rows.Cast<DataGridViewRow>()
+            .Single(r=>r.Tag is ComponentNode n && n.Item==item);
+        Check(Supply(insulation).Cells["qty"].Value.Equals("0,024691 м³") &&
+            Supply(hose).Cells["qty"].Value.Equals("4,5 м") &&
+            Supply(hose).Cells["name"].ToolTipText.StartsWith(BlankIcons.Caption(BlankKind.Hose)),
+            "Per-material overrides in the tree with mass selected");
         Descendants(page).OfType<ComboBox>().Single(c => c.AccessibleName == "Единицы раздела Материалы").SelectedIndex = 1;
         Check(mat.Cells["local"].Value.Equals("0,012345 м³") && mat.Cells["qty"].Value.Equals("0,024691 м³"),
             "Volume in UI");
+        Check(Supply(insulation).Cells["qty"].Value.Equals("0,024691 м³") &&
+            Supply(hose).Cells["qty"].Value.Equals("4,5 м"),"Fixed material units survive the volume toggle");
         data.Add(new ComponentRow { Kind = ComponentKind.Part, SectionName = "Материалы", Name = "Вставка",
             Material = "Наполнитель", Amount = new MaterialAmount(.25, .005) }, root);
         Check(data.MaterialTotal(material).Format(1, true) == "0,029691 м³", "Total across different local solids");
@@ -374,21 +479,36 @@ internal static partial class Program
             Occurrences(chamferOnly).Single().Cells["threads"].ReadOnly &&
             Occurrences(pipe).Single().Cells["chamfers"].ReadOnly, "Feature availability");
         var firstTube = Occurrences(cylinder).Single();
-        firstTube.Cells["threads"].Value = true;
+        form.Show();
+        Application.DoEvents();
+        grid.FirstDisplayedScrollingColumnIndex=grid.Columns["chamfers"].Index;
+        var tubeHeader=assemblyGrid.GroupHeaderBounds("Трубные заготовки");
+        Check(tubeHeader.Height==sheetHeader.Height && tubeHeader.Left==grid.GetCellDisplayRectangle(grid.Columns["chamfers"].Index,-1,true).Left &&
+            tubeHeader.Right==grid.GetCellDisplayRectangle(grid.Columns["threads"].Index,-1,true).Right &&
+            !tubeHeader.IntersectsWith(assemblyGrid.GroupHeaderBounds("Листовые заготовки")) &&
+            grid.Columns["threads"].HeaderCell.ToolTipText.StartsWith("Трубные заготовки"),
+            "Tube heading must cover exactly the two IGES options");
+        ClickHeader(grid,"threads",group:true);
+        Check(!grid.Columns["threads"].HeaderCell.ContextMenuStrip.Visible && firstTube.Cells["threads"].Value is false,
+            "The tube caption must not activate a check or menu");
+        ClickHeader(grid,"threads");
+        Check(firstTube.Cells["threads"].Value is true && firstTube.Cells["chamfers"].Value is false,
+            "The tube thread checkbox changed the wrong column");
         firstTube.Cells["select"].Value = true;
-        var showColumns = Descendants(page).OfType<CheckBox>().Single(c => c.Text == "Параметры выгрузки");
         grid.CurrentCell = firstTube.Cells["threads"];
-        showColumns.Checked = false;
-        Check(new[]{"angles","rightAngles","marking","frw","chamfers","threads","maximum"}.All(c=>!grid.Columns[c].Visible) &&
+        page.ChangeParameters(AssemblyPage.ParameterView.Off);
+        Check(assemblyGrid.GroupHeaderHeight==0 && assemblyGrid.GroupHeaderBounds("Листовые заготовки").IsEmpty &&
+            assemblyGrid.GroupHeaderBounds("Трубные заготовки").IsEmpty &&
+            new[]{"angles","rightAngles","marking","frw","allowance","sheetChamfers","chamfers","threads","maximum"}.All(c=>!grid.Columns[c].Visible) &&
             grid.Columns["select"].Visible && grid.CurrentRow==firstTube && grid.CurrentCell.OwningColumn.Name=="name",
             "Collapse only the optional columns and keep the current component");
         modes.SelectedIndex=1;
         Check(!grid.Columns["threads"].Visible && Occurrences(cylinder).Single().Cells["threads"].Value is true,
             "Keep invisible flags in summary mode");
         modes.SelectedIndex=0;
-        showColumns.Checked=true;
+        page.ChangeParameters(AssemblyPage.ParameterView.All);
         firstTube=Occurrences(cylinder).Single();
-        Check(grid.Columns["threads"].Visible && firstTube.Cells["threads"].Value is true &&
+        Check(assemblyGrid.GroupHeaderHeight>0 && grid.Columns["threads"].Visible && firstTube.Cells["threads"].Value is true &&
             firstTube.Cells["select"].Value is true && grid.AutoSizeRowsMode==DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders,
             "Restoring columns lost the export options, selection or row height mode");
         grid.CurrentCell = firstTube.Cells["mark"];
@@ -407,6 +527,17 @@ internal static partial class Program
             !Occurrences(cylinder).Single().Visible && Occurrences(pipe).Single().Cells[0].Value is false,
             "Flat composition or filtered selection");
         query.Clear();
+        query.Text="Кольцо";
+        grid.FirstDisplayedScrollingColumnIndex=grid.Columns["chamfers"].Index;
+        Check(assemblyGrid.GroupHeaderBounds("Листовые заготовки").IsEmpty && grid.Columns["chamfers"].Visible &&
+            !grid.Columns["threads"].Visible && assemblyGrid.GroupHeaderBounds("Трубные заготовки").Width >=
+                TextRenderer.MeasureText("Трубные заготовки",InterfaceStyle.Strong,Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width,
+            "A tube-only search must fit the tube caption above one remaining option");
+        query.Clear();
+        Check(grid.Columns["chamfers"].Width==grid.Columns["chamfers"].MinimumWidth,
+            "Tube column stayed expanded after clearing search");
+        form.Hide();
         modes.SelectedIndex = 0;
         Check(Occurrences(leaf.Item).Length == 2 && Occurrences(leaf.Item).All(r => r.Cells[0].Value is true) &&
             Occurrences(cylinder).Single().Cells["threads"].Value is true && grid.Columns["local"].Visible,
@@ -509,7 +640,7 @@ internal static partial class Program
             "Annotation must be separate from cutting edges");
         File.Delete(stem + ".dxf");
         File.WriteAllText(stem + ".frw", "existing");
-        Check(ExportFiles.AvailableBase(folder, Part()) == stem + " (2)", "Existing fragment must protect the pair");
+        Check(ExportFiles.AvailableBase(folder, Part()) == stem + " (1)", "Existing fragment must protect the pair");
         File.Delete(stem + ".frw");
         Console.WriteLine("PASS: assembly grouping, embodiments, DXF, safe output and format selection.");
     }
@@ -555,8 +686,8 @@ internal static partial class Program
             form.ClientSize = new Size(form.Dp(width), form.Dp(height));
             Application.DoEvents();
             var root = form.Controls[0];
-            var updates = Descendants(form).OfType<Button>().Single(b => b.Name == "updates");
-            Check(tabs.GetTabRect(1).Right + tabs.Left < updates.Left, "Updates cover assembly tab");
+            var about = Descendants(form).OfType<Button>().Single(b => b.Name == "about");
+            Check(tabs.GetTabRect(1).Right + tabs.Left < about.Left, "About covers assembly tab");
             using var image = new Bitmap(root.Width, root.Height);
             using (var g = Graphics.FromImage(image)) g.Clear(root.BackColor);
             foreach (Control control in root.Controls.Cast<Control>().Reverse().Where(c => c.Visible))
@@ -636,7 +767,7 @@ internal static partial class Program
             var unit = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.Kind == ComponentKind.Assembly);
             if (unit != null)
             {
-                grid.CurrentCell = unit.Cells["mark"];
+                grid.CurrentCell = unit.Cells["name"];
                 Preview(true);
                 Capture("assembly-branch", 1420, 810);
             }
@@ -698,7 +829,9 @@ internal static partial class Program
             }
             Check(rows.All(r => flags.All(f => r.Cells[f].ReadOnly == !Supports(r, f) && r.Cells[f].Value is false)),
                 "Unexpected annotation availability or defaults");
-            Command("Выбрать все").PerformClick();
+            void Mark(string name) => ClickAssemblyCommand(page,"markMenu",name);
+            page.ChangeParameters(AssemblyPage.ParameterView.All);
+            Mark("Выбрать все");
             Check(rows.All(r => (r.Cells[0].Value is true) == !r.Cells[0].ReadOnly), "Select all");
             ClickHeader(grid, "select");
             Check(rows.All(r => r.Cells[0].Value is false), "Clear all from selection header");
@@ -724,6 +857,8 @@ internal static partial class Program
                     ClickHeader(grid, "angles");
                 }
             }
+            page.ChangeParameters(AssemblyPage.ParameterView.Off);
+            PageField<OptionCheck>(page,"detailed").Checked = true;
             var originalRows = grid.Rows.Cast<DataGridViewRow>().ToArray();
             var focused = grid.CurrentRow;
             wall.Cells["marking"].Value = true;
@@ -767,7 +902,7 @@ internal static partial class Program
             }
             wall.Cells["marking"].Value = false;
             grid.HorizontalScrollingOffset = 0;
-            Command("Свернуть").PerformClick();
+            Mark("Свернуть");
             Check(rows.All(r => r.Visible == (((ComponentNode)r.Tag).Depth <= 1)), "Collapse nested branches");
             var pipe = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.NoDrawing && ((ComponentNode)r.Tag).Item.CanIges);
             if (pipe != null && pipe.Cells["mark"].Value is string mark && mark.Length > 0)
@@ -780,20 +915,19 @@ internal static partial class Program
                 ClickHeader(grid, "name");
                 ClickHeader(grid, "name");
                 Capture("assembly-search", 1320, 735);
-                var pickMatches = Descendants(page).OfType<Button>().Single(b => b.Text.StartsWith("Выбрать найденные"));
-                pickMatches.PerformClick();
+                Mark("Выбрать найденные");
                 Check(pipe.Cells["select"].Value is true &&
                     rows.Where(r => r.Cells["select"].Value is true).All(r => r.Cells["mark"].Value.Equals(mark)),
                     "Selection of search matches changed hidden items");
-                Command("Снять все").PerformClick();
+                Mark("Снять все");
                 query.Clear();
                 Check(rows.All(r => r.Visible == (((ComponentNode)r.Tag).Depth <= 1)), "Search lost collapse state");
             }
-            Command("Развернуть").PerformClick();
+            Mark("Развернуть");
             Check(rows.All(r => r.Visible), "Restore nested branches");
-            Command("Все листы").PerformClick();
+            Mark("Все листы");
             Check(rows.All(r => (r.Cells[0].Value is true) == ((ComponentNode)r.Tag).Item.CanDxf), "Sheet selection");
-            Command("Снять все").PerformClick();
+            Mark("Снять все");
             var one = rows.First(r => ((ComponentNode)r.Tag).Item.CanIges);
             one.Cells[0].Value = true;
             var sheet = rows.FirstOrDefault(r => Supports(r, "angles"))
@@ -817,7 +951,7 @@ internal static partial class Program
                 ((ComponentNode)r.Tag).Item != ((ComponentNode)sheet.Tag).Item);
             if (second != null)
             {
-                Command("Снять все").PerformClick();
+                Mark("Снять все");
                 sheet.Cells["select"].Value = true;
                 if (Supports(sheet, "angles")) sheet.Cells["angles"].Value = true;
                 sheet.Cells["frw"].Value = true;
@@ -835,15 +969,19 @@ internal static partial class Program
                     !File.ReadAllText(FirstFile(second) + ".dxf").Contains("BEND_ANGLES") &&
                     File.ReadAllText(FirstFile(second) + ".dxf").Contains("MARKING"),
                     "Mixed export options leaked between components");
-                Command("Снять все").PerformClick();
+                Mark("Снять все");
             }
+            page.ChangeParameters(AssemblyPage.ParameterView.All);
             foreach (string f in flags)
                 if (rows.Any(r => !r.Cells[f].ReadOnly && r.Cells[f].Value is false)) ClickHeader(grid, f);
+            page.ChangeParameters(AssemblyPage.ParameterView.Off);
+            PageField<OptionCheck>(page,"detailed").Checked = false;
             Check(rows.All(r => flags.All(f => (r.Cells[f].Value is true) == Supports(r, f))),
                 "Mixed state column toggle");
             PageField<ProductionOptions>(page, "production").Formats = CadSheetFormats(data);
             folder.Text = scratch.FullName;
-            all.PerformClick();
+            if (all.Visible) all.PerformClick();
+            else ClickAssemblyCommand(page,"exportMenu","Выгрузить всё");
             Wait();
             grid.CurrentCell = grid.Rows[0].Cells["name"];
             Preview(true);
@@ -893,7 +1031,9 @@ internal static partial class Program
             Command("К надписи").PerformClick();
             Capture("unfold-text", 1320, 780);
             Command("К дереву").PerformClick();
-            bool Exported(DataGridViewRow r) => Convert.ToString(r.Cells["result"].Value)!.Contains("✓");
+            var savedFiles = PageField<Dictionary<ComponentRow,ExportResult>>(page,"results");
+            bool Exported(DataGridViewRow r) => savedFiles.TryGetValue(((ComponentNode)r.Tag).Item,out var saved) &&
+                saved.Files.Count>0 && r.Cells["select"].ToolTipText.Contains(saved.Files[0]);
             Check(Exported(smallSheet), "Missing successful sheet export before changing the marking");
             smallSheet.Cells["marking"].Value = false;
             Preview(true);
@@ -903,7 +1043,7 @@ internal static partial class Program
             Command("Модель").PerformClick();
             Preview(true);
             foreach (var row in rows.Where(r => !r.Cells[0].ReadOnly))
-                Console.WriteLine(row.Cells["mark"].Value + " " + row.Cells["result"].ToolTipText.Trim());
+                Console.WriteLine(row.Cells["mark"].Value + " " + row.Cells["select"].ToolTipText.Trim());
             var modes = Descendants(page).OfType<ComboBox>().Single(c => c.AccessibleName == "Вид таблицы");
             smallSheet.Cells[0].Value = true;
             modes.SelectedIndex = 1;

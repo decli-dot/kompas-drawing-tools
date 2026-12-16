@@ -259,7 +259,7 @@ internal sealed class CatalogEditor : Form
             save.Enabled = !people.Lines.SequenceEqual(session.Data.Developers);
             if (!save.Enabled) peopleConflict = false;
         };
-        var pathLabel = Caption("Папка обновлений с проверкой SHA-256 · оставьте пустой для перехода на GitHub Releases", Small, Muted);
+        var pathLabel = Caption("Папка обновлений с ручной проверкой SHA-256 · оставьте пустой для автообновлений с GitHub", Small, Muted);
         grid.Controls.Add(pathLabel, 0, 4); grid.SetColumnSpan(pathLabel, 2);
         folder.Text = session.Data.UpdateFolder ?? "";
         var pathField = new InputField(folder, "Папка обновлений") { Margin = new Padding(0, 2, 12, 5) };

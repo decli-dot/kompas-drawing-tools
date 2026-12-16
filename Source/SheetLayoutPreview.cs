@@ -12,12 +12,14 @@ namespace KompasDrawingTools;
 // is needed when switching sheets, zooming, or inspecting individual pieces.
 internal sealed partial class SheetLayoutPreview : Form
 {
+    internal int LayoutPixels(int value) => this.Dp(value);
     private bool updating;
     private int[] Selection => parts.SelectedIndices.Cast<int>().ToArray();
     private readonly ComboBox sheets=Choice();
     private readonly CommandButton previous=new("\uE76B") { Font=Icons,AccessibleName="Предыдущий лист" };
     private readonly CommandButton next=new("\uE76C") { Font=Icons,AccessibleName="Следующий лист" };
     private readonly CommandButton focusPart=new("К детали");
+    private readonly CommandButton sheetNotes=new("",style:CommandStyle.Quiet) { Anchor=AnchorStyles.Right };
     private readonly Label material=Caption("",Strong);
     private readonly Label format=Caption("",Small,Muted);
     private readonly Label caption=Caption("",Strong);
@@ -30,6 +32,18 @@ internal sealed partial class SheetLayoutPreview : Form
         DrawMode=DrawMode.OwnerDrawFixed,BackColor=Surface,ForeColor=Ink,AccessibleName="Детали на листе"
     };
     private SheetNester.Board Board => edits.Current(sheets.SelectedIndex);
+
+    private void UpdateSheetNotes()
+    {
+        var notes=ActivePlan.Notes.Where(n=>n.Item.Row.Spec.Sheet).ToArray();
+        int missed=notes.Where(n=>n.Omitted).Sum(n=>n.Item.Row.Quantity);
+        bool alternative=notes.Any(n=>n.FormatWarning);
+        sheetNotes.Visible=notes.Length!=0;
+        sheetNotes.Icon=alternative ? Symbol.Sheets : Symbol.None;
+        sheetNotes.IconColor=Warning;
+        sheetNotes.Text=missed>0 ? "Не размещено · "+missed+(alternative?"  ·  "+StockPlan.FormatNotice:"") :
+            alternative ? StockPlan.FormatNotice : "Примечания · "+notes.Length;
+    }
 
     internal SheetLayoutPreview(StockPlan plan,ComponentRow product,string directory,string? recoveryFolder=null,
         IReadOnlyList<SheetEdits>? corrections=null)
@@ -44,12 +58,12 @@ internal sealed partial class SheetLayoutPreview : Form
         edits.CheckSavedFile();
         string scope=plan.Subset ? "выбранные позиции" : "вся сборка";
         windowTitle=$"Предпросмотр раскроя  ·  {product.Description}  ·  {scope}";
+        var body=Grid(2,4);
         Configure(this,windowTitle,new Size(1220,742),new Size(745,495));
         StartPosition=FormStartPosition.CenterParent;
         ShowInTaskbar=false;
         MinimizeBox=false;
         BackColor=Surface;
-        var body=Grid(2,4);
         Rows(body,70,50,0,72);
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,265));
@@ -58,8 +72,9 @@ internal sealed partial class SheetLayoutPreview : Form
         var top=Grid(7,1);
         Rows(top,0);
         top.Padding=new Padding(14,0,14,0);
-        foreach (int width in new[]{38,156,38,0,38,38,115})
+        foreach (int width in new[]{38,156,38,0,38,38})
             top.ColumnStyles.Add(width==0 ? new ColumnStyle(SizeType.Percent,100) : new ColumnStyle(SizeType.Absolute,width));
+        FixedLastColumn(top,115);
         void Tool(CommandButton button,int column)
         {
             button.Dock=DockStyle.Fill;
@@ -99,10 +114,10 @@ internal sealed partial class SheetLayoutPreview : Form
         body.Controls.Add(viewer,0,2);
         void SizeSidebar()
         {
-            body.ColumnStyles[1].Width=this.Dp(body.Width<this.Dp(960) ? 218 : 265);
-            parts.ItemHeight=this.Dp(54);
+            body.ColumnStyles[1].Width=LayoutPixels(body.Width<LayoutPixels(960) ? 218 : 265);
+            parts.ItemHeight=LayoutPixels(54);
         }
-        parts.ItemHeight=this.Dp(54);
+        parts.ItemHeight=LayoutPixels(54);
         body.SizeChanged+=(_,_)=>SizeSidebar();
         Load+=(_,_)=>SizeSidebar();
         DpiChanged+=(_,_)=>SizeSidebar();
@@ -118,16 +133,11 @@ internal sealed partial class SheetLayoutPreview : Form
         selection.Controls.Add(designation,0,0);
         selection.Controls.Add(details,0,1);
         bottom.Controls.Add(selection,0,0);
-        var notes=plan.Notes.Where(n=>n.Item.Row.Spec.Sheet).ToArray();
-        if (notes.Length>0)
-        {
-            int missed=notes.Where(n=>n.Omitted).Sum(n=>n.Item.Row.Quantity);
-            var info=new CommandButton(missed>0 ? "Не размещено · "+missed : "Примечания · "+notes.Length,
-                style:CommandStyle.Quiet) { Anchor=AnchorStyles.Right };
-            info.Click+=(_,_)=>ContentDialog.Inform(this,"Раскрой листов",string.Join("\r\n\r\n",
-                notes.Select(n=>n.Item.Row.Description+"  ·  "+n.Note)));
-            bottom.Controls.Add(info,1,0);
-        }
+        sheetNotes.Click+=(_,_)=>ContentDialog.Inform(this,"Раскрой листов",string.Join("\r\n\r\n",
+            ActivePlan.Notes.Where(n=>n.Item.Row.Spec.Sheet).OrderByDescending(n=>n.FormatWarning)
+                .Select(n=>n.FormatWarning ? n.Note : n.Item.Row.Description+"  ·  "+n.Note)));
+        bottom.Controls.Add(sheetNotes,1,0);
+        UpdateSheetNotes();
         var close=new CommandButton("Закрыть") { DialogResult=DialogResult.Cancel,Anchor=AnchorStyles.Right };
         CancelButton=close;
         focusPart.Anchor=AnchorStyles.Right;
@@ -145,7 +155,7 @@ internal sealed partial class SheetLayoutPreview : Form
             var group=edits.Group(sheets.SelectedIndex);
             format.Text=$"{ProductMaterial.Mm(group.Length)} × {ProductMaterial.Mm(group.Width)} мм   ·   " +
                 $"Зазор {ProductMaterial.Mm(ActivePlan.Gap)} мм" +
-                (body.Width<this.Dp(795) ? "" : $"   ·   Отступ {StockPlan.Edge} мм");
+                (body.Width<LayoutPixels(795) ? "" : $"   ·   Отступ {StockPlan.Edge} мм");
         }
         body.SizeChanged+=(_,_)=>DescribeSheet();
         updateFormat=DescribeSheet;
@@ -293,7 +303,7 @@ internal sealed partial class SheetLayoutPreview : Form
         string D(double value)=>ProductMaterial.Dimension(value);
         details.Text=(p.Host==null ? "" : $"В вырезе детали № {Board.Parts.IndexOf(p.Host)+1}   ·   ")+
             $"{D(s.W)} × {D(s.H)} мм   ·   X {D(p.X+StockPlan.Edge)}   Y {D(p.Y+StockPlan.Edge)} мм   ·   Поворот {ProductMaterial.Mm(Math.Round(s.Angle,1))}°";
-        if (manual.Checked && details.Width>=this.Dp(725))
+        if (manual.Checked && details.Width>=LayoutPixels(725))
             details.Text+="    ·    Ctrl + стрелки — 1 мм    ·    с Shift — 0,1 мм";
     }
 
@@ -312,21 +322,21 @@ internal sealed partial class SheetLayoutPreview : Form
         if (active)
         {
             using var bar=new SolidBrush(Accent);
-            g.FillRectangle(bar,0,rect.Top,this.Dp(4),rect.Height);
+            g.FillRectangle(bar,0,rect.Top,LayoutPixels(4),rect.Height);
         }
-        int n=this.Dp(28),x=this.Dp(12),y=rect.Y+(rect.Height-n)/2;
+        int n=LayoutPixels(28),x=LayoutPixels(12),y=rect.Y+(rect.Height-n)/2;
         var number=new Rectangle(x,y,n,n);
         g.SmoothingMode=SmoothingMode.AntiAlias;
         using var chip=new SolidBrush(active ? Accent : StockDiagrams.PartColor(i));
         g.FillEllipse(chip,number);
         const TextFormatFlags flags=TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|
             TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis;
-        TextRenderer.DrawText(g,(i+1).ToString(),Small,number,active ? OnAccent : Color.FromArgb(21,54,75),
+        TextRenderer.DrawText(g,(i+1).ToString(),this.UiFont(Small),number,active ? OnAccent : Color.FromArgb(21,54,75),
             flags|TextFormatFlags.HorizontalCenter);
-        int left=x+n+this.Dp(10);
-        var label=new Rectangle(left,rect.Y+this.Dp(5),Math.Max(1,rect.Width-left-6),this.Dp(22));
-        TextRenderer.DrawText(g,Code(row),Strong,label,active ? Accent : Ink,flags);
-        label.Offset(0,this.Dp(21));
-        TextRenderer.DrawText(g,row.DisplayName,Small,label,Muted,flags);
+        int left=x+n+LayoutPixels(10);
+        var label=new Rectangle(left,rect.Y+LayoutPixels(5),Math.Max(1,rect.Width-left-6),LayoutPixels(22));
+        TextRenderer.DrawText(g,Code(row),this.UiFont(Strong),label,active ? Accent : Ink,flags);
+        label.Offset(0,LayoutPixels(21));
+        TextRenderer.DrawText(g,row.DisplayName,this.UiFont(Small),label,Muted,flags);
     }
 }

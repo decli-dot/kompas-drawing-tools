@@ -5,6 +5,27 @@ using System.Windows.Forms;
 
 namespace KompasDrawingTools;
 
+internal class WorkshopGrid : DataGridView
+{
+    internal WorkshopGrid()
+    {
+        DoubleBuffered = true;
+        InterfaceStyle.ThemeScrollBar(VerticalScrollBar);
+        InterfaceStyle.ThemeScrollBar(HorizontalScrollBar);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        // WinForms fills the intersection with SystemColors.Control even
+        // when the two scroll bars are already using the dark theme.
+        if (!VerticalScrollBar.Visible || !HorizontalScrollBar.Visible || SystemInformation.HighContrast) return;
+        using var corner=new SolidBrush(InterfaceStyle.Canvas);
+        e.Graphics.FillRectangle(corner,VerticalScrollBar.Left,HorizontalScrollBar.Top,
+            VerticalScrollBar.Width,HorizontalScrollBar.Height);
+    }
+}
+
 // Use the Windows tab control for keyboard navigation, accessibility and page
 // lifetime. Only the strip is painted to match the application's theme.
 internal sealed class WorkspaceTabs : TabControl
@@ -33,12 +54,13 @@ internal sealed class WorkspaceTabs : TabControl
 
     private void FitTabs()
     {
-        Font target = Width < this.Dp(490) ? InterfaceStyle.Strong : InterfaceStyle.Section;
+        Font target = this.UiFont(Width < this.Dp(490) ? InterfaceStyle.Strong : InterfaceStyle.Section);
         if (!Font.Equals(target)) Font = target;
         int width = 0;
         foreach (TabPage page in TabPages)
             width = Math.Max(width, TextRenderer.MeasureText(page.Text, Font).Width);
-        var size = new Size(width + this.Dp(20), this.Dp(42));
+        int iconSpace=Width>=2*(width+Font.Height+this.Dp(28))+this.Dp(90) ? Font.Height+this.Dp(8) : 0;
+        var size = new Size(width + this.Dp(20)+iconSpace, Math.Max(this.Dp(42),Font.Height+this.Dp(12)));
         if (ItemSize != size) ItemSize = size;
     }
 
@@ -49,13 +71,24 @@ internal sealed class WorkspaceTabs : TabControl
         int y = DisplayRectangle.Top - 1;
         using var divider = new Pen(InterfaceStyle.Border);
         g.DrawLine(divider, 0, y, Width, y);
-        using var marker = new SolidBrush(InterfaceStyle.Accent);
+        using var marker = new SolidBrush(InterfaceStyle.Blue);
         for (int i = 0; i < TabCount; i++)
         {
             var tab = GetTabRect(i);
             bool selected = SelectedIndex == i;
-            var ink = selected ? InterfaceStyle.Ink : InterfaceStyle.Muted;
-            TextRenderer.DrawText(g, TabPages[i].Text, Font, tab, ink, TextFormatFlags.HorizontalCenter |
+            var ink = selected ? InterfaceStyle.Blue : InterfaceStyle.Muted;
+            var caption=tab;
+            int size=Math.Min(tab.Height-this.Dp(6),Font.Height);
+            int needed=TextRenderer.MeasureText(TabPages[i].Text,Font).Width+size+this.Dp(7);
+            if (size>0 && tab.Width>=needed)
+            {
+                int x=tab.Left+(tab.Width-needed)/2;
+                WorkshopIcons.Draw(g,TabPages[i] is AssemblyPage?Symbol.Assembly:Symbol.Drawing,
+                    new Rectangle(x,tab.Top+(tab.Height-size)/2,size,size),ink);
+                caption.X+=size+this.Dp(7);
+                caption.Width-=size+this.Dp(7);
+            }
+            TextRenderer.DrawText(g, TabPages[i].Text, Font, caption, ink, TextFormatFlags.HorizontalCenter |
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             if (!selected) continue;
             int h = this.Dp(3);
@@ -98,6 +131,11 @@ internal enum CommandStyle { Standard, Accent, Quiet }
 
 internal sealed class CommandButton : Button
 {
+    internal bool CurrentTab { get; set; }
+    internal bool Highlight { get; set; }
+    internal Symbol Icon { get; set; }
+    internal Color? IconColor { get; set; }
+    internal bool HasSymbol => Icon!=Symbol.None || !string.IsNullOrEmpty(glyph);
     internal string? CompactGlyph { get; set; }
     private CommandStyle style;
     internal CommandStyle Style
@@ -123,10 +161,22 @@ internal sealed class CommandButton : Button
         Size = GetPreferredSize(Size.Empty);
     }
 
+    protected override void OnParentChanged(EventArgs e)
+    {
+        base.OnParentChanged(e);
+        // Layout panels should measure the label at its current DPI, even if a
+        // smaller cell clipped the button before the form's first scale pass.
+        if (Dock == DockStyle.None && Parent is TableLayoutPanel or FlowLayoutPanel)
+        {
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            AutoSize = true;
+        }
+    }
+
     public override Size GetPreferredSize(Size proposedSize)
     {
         int text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
-        return new Size(text + this.Dp((style == CommandStyle.Quiet ? 18 : 28) + (string.IsNullOrEmpty(glyph) ? 0 : 24)), this.Dp(34));
+        return new Size(text + this.Dp((style == CommandStyle.Quiet ? 18 : 28) + (Icon==Symbol.Down ? 14 : HasSymbol ? 24 : 0)), this.Dp(34));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -137,6 +187,18 @@ internal sealed class CommandButton : Button
         if (Width < 4 || Height < 4) return;
         Color fill = style == CommandStyle.Accent ? InterfaceStyle.Accent : style == CommandStyle.Quiet ? bg : InterfaceStyle.Input;
         Color ink = style == CommandStyle.Accent ? InterfaceStyle.OnAccent : InterfaceStyle.Ink;
+        bool primary=style==CommandStyle.Accent && Icon!=Symbol.None;
+        if (primary)
+        {
+            fill=InterfaceStyle.Primary;
+            ink=InterfaceStyle.OnPrimary;
+        }
+        if (CurrentTab || Highlight)
+        {
+            ink=InterfaceStyle.Blue;
+            fill=InterfaceStyle.Blend(InterfaceStyle.Surface,ink,CurrentTab ? .09f : .12f);
+            if (SystemInformation.HighContrast) { fill=InterfaceStyle.SelectedRow; ink=InterfaceStyle.SelectedInk; }
+        }
         if (!Enabled)
         {
             ink = InterfaceStyle.Disabled;
@@ -148,26 +210,38 @@ internal sealed class CommandButton : Button
                 : InterfaceStyle.Blend(fill, ink, pressed ? .12f : .06f);
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(4));
+        using var path = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(6));
         using var brush = new SolidBrush(fill);
         g.FillPath(brush, path);
         if (style != CommandStyle.Quiet || SystemInformation.HighContrast)
         {
-            using var pen = new Pen(style == CommandStyle.Accent && Enabled ? fill : InterfaceStyle.InputBorder);
+            using var pen = new Pen(style == CommandStyle.Accent && Enabled ? fill :
+                Highlight && Enabled ? InterfaceStyle.Blend(bg,ink,.5f) : InterfaceStyle.InputBorder);
             g.DrawPath(pen, path);
         }
 
         var flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
         bool compact = CompactGlyph != null && Width < GetPreferredSize(Size.Empty).Width;
         string label = compact ? CompactGlyph! : Text;
-        Font font = compact ? InterfaceStyle.Icons : Font;
+        Font font = compact ? this.UiFont(InterfaceStyle.Icons) : Font;
         int text = TextRenderer.MeasureText(label, font, Size.Empty, TextFormatFlags.NoPadding).Width;
-        int glyphSpan = glyph.Length == 0 ? 0 : this.Dp(24);
+        int glyphSpan = HasSymbol ? this.Dp(24) : 0;
         int x = Math.Max(this.Dp(5), (Width - glyphSpan - text) / 2);
-        if (glyph.Length != 0)
-            TextRenderer.DrawText(g, glyph, InterfaceStyle.Icons, new Rectangle(x, 0, this.Dp(18), Height), ink, flags | TextFormatFlags.HorizontalCenter);
+        if (Icon!=Symbol.None)
+        {
+            int size=Math.Min(this.Dp(18),Height-this.Dp(2));
+            WorkshopIcons.Draw(g,Icon,new Rectangle(text==0?(Width-size)/2:x,(Height-size)/2,size,size),
+                !Enabled || primary || SystemInformation.HighContrast ? ink : IconColor??ink);
+        }
+        else if (glyph.Length != 0)
+            TextRenderer.DrawText(g, glyph, this.UiFont(InterfaceStyle.Icons), new Rectangle(x, 0, this.Dp(18), Height), ink, flags | TextFormatFlags.HorizontalCenter);
         TextRenderer.DrawText(g, label, font, new Rectangle(x + glyphSpan, 0, Math.Max(0, Width - x - glyphSpan - this.Dp(4)), Height),
             ink, flags | TextFormatFlags.EndEllipsis);
+        if (CurrentTab)
+        {
+            using var marker=new SolidBrush(InterfaceStyle.Blue);
+            g.FillRectangle(marker,this.Dp(6),Height-this.Dp(3),Width-this.Dp(12),this.Dp(3));
+        }
         if (Focused && ShowFocusCues)
         {
             using var ring = InterfaceStyle.Rounded(new RectangleF(3, 3, Width - 6, Height - 6), this.Dp(2));
@@ -208,7 +282,7 @@ internal sealed class OptionCheck : CheckBox
         var bg = InterfaceStyle.Behind(this);
         g.Clear(bg);
         var state = g.Save();
-        float scale = DeviceDpi / 96f;
+        float scale = this.Dp(96) / 96f;
         g.TranslateTransform(toggle ? Math.Max(0, Width - 44 * scale) / 2 : 0, Height / 2f);
         g.ScaleTransform(scale, scale);
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -333,7 +407,9 @@ internal sealed class InputField : Panel
         else
         {
             combo.ItemHeight = this.Dp(27);
-            combo.SetBounds(-this.Dp(3), (h - combo.PreferredHeight) / 2, viewport.Width + this.Dp(34), combo.PreferredHeight);
+            // Owner-drawn native combos can be taller than PreferredHeight.
+            int arrow = Math.Max(this.Dp(34), SystemInformation.VerticalScrollBarWidth + this.Dp(10));
+            combo.SetBounds(-this.Dp(3), (h - combo.Height) / 2, viewport.Width + arrow, combo.Height);
         }
     }
 
@@ -354,7 +430,7 @@ internal sealed class InputField : Panel
             g.DrawLine(bar, this.Dp(3), Height - bar.Width / 2, Width - this.Dp(3), Height - bar.Width / 2);
         }
         if (combo != null)
-            TextRenderer.DrawText(g, Glyph.Down, InterfaceStyle.Icons, new Rectangle(Width - this.Dp(28), 0, this.Dp(24), Height),
+            TextRenderer.DrawText(g, Glyph.Down, this.UiFont(InterfaceStyle.Icons), new Rectangle(Width - this.Dp(28), 0, this.Dp(24), Height),
                 input.Enabled ? InterfaceStyle.Muted : InterfaceStyle.Disabled,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }

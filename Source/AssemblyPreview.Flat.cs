@@ -15,7 +15,7 @@ internal sealed partial class AssemblyPreview
     private readonly CommandButton showSheet = new("Развёртка");
     private readonly CommandButton locate = new("К надписи", style: CommandStyle.Quiet);
     private readonly OptionCheck showDimensions = new("Показывать размеры") { Checked = true, Dock = DockStyle.None };
-    private int DimensionRowHeight => !Flat ? 0 : this.Dp(Width < this.Dp(342) ? 62 : 32);
+    private int DimensionRowHeight => !Flat ? 0 : Px(Width < Px(342) ? 62 : 32);
     private bool preferSheet;
     private SheetPicture? sheet;
     private ExportOptions sheetOptions;
@@ -30,6 +30,7 @@ internal sealed partial class AssemblyPreview
         Controls.Add(showDimensions);
         Controls.Add(afterTube);
         Controls.Add(diffTube);
+        ConfigureBendNotice();
         ConfigureSheetTools();
         afterTube.Click += (_, _) => SelectTube(1);
         diffTube.Click += (_, _) => SelectTube(2);
@@ -40,7 +41,7 @@ internal sealed partial class AssemblyPreview
             var area = Area;
             if (Flat && sheet != null && (zoom != 1 || pan != Vector2.Zero) && area.Width > 0 && area.Height > 0)
             {
-                float dpi = DeviceDpi / 96f;
+                float dpi = PreviewScale;
                 bool visible = showDimensions.Checked;
                 zoom *= sheet.Scale(area, dpi, !visible) / sheet.Scale(area, dpi, visible);
             }
@@ -62,7 +63,7 @@ internal sealed partial class AssemblyPreview
         locate.Click += (_, _) =>
         {
             if (sheet == null || !Flat) return;
-            (zoom, pan) = sheet.FocusLabel(Area, DeviceDpi / 96f, showDimensions.Checked);
+            (zoom, pan) = sheet.FocusLabel(Area, PreviewScale, showDimensions.Checked);
             Redraw();
         };
     }
@@ -79,25 +80,26 @@ internal sealed partial class AssemblyPreview
 
     private void LocateSheetButtons()
     {
+        LocateBendNotice();
         bool available = item?.CanDxf == true;
         showSheet.Visible = available;
         showModel.Visible = available || item?.CanIges == true;
         showDimensions.Visible = Flat;
         LocateTubeButtons();
         LocateSheetTools();
-        locate.Visible = Flat && sheet?.HasLabel == true && Width >= this.Dp(285);
+        locate.Visible = Flat && sheet?.HasLabel == true && Width >= Px(285);
         if (!available) return;
-        int top = Area.Top - this.Dp(35) - DimensionRowHeight;
+        int top = Area.Top - Px(35) - DimensionRowHeight;
         showModel.Style = Flat ? CommandStyle.Standard : CommandStyle.Accent;
         showSheet.Style = Flat ? CommandStyle.Accent : CommandStyle.Standard;
-        int width = Math.Min(Width - this.Dp(12), this.Dp(399));
-        int labelWidth = locate.Visible ? this.Dp(94) : 0;
+        int width = Math.Min(Width - Px(12), Px(399));
+        int labelWidth = locate.Visible ? Px(94) : 0;
         int first = Math.Max(1, (width - labelWidth) * 42 / 100);
-        showModel.Font = showSheet.Font = width < this.Dp(190) ? Small : Body;
+        showModel.Font = showSheet.Font = this.UiFont(width < Px(190) ? Small : Body);
         int left = (Width - width) / 2;
-        showModel.SetBounds(left, top, first, this.Dp(30));
-        showSheet.SetBounds(showModel.Right + this.Dp(2), top, Math.Max(1, width - first - labelWidth - this.Dp(2)), this.Dp(30));
-        locate.SetBounds(showSheet.Right, top, labelWidth, this.Dp(30));
+        showModel.SetBounds(left, top, first, Px(30));
+        showSheet.SetBounds(showModel.Right + Px(2), top, Math.Max(1, width - first - labelWidth - Px(2)), Px(30));
+        locate.SetBounds(showSheet.Right, top, labelWidth, Px(30));
     }
 
     // Model-space curves are sampled once on the STA worker. The view transform
@@ -110,10 +112,17 @@ internal sealed partial class AssemblyPreview
         internal bool HasLabel => label.Width > 0;
         internal readonly string Caption, CompactCaption, Warning;
 
-        internal SheetPicture(ExportResult result, int turn = 0)
+        internal SheetPicture(ExportResult result, ComponentRow row) : this(result, 0, result.BendReport(row)) { }
+
+        internal SheetPicture(ExportResult result, int turn = 0) : this(result, turn, null) { }
+
+        private SheetPicture(ExportResult result, int turn, BendRules.Report? report)
         {
             var flat = result.Preview!;
             source = result;
+            this.report = report;
+            firstIssue = report == null ? Array.Empty<int>() : Enumerable.Range(1, report.Locations.Length)
+                .Select(number => Array.FindIndex(report.Issues, issue => issue.Affects(number))).ToArray();
             curves = flat.Geometry.Select(c => Turn(c, turn)).ToArray();
             dimensions = new SheetDimensions(curves, null);
             foreach (var c in curves)
@@ -167,19 +176,29 @@ internal sealed partial class AssemblyPreview
             var origin = Center(area) + pan - Center(bounds) * scale;
             mapOrigin = origin;
             mapScale = scale;
+            mapDpi = dpi;
             var state = g.Save();
             g.SetClip(area, CombineMode.Intersect);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using var cut = new Pen(printing ? Color.FromArgb(26, 56, 77) : Accent, 1.6f * dpi);
             using var bend = new Pen(printing ? Color.SteelBlue : Muted, dpi) { DashPattern = new float[] { 10, 4, 2, 4, 2, 4 } };
+            using var problem = new Pen(BendError, 2 * dpi) { DashPattern = new float[] { 6, 2, 1, 2, 1, 2 } };
+            using var selected = new Pen(Color.FromArgb(65, BendError), 7 * dpi);
             using var thin = new Pen(printing ? Color.Black : Ink, dpi);
             using var mark = new Pen(printing ? Color.Black : Blend(Accent, Ink, .60f), dpi);
             using var matrix = new Matrix(scale, 0, 0, scale, origin.X, origin.Y);
+            int index = -1;
             foreach (var stroke in strokes)
             {
                 var points = (PointF[])stroke.Points.Clone();
                 matrix.TransformPoints(points);
-                g.DrawLines(stroke.Style == CuttingDxf.Cut ? cut : stroke.Style == CuttingDxf.Fold ? bend :
+                if (stroke.Style == CuttingDxf.Fold) index++;
+                if (!printing && stroke.Style == CuttingDxf.Fold && HasIssue(index))
+                {
+                    if (CurrentIssue!.Affects(index + 1)) g.DrawLines(selected, points);
+                    g.DrawLines(problem, points);
+                }
+                else g.DrawLines(stroke.Style == CuttingDxf.Cut ? cut : stroke.Style == CuttingDxf.Fold ? bend :
                     stroke.Marking ? mark : thin, points);
             }
             if (showDimensions && !printing) DrawDimensions(g, area, scale, pan, dpi, false);

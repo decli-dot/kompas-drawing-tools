@@ -5,14 +5,17 @@ using System.Linq;
 namespace KompasDrawingTools;
 
 // Owned by one composition, shared by its STA workers. Keep only completed
-// managed results. A measured blank has neither bend data nor an isometric view.
+// managed results. Both views have the same flat and bends. Only the
+// detailed view needs an isometric mesh.
 internal sealed class SheetGeometryCache
 {
-    private const int Limit = 96;
-    private const long Budget = 64L * 1024 * 1024;
+    internal const int Limit = 512;
+    private readonly long budget = Workload.MemoryBudget();
     private readonly LinkedList<Entry> entries = new();
     private long size;
     internal int Hits { get; private set; }
+    internal SheetPreviewStore? Storage;
+    internal bool ReadStoredPreviews = true;
 
     private sealed class Entry
     {
@@ -21,24 +24,23 @@ internal sealed class SheetGeometryCache
         internal readonly bool Detailed;
         internal readonly ExportResult Result;
         internal readonly long Cost;
-        private readonly (string Key, string Code, long Stamp, DateTime Modified, int Body, double? Thickness) version;
+        private readonly string version;
 
         internal Entry(ComponentRow row, ExportOptions flags, bool detailed, ExportResult result)
         {
             (Row,Flags,Detailed,Result)=(row,flags,detailed,result);
-            version=Version(row);
+            version=AssemblyGeometryCache.Key(row);
             // Allow for DXF records, indices, strings and dictionaries in addition to vertex arrays.
             Cost=2048L + result.Preview!.Geometry.Sum(c=>2048L + 128L *
                 (c.Points.Length + c.Knots.Length + c.Weights.Length)) +
                 (result.Solid is PreviewMesh mesh ? 48L * mesh.Points.Count + 12L * mesh.Indices.Count : 0);
         }
-        private static (string,string,long,DateTime,int,double?) Version(ComponentRow r) =>
-            (r.Key,r.ExportMarking,r.Stamp,r.FileTime,r.BodyId,r.ModelThickness);
-        internal bool Current => version==Version(Row);
+        internal bool Current => version==AssemblyGeometryCache.Key(Row);
     }
 
     internal static ExportOptions Flags(ExportOptions options) =>
-        options & (ExportOptions.BendAngles | ExportOptions.RightAngles | ExportOptions.Mark | ExportOptions.Allowance);
+        options & (ExportOptions.BendAngles | ExportOptions.RightAngles | ExportOptions.Mark | ExportOptions.Allowance |
+            ExportOptions.MaxThickness | ExportOptions.RemoveChamfers);
 
     internal ExportResult? Find(ComponentRow row, ExportOptions options, bool detailed)
     {
@@ -59,16 +61,28 @@ internal sealed class SheetGeometryCache
 
     internal void RecordHit() => Hits++;
 
+    // Never attach a solid, export warnings or file names to a cached result.
+    // The native curves and bend locations are read-only after construction.
+    internal static ExportResult CopyFlat(ExportResult source)
+    {
+        var flat = new ExportResult { Preview = source.Preview, Dimensions = source.Dimensions,
+            PlateWarning = source.PlateWarning, FromPreviewStore = source.FromPreviewStore,
+            FlatOptions = source.FlatOptions, SourceUnfolded = source.SourceUnfolded };
+        flat.Bends.AddRange(source.Bends);
+        flat.Notes.AddRange(source.Notes);
+        return flat;
+    }
+
     internal void Put(ComponentRow row, ExportOptions options, bool detailed, ExportResult result)
     {
         if (result.Preview==null || result.Errors.Count!=0 || result.Warnings.Count!=0) return;
         var next=new Entry(row,Flags(options),detailed,result);
-        if (next.Cost>Budget) return;
+        if (next.Cost>budget) return;
         lock (entries)
         {
             var old=entries.FirstOrDefault(e=>e.Row==row && e.Flags==next.Flags && e.Detailed==detailed);
             if (old!=null) { entries.Remove(old); size-=old.Cost; }
-            while (entries.Last!=null && (entries.Count>=Limit || size+next.Cost>Budget))
+            while (entries.Last!=null && (entries.Count>=Limit || size+next.Cost>budget))
             {
                 size-=entries.Last.Value.Cost;
                 entries.RemoveLast();

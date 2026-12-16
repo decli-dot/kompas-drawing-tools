@@ -109,7 +109,7 @@ internal static partial class Program
                         dialog.ClientSize=new Size(730,480);
                         Snap(dialog.Controls[0],"narrow");
                         dialog.ClientSize=new Size(1280,708);
-                        Command("Выгрузить DXF");
+                        Command("Все листы в DXF");
                         seen=true;
                         return;
                     }
@@ -259,7 +259,7 @@ internal static partial class Program
                             (draft ? dialog.Autosaved : edits.IsSaved) && list.SelectedIndex==2 && sheets.SelectedIndex==transferTo &&
                             gap.Value==3 && manual.Checked,"Gap switch lost manual edits, selection, save or history");
                         Console.WriteLine("PASS: switch gap 3-5-3 with manual transfer, selection and undo history.");
-                        Click("Выгрузить DXF");
+                        Click("Все листы в DXF");
                     }
                     seen=true;
                 }
@@ -282,7 +282,7 @@ internal static partial class Program
         }
         if (draft && reopen) Preview(()=>{},false,false);
         else if (reopen) Preview(()=>page.OpenLayout(project),false,false);
-        else Preview(()=>Field<Button>("showLayout").PerformClick(),false,false);
+        else Preview(()=>Menu("Предпросмотр раскроя ·"),false,false);
         var last=Field<StockPlan>("lastLayout");
         if (edit)
         {
@@ -301,7 +301,7 @@ internal static partial class Program
             folder.Text=Path.Combine(output,"full");
             settings.SheetDxf=true;
             settings.Versions=false;
-            Field<Button>("exportAll").PerformClick();
+            ClickAssemblyCommand(page,"exportMenu","Выгрузить всё");
             var timer=Stopwatch.StartNew();
             while ((page.Busy || page.Measuring) && timer.Elapsed.TotalSeconds<240)
             {

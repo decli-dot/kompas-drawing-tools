@@ -99,6 +99,8 @@ internal static partial class Program
         try
         {
             Add(@"КД\Бак\Т.001 СБ _ Бак.cdw");
+            Add(@"КД\100.20.300.400.000СБ - Трубопровод.cdw");
+            Add(@"КД\100.20.300.400.000-01ЭСБ - Другое исполнение.cdw");
             Add(@"КД\Т.001-01 _ Исполнение.cdw");
             Add(@"КД\Т.0010 - Другое.cdw");
             Add(@"архив\Т.001 - Старая копия.cdw");
@@ -107,6 +109,8 @@ internal static partial class Program
             var index = new SpecificationDrawings();
             index.Scan(root,default);
             Check(index.Find("Т.001").Single().EndsWith("СБ _ Бак.cdw") &&
+                index.Find("100.20.300.400.000").Single().EndsWith("СБ - Трубопровод.cdw") &&
+                index.Find("100.20.300.400.000-01").Length==1 &&
                 index.Find("Т.002").Length == 2 && index.Find("Т.003").Length == 0, "Unsafe CDW search");
         }
         finally { Directory.Delete(root, true); }
@@ -227,7 +231,7 @@ internal static partial class Program
         rebuilt.Indices.AddRange(new[] {4,5,6,4,6,7});
         bool blocked = false;
         try { open.CheckPassage(rebuilt, ExportOptions.RemoveThreads); }
-        catch (UserInputException ex) { blocked = ex.Message.Contains("Без резьб"); }
+        catch (UserInputException ex) { blocked = ex.Message.Contains("Убрать резьбу"); }
         Check(blocked, "Suppression capped a through bore");
 
         CuttingDxf Folded(int sign)
@@ -262,6 +266,8 @@ internal static partial class Program
 
         var a = new SpecificationRows();
         var b = new SpecificationRows();
+        a.Add(15,"6","ТСТ.10-01ЭСБ","Подсборка","1","");
+        b.Add(15,"6","ТСТ.10-01 СБ","Подсборка","1","");
         a.Add(35,"1","","Кабель","12,5","мм");
         a.Add(35,"1","","Кабель","7.5","мм");
         b.Add(35,"8","","Кабель","20","мм");
@@ -271,6 +277,10 @@ internal static partial class Program
         b.Add(25,"3","","Шайба","4","");
         Check(a.MissingNames(b).Count()==1 && a.Differences(b).Single().Contains("Шайба") &&
             SpecificationRows.MatchesCode("ТСТ.01 СБ","ТСТ.01") &&
+            SpecificationRows.MatchesCode("ТСТ.01СБ","ТСТ.01") &&
+            SpecificationRows.MatchesCode("ТСТ.01$|$|ЭСБ","ТСТ.01") &&
+            !SpecificationRows.MatchesCode("ТСТ.01МД","ТСТ.01") &&
+            !SpecificationRows.MatchesCode("ТСТ.01-01СБ","ТСТ.01") &&
             !SpecificationRows.MatchesCode("ТСТ.01-01 СБ","ТСТ.01"), "Ambiguous specification match");
         a.Add(20,"4","ТСТ.02","Профиль Труба 20х2","2","");
         b.Add(20,"4","ТСТ.02","Профиль","2","");
@@ -288,12 +298,12 @@ internal static partial class Program
             {
                 data.Add(new ComponentRow {Kind=ComponentKind.Body, BodyName="Шланг", SectionName="Материалы",
                     BodyId=n, Name="Шланг", Material="Шланг", Quantity=n==2 ? 2 : 1,
-                    Amount=new MaterialAmount(n*.1,n*.0001)},product);
+                    Amount=new MaterialAmount(n*.1,n*.0001,metres:n*.25)},product);
             }
             var rows=data.Rows.Skip(1).ToArray();
             var total=data.MaterialTotal(rows[0]);
             Check(rows.Length == 3 && Math.Abs(total.Kg!.Value-.8)<1e-12 &&
-                Math.Abs(total.M3!.Value-.0008)<1e-12, "Occurrence amount lost or counted twice");
+                Math.Abs(total.M3!.Value-.0008)<1e-12 && total.Metres==2, "Occurrence amount lost or counted twice");
             var batch=new ProductionBatch(data.Product);
             foreach (var row in rows) batch.Items.Add(new ProductionItem(row));
             foreach (bool volume in new[] { true, false })
@@ -304,10 +314,10 @@ internal static partial class Program
                 using var file=new ZipArchive(File.OpenRead(path),ZipArchiveMode.Read);
                 using var page=file.GetEntry("xl/worksheets/sheet3.xml")!.Open();
                 XNamespace ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-                var cell=XDocument.Load(page).Descendants(ns+"row").Single(r=>r.Value.Contains("Шланг"))
-                    .Elements(ns+"c").Single(c=>((string)c.Attribute("r")!).StartsWith("D"));
-                Check(Math.Abs(double.Parse(cell.Value,CultureInfo.InvariantCulture)-(volume ? .0008 : .8))<1e-12,
-                    "Incorrect supply total in the workbook");
+                var cells=XDocument.Load(page).Descendants(ns+"row").Single(r=>r.Value.Contains("Шланг"))
+                    .Elements(ns+"c").ToDictionary(c=>((string)c.Attribute("r")!)[0]);
+                Check(cells['C'].Value=="м" && double.Parse(cells['D'].Value,CultureInfo.InvariantCulture)==2,
+                    "Hose length must be numeric, aggregated and independent of the default material unit");
             }
         }
     }

@@ -69,6 +69,7 @@ internal sealed class AssemblyAnalysis
             if (row.Blank!=null && !row.PrepareBlank) Add("Настройки",row.BlankHint);
             var item=new ProductionItem(row);
             foreach (string issue in item.Issues) Add("Состав",issue);
+            foreach (string issue in row.SheetIssues) Add("Развёртка",issue);
             Add("Предпросмотр",row.PreviewProblem);
             if (results.TryGetValue(row,out var saved))
             {

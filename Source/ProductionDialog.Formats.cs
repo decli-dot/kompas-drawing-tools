@@ -8,11 +8,18 @@ namespace KompasDrawingTools;
 
 internal static partial class ProductionDialog
 {
-    internal static Form Formats(IEnumerable<ComponentRow> rows,ProductionOptions options)
+    internal static Form Formats(IEnumerable<ComponentRow> rows,ProductionOptions options,bool prompt=false)
     {
         var form=Window("Габариты листа",670,352);
-        Caption(form,"Формат заготовки для раскроя",12,Section,34);
-        Caption(form,"Размеры из модели имеют приоритет. Настройки действуют для текущего изделия.",49,Small);
+        Caption(form,prompt ? "Укажите габариты листа для раскроя" : "Формат заготовки для раскроя",12,Section,34);
+        Caption(form,prompt ? "Выберите один формат для всех листов без габаритов или задайте его для каждого материала." :
+            "Размеры из модели имеют приоритет. Настройки действуют для текущего изделия.",49,Small);
+        void Field(ComboBox combo,int y,int width)
+        {
+            var field=new InputField(combo,combo.AccessibleName) { Dock=DockStyle.None };
+            field.SetBounds(22,y,width,34);
+            form.Controls.Add(field);
+        }
         var keys=new List<string> { "" };
         var scope=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Материал листа" };
         scope.Items.Add("Общий формат для листов без габаритов");
@@ -22,16 +29,15 @@ internal static partial class ProductionDialog
             keys.Add(group.Key);
             scope.Items.Add(StockPlan.Material(group.First()));
         }
-        scope.SetBounds(22,85,626,32);
-        form.Controls.Add(scope);
+        if (prompt) scope.Items[0]=$"Все материалы без габаритов ({keys.Count-1})";
+        Field(scope,85,626);
         var preset=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Формат листа" };
         var sizes=new[]{(1000,2000),(1250,2500),(1500,3000),(1500,6000),(2000,4000),(2000,6000)};
         preset.Items.Add("Из материала");
         foreach (var pair in sizes) preset.Items.Add($"{pair.Item1} × {pair.Item2}");
         preset.Items.Add("Свой размер");
         Caption(form,"Формат, мм",131,Body).Width=232;
-        preset.SetBounds(22,163,242,32);
-        form.Controls.Add(preset);
+        Field(preset,163,242);
         var sideLabels=new List<Label>();
         NumericUpDown Side(string name,int x,int initial)
         {
@@ -39,7 +45,7 @@ internal static partial class ProductionDialog
             label.SetBounds(x,131,176,28);
             sideLabels.Add(label);
             var input=new NumericUpDown { Minimum=0,Maximum=100000,DecimalPlaces=1,
-                Value=initial,AccessibleName=name,TextAlign=HorizontalAlignment.Right };
+                Value=initial,AccessibleName=name,TextAlign=HorizontalAlignment.Right,BackColor=Input,ForeColor=Ink };
             input.SetBounds(x,163,174,32);
             form.Controls.Add(input);
             return input;
@@ -47,8 +53,10 @@ internal static partial class ProductionDialog
         var width=Side("Ширина, мм",287,1500);
         var length=Side("Длина, мм",474,3000);
         var note=Caption(form,"",207,Small,68);
-        form.CancelButton=Button(form,"Отмена",401,110,DialogResult.Cancel);
+        note.UseMnemonic=false;
+        form.CancelButton=Button(form,prompt ? "Позже" : "Отмена",401,110,DialogResult.Cancel);
         var apply=Button(form,"Применить",520,128,DialogResult.None,true);
+        apply.Icon=Symbol.Sheets;
         form.AcceptButton=apply;
         var draft=options.Formats.ToDictionary(e=>e.Key);
         bool loading=false;
@@ -73,6 +81,15 @@ internal static partial class ProductionDialog
                 }
                 draft[keys[previous]]=f;
             }
+            if (prompt)
+            {
+                var unset=Enumerable.Range(1,keys.Count-1).Where(i=>!draft.ContainsKey("") && !draft.ContainsKey(keys[i])).ToArray();
+                apply.Enabled=unset.Length==0;
+                note.Text=(apply.Enabled ? "Размеры заданы для всех материалов." :
+                    $"Без габаритов · {unset.Length} из {keys.Count-1}\r\n"+scope.Items[unset[0]]+(unset.Length>1 ? $"   и ещё {unset.Length-1}" : ""))+
+                    "\r\nИзменить размеры можно в меню «Раскрой → Габариты листа…».";
+                return true;
+            }
             string summary=draft.TryGetValue("",out var fallback) ? fallback.Size+" мм" : "из материала";
             note.Text=$"Общий формат · {summary}     Индивидуальных форматов · {draft.Keys.Count(k=>k!="")}\r\n"+
                 "Указанные здесь размеры сохраняются в проекте раскроя. Файлы КОМПАСа не меняются.";
@@ -89,7 +106,8 @@ internal static partial class ProductionDialog
                 return;
             }
             previous=next;
-            preset.Items[0]=next==0 ? "Из материала" : "Как в общем формате";
+            preset.Items[0]=prompt && (next==0 || !draft.ContainsKey("")) ? "Выберите размер" :
+                next==0 ? "Из материала" : "Как в общем формате";
             if (draft.TryGetValue(keys[previous],out var current))
             {
                 width.Value=(decimal)current.Width;
@@ -115,10 +133,19 @@ internal static partial class ProductionDialog
         };
         apply.Click+=(_,_)=>{
             if (!Commit()) return;
+            // The batch choice in the prompt covers only the missing materials.
+            // Leave other stock, including unambiguous model formats, alone.
+            if (prompt && draft.TryGetValue("",out var common))
+            {
+                foreach (string key in keys.Skip(1).Where(k=>!draft.ContainsKey(k)))
+                    draft[key]=new SheetFormat(key,common.Width,common.Length);
+                draft.Remove("");
+            }
             options.Formats=draft.Values.ToArray();
             form.DialogResult=DialogResult.OK;
         };
-        scope.SelectedIndex=0;
+        scope.SelectedIndex=prompt && keys.Count==2 ? 1 : 0;
+        if (prompt) form.ActiveControl=preset;
         return ScaleWindow(form);
     }
 }

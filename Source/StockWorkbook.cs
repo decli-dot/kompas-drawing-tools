@@ -33,6 +33,108 @@ internal static class StockWorkbook
         if (!plan.Subset || plan.Supplies.Count != 0) pages.Add(Supplies(plan,product));
         pages.Add(Boards(plan,product,token));
         pages.Add(Bars(plan,product,token));
+        WritePages(path,pages,token);
+    }
+
+    internal static void WriteBlankReport(string path,ComponentRow product,IReadOnlyList<BlankReportRow> rows,
+        CancellationToken token,StockPlan? plan=null)
+    {
+        var page=new Page("Заготовки","Отчёт по заготовкам   /   "+ExportFiles.Stem(product),
+            "Количество на изделие. Масса и длина на одну заготовку. Масса листа рассчитана по наружному контуру."+
+            (product.Variant.Length==0 ? "" : " "+product.Variant)+(plan==null?"":" "+plan.Summary+"."),
+            new[]{9,46,12,67,27,23,30},
+            "№ п/п","Деталь","Кол-во, шт","Материал","Масса заготовки материала, кг","Длина заготовки, мм","Вид обработки")
+            { FilterColumns="DG" };
+        int number=0;
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            page.Row(Math.Max(24,17*Math.Max(row.Detail.Length/38+1,row.Material.Length/61+1)));
+            page.Num('A',++number,16);
+            page.Text('B',row.Detail.Length==0 ? "н/д" : row.Detail);
+            page.Num('C',row.Quantity,16);
+            page.Text('D',row.Material.Length==0 ? "н/д" : row.Material);
+            page.Num('E',row.MassKg,row.MassKg.HasValue ? 6 : 13);
+            if (row.Linear) page.Num('F',row.LengthMm,row.LengthMm.HasValue ? 15 : 13);
+            else page.Text('F',"-",16);
+            page.Text('G',row.Operation,17);
+        }
+        var pages=new List<Page>{page};
+        if (plan!=null)
+        {
+            string title=ExportFiles.Stem(product);
+            pages.Add(Boards(plan,title,token));
+            pages.Add(Bars(plan,title,token));
+        }
+        WritePages(path,pages,token);
+    }
+
+    private static void SupplyRows(Page page,IEnumerable<RequirementGroup> groups)
+    {
+        foreach (var group in groups)
+        {
+            page.Heading(group.Title+(group.Rows.Count==0 ? "   ·   нет позиций" : ""));
+            foreach (var row in group.Rows)
+            {
+                bool warning=row.Note!="" && row.Note!="По свойствам модели";
+                page.Row(Math.Max(warning ? 82 : 26,18*(row.Name.Length/44+1)));
+                page.Text('A',row.Code);
+                page.Text('B',row.Name);
+                page.Text('C',row.Unit);
+                page.Num('D',row.Quantity,row.Quantity==null ? 13 : row.Unit=="шт." ? 9 : 14);
+                if (row.Note!="") page.Text('E',row.Note,warning?13:2);
+            }
+        }
+    }
+
+    internal static void WritePdo(string path,ProductionReports data,CancellationToken token)
+    {
+        string product=ExportFiles.Stem(data.Product);
+        var plan=data.Plan;
+        var page=new Page("Потребность","Отчёт ПДО   /   "+product,
+            plan.Summary+" · Масса заготовок на изделие. Количество листов и хлыстов по раскрою. "+plan.Variant,
+            new[]{68,22,15,15,23,27},"Материал и стандарт","Формат или длина, мм","Нужно","Ед.","Масса заготовок, кг","Сведения");
+        foreach (var group in data.Groups.Where(g=>!g.Supply))
+        {
+            token.ThrowIfCancellationRequested();
+            if (group.Rows.Count==0) continue;
+            page.Heading(group.Title);
+            foreach (var row in group.Rows)
+            {
+                page.Row(Math.Max(28,18*(row.Name.Length/55+1)));
+                page.Text('A',row.Name);
+                page.Text('B',row.Format);
+                page.Num('C',row.Quantity,row.Quantity.HasValue?9:13);
+                page.Text('D',group.Unit);
+                page.Num('E',row.Mass,row.Mass.HasValue?6:13);
+                if (row.Unplaced>0) page.Text('F',$"Вне раскроя {row.Unplaced} шт.",13);
+            }
+            page.Row();
+            page.Text('A',group.Missed>0?"Итого по размещённым, масса по всем заготовкам":"Итого по группе",4);
+            page.Num('C',group.Quantity,9);
+            page.Text('D',group.Unit);
+            page.Num('E',group.Mass,group.Mass.HasValue?6:13);
+        }
+        if (data.Unknown>0 && data.KnownMass!=null)
+        {
+            page.Row();
+            page.Text('A',"Масса заготовок с известными данными",4);
+            page.Num('E',data.KnownMass,6);
+        }
+        page.Row();
+        page.Text('A',"Масса всех заготовок",4);
+        page.Num('E',data.Mass,data.Mass.HasValue?6:13);
+        if (data.Unknown>0) page.Text('F',$"Без массы {data.Unknown} шт.",13);
+        foreach (var warning in plan.FormatWarnings) page.Heading(warning.Note,13,40);
+        var supplies=new Page("Комплектация","Комплектация   /   "+product,
+            "Количество на всё изделие. Одинаковые материалы суммируются по свойству модели до округления.",
+            new[]{25,57,13,18,37},"Обозначение","Наименование","Ед.","Потребность","Сведения");
+        SupplyRows(supplies,data.Groups.Where(g=>g.Supply));
+        WritePages(path,new[]{page,supplies},token);
+    }
+
+    private static void WritePages(string path,IReadOnlyList<Page> pages,CancellationToken token)
+    {
         using var output=File.Create(path);
         using var zip=new ZipArchive(output,ZipArchiveMode.Create);
         XNamespace types="http://schemas.openxmlformats.org/package/2006/content-types";
@@ -63,6 +165,7 @@ internal static class StockWorkbook
     private sealed class Page
     {
         internal readonly string Name;
+        internal string FilterColumns="";
         internal int N;
         internal readonly List<(int Start,int End,byte[] Png)> Images=new();
         private readonly int[] widths;
@@ -121,7 +224,13 @@ internal static class StockWorkbook
                     El("pane",A("ySplit",3),A("topLeftCell","A4"),A("activePane","bottomLeft"),A("state","frozen")))),
                 El("sheetFormatPr",A("defaultRowHeight",18)),
                 El("cols",widths.Select((w,i)=>El("col",A("min",i+1),A("max",i+1),A("width",w),A("customWidth",1)))),
-                data,El("mergeCells",A("count",merges.Count),merges.Select(m=>El("mergeCell",A("ref",m)))),
+                // Keep the whole row together when sorting by a visible column.
+                // showButton=0 redirects clicks on the next arrow to the leftmost header.
+                // Hide individual arrows without grouping the headers.
+                data,FilterColumns.Length==0 ? null! : El("autoFilter",A("ref","A3:"+Last+N),
+                    Enumerable.Range(0,widths.Length).Where(i=>FilterColumns.IndexOf((char)('A'+i))<0)
+                        .Select(i=>El("filterColumn",A("colId",i),A("hiddenButton",1)))),
+                El("mergeCells",A("count",merges.Count),merges.Select(m=>El("mergeCell",A("ref",m)))),
                 El("pageMargins",A("left",.3),A("right",.3),A("top",.45),A("bottom",.45),A("header",.2),A("footer",.2)),
                 El("pageSetup",A("paperSize",9),A("orientation","landscape"),A("fitToWidth",1),A("fitToHeight",0)),
                 Images.Count==0 ? null! : El("drawing",new XAttribute(Rel+"id","rId1"))));
@@ -261,39 +370,7 @@ internal static class StockWorkbook
             (plan.Subset ? "По выбранным позициям. " : "Количество на всё изделие. ") +
             "Одинаковые материалы суммируются по свойству модели до округления.",
             new[]{25,57,13,18,37},"Обозначение","Наименование","Ед.","Потребность","Сведения");
-        string Key(string value) => System.Text.RegularExpressions.Regex.Replace(value.Trim(),@"\s+"," ").ToUpperInvariant();
-        foreach (var section in new[]{SpecificationSection.Standard,SpecificationSection.Other,SpecificationSection.Materials})
-        {
-            var rows=plan.Supplies.Where(r=>r.Section==section).OrderBy(r=>r.DisplayName).ToList();
-            bool materials=section==SpecificationSection.Materials;
-            p.Heading(rows.Count==0 ? (materials?"Материалы":section==SpecificationSection.Standard?"Стандартные изделия":"Прочие изделия")+"   ·   нет позиций" : rows[0].SectionTitle);
-            foreach (var set in rows.GroupBy(r=>materials ? (r.Material!="" ? r.MaterialKey : r.Key) :
-                Key(r.ExportMarking+"|"+r.Name) + (r.Kind == ComponentKind.Body ? "|" + r.MaterialKey + "|" + r.Dimensions : "")))
-            {
-                var row=set.First();
-                string name=materials && row.Material!=""?StockPlan.Material(row):row.DisplayName;
-                int qty=set.Sum(r=>r.Quantity);
-                p.Row(Math.Max(!materials && set.Any(r => r.PurchaseIssue != "") ? 82 : 26,18*(name.Length/44+1)));
-                p.Text('A',materials && set.Select(r=>r.ExportMarking).Distinct().Count()>1 ? "" : row.ExportMarking);
-                p.Text('B',name);p.Text('C',materials ? plan.Volume?"м³":"кг":"шт.");
-                if (!materials)
-                {
-                    p.Num('D',qty,9);
-                    string info = string.Join("\n",set.Select(r => r.PurchaseIssue +
-                        (r.Kind == ComponentKind.Body && r.Spec.Pipe ? "\n" + r.Spec.ShortName +
-                         (r.Dimensions == "" ? "" : " · L = " + r.Dimensions + " мм") : ""))
-                        .Where(s => s != "").Distinct());
-                    if (info != "") p.Text('E',info,13);
-                }
-                else
-                {
-                    double? total=0;
-                    foreach (var item in set) total+=(plan.Volume?item.Amount.M3:item.Amount.Kg)*item.Quantity;
-                    p.Num('D',total,14);
-                    p.Text('E',total.HasValue ? "По свойствам модели" : "Отсутствуют данные МЦХ",total.HasValue?2:13);
-                }
-            }
-        }
+        SupplyRows(p,ProductionReports.Supplies(plan));
         if (plan.Additional.Count>0)
         {
             p.Heading("Детали вне листового и трубного раскроя");
@@ -315,6 +392,8 @@ internal static class StockWorkbook
             "X вдоль длины, Y вдоль ширины. Координаты нижнего левого угла габарита от края листа, мм. Поворот от DXF против часовой стрелки.",
             plan.HasCutouts ? new[]{8,24,27,16,16,16,16,14,13} : new[]{10,25,30,17,17,17,17,17},
             plan.HasCutouts ? labels.Concat(new[]{"В вырезе детали №"}).ToArray() : labels);
+        Skipped(p,plan,true);
+        foreach (var warning in plan.FormatWarnings) p.Heading(warning.Note,13,40);
         foreach (var (n,g,board) in plan.SheetLayouts())
         {
             token.ThrowIfCancellationRequested();
@@ -344,11 +423,18 @@ internal static class StockWorkbook
         return p;
     }
 
+    private static void Skipped(Page page,StockPlan plan,bool sheet)
+    {
+        foreach (var n in plan.Notes.Where(n=>n.Omitted && n.Item.Row.Spec.Sheet==sheet))
+            page.Heading($"Вне раскроя · {n.Item.Row.Description} · {n.Item.Row.Quantity} шт. · {n.Note}",13);
+    }
+
     private static Page Bars(StockPlan plan,string product,CancellationToken token)
     {
         var p=new Page("Трубы","Раскрой труб   /   "+product,
             $"Пропил {ProductMaterial.Mm(plan.Kerf)} мм между соседними отрезками. Начало и конец указаны от начала хлыста. Остаток приведён после последнего отрезка.",
             new[]{10,26,27,18,18,17,17,17},"№","Обозначение","Наименование","Длина, мм","Пропил до, мм","Начало, мм","Конец, мм","Остаток, мм");
+        Skipped(p,plan,false);
         int n=0;
         foreach (var g in plan.Groups)
         foreach (var bar in g.Bars)
@@ -379,10 +465,10 @@ internal static class StockWorkbook
             El("sz",A("val",size)),El("color",A("rgb","FF"+color)),El("name",A("val","Calibri")));
         XElement Fill(string color) => El("fill",El("patternFill",A("patternType","solid"),
             El("fgColor",A("rgb","FF"+color)),El("bgColor",A("indexed",64))));
-        XElement Cell(int font,int fill,int num = 0,string align = "left") => El("xf",A("fontId",font),
+        XElement Cell(int font,int fill,int num = 0,string align = "left",int indent=0) => El("xf",A("fontId",font),
             A("fillId",fill),A("borderId",0),A("numFmtId",num),A("xfId",0),A("applyNumberFormat",1),
             A("applyAlignment",1),A("applyFill",1),A("applyFont",1),
-            El("alignment",A("horizontal",align),A("vertical","center"),A("wrapText",1)));
+            El("alignment",A("horizontal",align),A("vertical","center"),A("wrapText",1),indent>0 ? A("indent",indent) : null!));
         return El("styleSheet",El("numFmts",A("count",3),El("numFmt",A("numFmtId",164),A("formatCode","#,##0.0000")),
             El("numFmt",A("numFmtId",165),A("formatCode","0.0########")),El("numFmt",A("numFmtId",166),A("formatCode","0.0##"))),
             El("fonts",A("count",5),Font("152F42",10,false),Font("FFFFFF",15,true),Font("FFFFFF",10,true),Font("0F5269",10,true),Font("8C4319",10,true)),
@@ -390,9 +476,10 @@ internal static class StockWorkbook
                 El("fill",El("patternFill",A("patternType","gray125"))),Fill("173F59"),Fill("236C7B"),Fill("DCEEF2"),Fill("EFF5F8"),Fill("FFF0DE")),
             El("borders",A("count",1),El("border",El("left"),El("right"),El("top"),El("bottom"),El("diagonal"))),
             El("cellStyleXfs",A("count",1),El("xf",A("fontId",0),A("fillId",0),A("borderId",0),A("numFmtId",0))),
-            El("cellXfs",A("count",16),Cell(0,0),Cell(1,2),Cell(0,5),Cell(2,3,0,"center"),Cell(3,4),
+            El("cellXfs",A("count",18),Cell(0,0),Cell(1,2),Cell(0,5),Cell(2,3,0,"center"),Cell(3,4),
                 Cell(0,0,1,"right"),Cell(0,0,164,"right"),Cell(0,5,164,"right"),Cell(3,5),Cell(3,4,1,"right"),Cell(3,4,164,"right"),
-                Cell(2,3,1,"right"),Cell(2,3,164,"right"),Cell(4,6),Cell(3,4,165,"right"),Cell(0,0,166,"right")),
+                Cell(2,3,1,"right"),Cell(2,3,164,"right"),Cell(4,6),Cell(3,4,165,"right"),Cell(0,0,166,"right"),
+                Cell(0,0,0,"center"),Cell(0,0,0,"left",1)),
             El("cellStyles",A("count",1),El("cellStyle",A("name","Normal"),A("xfId",0),A("builtinId",0))));
     }
 }

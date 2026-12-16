@@ -50,7 +50,10 @@ internal sealed partial class MainForm : Form
     private readonly RoughnessPreview symbolPreview = new RoughnessPreview { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private DemandTemplate? SelectedTemplate => (template.SelectedItem as ReadyVariant)?.Template;
 
-    internal MainForm() : this(new PreferencesStore(PreferencesStore.DefaultPath), new CatalogStore(CatalogStore.DefaultPath)) { }
+    internal MainForm() : this(new PreferencesStore(PreferencesStore.DefaultPath), new CatalogStore(CatalogStore.DefaultPath))
+    {
+        Shown += (_, _) => ScheduleUpdates();
+    }
 
     internal MainForm(PreferencesStore store, CatalogStore catalogStore)
     {
@@ -64,11 +67,11 @@ internal sealed partial class MainForm : Form
         drawingPage = BuildDrawingPage();
         tabs.TabPages.Add(drawingPage);
         var assemblyPage = new AssemblyPage(preferences.PreviewWidth, store.Folder, preferences.LayoutAutosave ?? true,
-            preferences.HideExportColumns);
-        assemblyPage.ExportColumnsChanged += visible =>
+            preferences);
+        assemblyPage.ViewChanged += () =>
         {
-            if (!preferencesAvailable || preferences.HideExportColumns == !visible) return;
-            try { SavePreferences(p => p.HideExportColumns = !visible); }
+            if (!preferencesAvailable) return;
+            try { SavePreferences(assemblyPage.SaveView); }
             catch (Exception ex) { ShowError(ex.Message); }
         };
         assemblyPage.LayoutAutosaveChanged += enabled => SavePreferences(p => p.LayoutAutosave = enabled);
@@ -95,36 +98,29 @@ internal sealed partial class MainForm : Form
             if ((assemblyPage.Busy || assemblyPage.Measuring) && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
-                assemblyPage.CancelAndClose();
+                if (!installOnClose) assemblyPage.CancelAndClose();
             }
             else if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && !assemblyPage.CanClose())
                 e.Cancel = true;
         };
         var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 6, 20, 0) };
         var about = new CommandButton("О программе", style: CommandStyle.Quiet)
-            { Name = "about", CompactGlyph = "\uE946", AccessibleName = "О программе и связь с автором" };
-        updates.Name = "updates";
+            { Name = "about", CompactGlyph = "", IconColor = Blue, AccessibleName = "О программе и связь с автором" };
         var hints = new ToolTip();
-        hints.SetToolTip(about, "О программе и связь с автором (F1)");
-        hints.SetToolTip(updates, updates.Text);
+        BindUpdates(about, hints);
         Disposed += (_, _) => hints.Dispose();
         about.Click += (_, _) => ShowAbout();
-        updates.Click += async (_, _) => await CheckUpdates(true);
         root.Controls.Add(about);
-        root.Controls.Add(updates);
         root.Controls.Add(tabs);
         root.Layout += (_, _) =>
         {
             int header = tabs.DisplayRectangle.Top;
             int available = root.DisplayRectangle.Width - tabs.ItemSize.Width * tabs.TabCount - this.Dp(14);
-            int updateWidth = updates.GetPreferredSize(Size.Empty).Width;
             int aboutWidth = about.GetPreferredSize(Size.Empty).Width;
-            int icon = this.Dp(36);
-            if (updateWidth + aboutWidth > available) updateWidth = icon;
-            if (updateWidth + aboutWidth > available) aboutWidth = icon;
-            int top = root.Padding.Top + (header - updates.Height) / 2;
-            about.SetBounds(root.DisplayRectangle.Right - aboutWidth, top, aboutWidth, updates.Height);
-            updates.SetBounds(about.Left - this.Dp(4) - updateWidth, top, updateWidth, updates.Height);
+            if (aboutWidth > available) aboutWidth = this.Dp(36);
+            int height = this.Dp(34);
+            int top = root.Padding.Top + (header - height) / 2;
+            about.SetBounds(root.DisplayRectangle.Right - aboutWidth, top, aboutWidth, height);
         };
         Controls.Add(root);
 
@@ -159,9 +155,20 @@ internal sealed partial class MainForm : Form
 
     private void ShowAbout()
     {
+        if (!Enabled || IsDisposed || Disposing) return;
         var page=tabs.SelectedTab as AssemblyPage;
-        using var dialog = new AboutDialog(page!=null,page is { Busy:false } ? page.Analyze : null);
-        dialog.ShowDialog(this);
+        using var dialog = new AboutDialog(page!=null,page is { Busy:false } ? page.Analyze : null, updateSession);
+        if (dialog.ShowDialog(this) != DialogResult.OK || !updateSession.Ready) return;
+        var assembly = (AssemblyPage)tabs.TabPages[1];
+        if (assembly.Busy || assembly.Measuring)
+        {
+            ContentDialog.Inform(this, "Обновление готово",
+                "Дождитесь завершения операции со сборкой. После этого выберите установку в окне «О программе».");
+            return;
+        }
+        installOnClose = true;
+        try { Close(); }
+        finally { installOnClose = false; }
     }
 
     private TabPage BuildDrawingPage()
@@ -209,7 +216,8 @@ internal sealed partial class MainForm : Form
     {
         var row = Grid(2, 1);
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        toggle.Width = 44;
         row.Controls.Add(Caption(title, font ?? Section), 0, 0);
         row.Controls.Add(toggle, 1, 0);
         return row;

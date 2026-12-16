@@ -10,35 +10,61 @@ internal enum ComponentKind { Product, Assembly, Part, Body }
 
 // Section order follows ГОСТ Р 2.106-2019, 4.2.3, within each assembly.
 internal enum SpecificationSection { Complexes, Assemblies, Parts, Standard, Other, Materials, Kits }
+internal enum MaterialUnit { Kilograms, CubicMetres, Metres }
 
 // Mass and volume belong to one occurrence. Round only after multiplying by
 // the occurrence count. Both unit preferences in IMassInertiaParam7 are local.
 internal readonly struct MaterialAmount
 {
-    internal readonly double? Kg, M3;
-    internal MaterialAmount(double? kg, double? m3)
+    internal readonly double? Kg, M3, DensityKgM3, Metres;
+    internal MaterialAmount(double? kg, double? m3, double? densityKgM3 = null, double? metres = null)
     {
         Kg = kg is > 0 and < double.PositiveInfinity ? kg : null;
         M3 = m3 is > 0 and < double.PositiveInfinity ? m3 : null;
+        DensityKgM3 = densityKgM3 is > 0 and < double.PositiveInfinity ? densityKgM3 : null;
+        Metres = metres is > 0 and < double.PositiveInfinity ? metres : null;
     }
 
-    internal static MaterialAmount FromModel(double? mass, int massUnits, double? volume, int lengthUnits)
+    internal static MaterialAmount FromModel(double? mass, int massUnits, double? volume, int lengthUnits,
+        double? density = null)
     {
-        double? kg = massUnits switch { 0 => mass / 1000, 1 => mass, 2 => mass * 1000, _ => null };
+        double? kg = massUnits switch { 0 => .001, 1 => 1, 2 => 1000, _ => null };
         double? m3 = lengthUnits switch
         {
-            0 => volume / 1e6, 1 => volume / 1e9, 2 => volume / 1e3, 3 => volume, _ => null
+            0 => 1e-6, 1 => 1e-9, 2 => .001, 3 => 1, _ => null
         };
-        return new MaterialAmount(kg, m3);
+        return new MaterialAmount(mass * kg, volume * m3, density * kg / m3);
     }
 
-    internal string Format(int count, bool volume)
+    // Rebuilding a projection can change the last digits of a calculated
+    // density without changing the material or the solid.
+    internal bool SameDensity(MaterialAmount other) => DensityKgM3==other.DensityKgM3 ||
+        DensityKgM3 is double a && other.DensityKgM3 is double b && Math.Abs(a-b)<.000001;
+
+    internal double? Value(MaterialUnit unit) => unit switch
     {
-        if ((volume ? M3 : Kg) is not double value) return "н/д";
-        double total = value * count;
-        return (total < 1e-9 ? "<0,000000001" : total.ToString(total < .001 ? "0.#########" :
-            volume ? "0.######" : "0.####", System.Globalization.CultureInfo.GetCultureInfo("ru-RU")))
-            + (volume ? " м³" : " кг");
+        MaterialUnit.Metres => Metres,
+        MaterialUnit.CubicMetres => M3,
+        _ => Kg
+    };
+
+    internal static string Label(MaterialUnit unit) => unit switch
+    {
+        MaterialUnit.Metres => "м",
+        MaterialUnit.CubicMetres => "м³",
+        _ => "кг"
+    };
+
+    internal static string Number(double? total, string unit) => total is not double value ? "н/д" :
+        value is >0 and <1e-9 ? "<0,000000001" : value.ToString(value < .001 ? "0.#########" :
+            unit=="кг" ? "0.####" : "0.######", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
+
+    internal string Format(int count, bool volume) => Format(count,volume ? MaterialUnit.CubicMetres : MaterialUnit.Kilograms);
+
+    internal string Format(int count, MaterialUnit unit)
+    {
+        string label = Label(unit);
+        return Value(unit) is double value ? Number(value*count,label)+" "+label : "н/д";
     }
 }
 
@@ -51,7 +77,7 @@ internal sealed class ComponentRow
     internal RoundBlank? Blank;
     internal FlangeBlank? Flange;
     internal bool HasBends = true;
-    internal bool FlangePart => Spec.Sheet && (!Sheet || !HasBends) &&
+    internal bool FlangePart => !RolledShell && Spec.Sheet && (!Sheet || !HasBends) &&
         Regex.IsMatch(Name, @"\bфлан(?:ец|цы)\b", RegexOptions.IgnoreCase);
     internal bool PrepareBlank;
     internal bool FromSolid => Rectangle || ProfileKey != null || Blank!=null && PrepareBlank;
@@ -64,7 +90,9 @@ internal sealed class ComponentRow
     internal bool MissingLink;
     internal bool ReportProblem => Problem.Length!=0 && (MissingLink || !Purchased && Section!=SpecificationSection.Materials);
     internal string Dimensions = "", PreviewProblem = "";
+    internal string[] SheetIssues = Array.Empty<string>();
     internal double? TubeLengthMm;
+    internal double? BarLengthMm;
     internal MaterialAmount Amount;
     internal int[] PartPath = Array.Empty<int>();
     internal int PartReference;
@@ -92,12 +120,23 @@ internal sealed class ComponentRow
         SpecificationSection.Materials => "Материалы",
         _ => "Комплекты"
     };
-    internal string FullMaterial => Purchased && !(Kind == ComponentKind.Body && Spec.Pipe) ? "" : Material.Replace("$d", " ").Replace("$", "").Replace(";", "\n");
+    internal string FullMaterial => Purchased && !(Kind == ComponentKind.Body && Spec.Pipe) ? "" :
+        (ConfirmedProfile ?? Material).Replace("$d", " ").Replace("$", "").Replace(";", "\n");
     internal string MaterialKey => Regex.Replace(Material, @"\s+", " ").ToUpperInvariant();
+    internal BlankKind SupplyKind => Section == SpecificationSection.Materials
+        ? BlankTypes.MaterialKind(Name,Material,BodyName) : BlankKind.Unknown;
+    internal MaterialUnit Measure(bool volume) => SupplyKind switch
+    {
+        BlankKind.Hose => MaterialUnit.Metres,
+        BlankKind.Insulation => MaterialUnit.CubicMetres,
+        _ => volume ? MaterialUnit.CubicMetres : MaterialUnit.Kilograms
+    };
+    internal string SupplyKey => SupplyKind + "\0" + (Material.Length != 0 ? MaterialKey :
+        SupplyKind != BlankKind.Unknown && Name.Length != 0 ? Name.Trim().ToUpperInvariant() : Key);
     internal bool SameSupply(ComponentRow other) => Section == SpecificationSection.Materials &&
-        (this == other || Material.Length != 0 && MaterialKey == other.MaterialKey);
+        other.Section == SpecificationSection.Materials && (this == other || SupplyKey == other.SupplyKey);
     internal string CountText(int count, bool volume) =>
-        Section == SpecificationSection.Materials ? Amount.Format(count, volume) : count.ToString();
+        Section == SpecificationSection.Materials ? Amount.Format(count, Measure(volume)) : count.ToString();
     internal ComponentKind Kind;
     internal string FileName = "", Name = "", Problem = "", BodyName = "";
     private string marking = "";
@@ -112,9 +151,31 @@ internal sealed class ComponentRow
     internal string Material
     {
         get => material;
-        set { material = value.Trim(); Spec = new ProductMaterial(material); }
+        set
+        {
+            material = value.Trim();
+            Spec = new ProductMaterial(material);
+            ConfirmedProfile = null;
+            ProfileIssue = "";
+        }
     }
     internal ProductMaterial Spec { get; private set; } = new("");
+    internal string? ConfirmedProfile { get; private set; }
+    internal string ProfileIssue { get; private set; } = "";
+    internal string CaptionIssue = "";
+    internal bool AssemblyMachining;
+    internal string StockIssue = "";
+    internal string InvalidOperation = "";
+    internal bool CanRebuild => Kind is ComponentKind.Assembly or ComponentKind.Product &&
+        InvalidOperation.Length!=0 && !MissingLink && FileName.EndsWith(".a3d",StringComparison.OrdinalIgnoreCase);
+    internal void UseConfirmedProfile(ComponentRow body)
+    {
+        ProfileIssue = $"Труба · в детали {Spec.Stock}, геометрия подтверждает материал тела {body.Spec.Stock}. Проверьте свойства детали";
+        ConfirmedProfile = body.Material;
+        Spec = body.Spec;
+    }
+    internal bool RolledShell;
+    internal double? RollDiameter;
     internal void ConfirmFlatMaterial(double depth)
     {
         if (Spec.FlatCandidate) Spec=Spec.Measured(Material,depth);
@@ -138,7 +199,11 @@ internal sealed class ComponentRow
     {
         get
         {
-            if (SourceChanged) return "Есть несохранённые изменения. Сохраните модель и обновите состав перед выгрузкой";
+            if (SourceChanged) return "При чтении были несохранённые изменения. Проверьте модель и обновите состав";
+            if (SupplyKind == BlankKind.Hose && !Amount.Metres.HasValue)
+                return "Не определена длина рукава или шланга. Проверьте свойство «Длина профиля».";
+            if (SupplyKind == BlankKind.Insulation && !Amount.M3.HasValue)
+                return "Не определён объём утеплителя. Проверьте свойства модели.";
             if (PurchaseIssue != "") return PurchaseIssue;
             if (FeatureProblem.Length != 0) return FeatureProblem;
             if (IsItem && Name.IndexOf("нерж",StringComparison.OrdinalIgnoreCase)>=0 && Regex.IsMatch(Name,@"\bнерж",RegexOptions.IgnoreCase) &&
@@ -146,6 +211,7 @@ internal sealed class ComponentRow
                 return "В названии «нерж», в материале "+Spec.Grade+". Уточните марку.";
             if (Spec.Thickness is double t && ModelThickness is double actual && Math.Abs(t - actual) > 0.0001)
                 return $"Материал {ProductMaterial.Mm(t)} мм, модель {ProductMaterial.Mm(actual)} мм";
+            if (StockIssue.Length>0) return StockIssue;
             if (Blank!=null && !PrepareBlank) return BlankHint;
             if (FlatIssue != "") return FlatIssue;
             if (CanDxf && Spec.Thickness == null) return "Не определена толщина листа";
@@ -156,6 +222,7 @@ internal sealed class ComponentRow
     }
     internal int Embodiment, Quantity = 1;
     internal long Stamp;
+    internal string? SourceDigest;
     internal DateTime FileTime;
     internal bool IsItem => !Purchased && Section != SpecificationSection.Materials &&
         (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
@@ -182,13 +249,15 @@ internal sealed class ComponentRow
         _ when Section == SpecificationSection.Standard => "Стандартное изделие",
         _ when Section == SpecificationSection.Materials => "Материал",
         ComponentKind.Assembly => "Подсборка",
+        _ when RolledShell => "Обечайка",
         ComponentKind.Body => "Тело",
         _ when Sheet => "Листовая",
         _ => "Деталь"
     };
     internal string Status => ReportProblem ? Problem :
-        Purchased ? PurchaseIssue : Section == SpecificationSection.Materials ? "" : HasBodies ? "Несколько тел" :
+        Purchased ? PurchaseIssue : Section == SpecificationSection.Materials ? Warning : HasBodies ? "Несколько тел" :
         Warning.Length != 0 ? Warning :
+        RolledShell ? RollDiameter is double d ? "Обечайка · внутренний Ø" + ProductMaterial.Mm(d) + " мм" : "Обечайка" :
         Flange!=null ? Flange.Description :
         Blank!=null && PrepareBlank ? Blank.Description :
         Rectangle ? "Пластина БЧ · прямоугольник проверен" :
@@ -206,7 +275,8 @@ internal sealed class ComponentRow
     // Equal planar contours can come from different thicknesses of the same
     // material. Include the measured stock before aggregating occurrences.
     internal string Key => SourceKey + (Section == SpecificationSection.Materials
-        ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}")
+        ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}") +
+            (Amount.Metres.HasValue ? FormattableString.Invariant($"\0{Amount.Metres:R}") : "")
         : Spec.MeasuredSheet ? "\0" + Spec.StockKey : "");
 }
 
@@ -228,11 +298,20 @@ internal sealed class ComponentNode
     internal int InParent => Instances / (Parent?.Instances ?? 1);
     internal readonly List<ComponentNode> Children = new();
     internal string Path => Parent == null ? Item.Description : Parent.Path + "  ›  " + Item.Description;
+
+    // Bodies and local components have no independent file. The latter use
+    // "owner|local name" as an internal key, never as a path passed to CAD.
+    internal ComponentNode ModelOwner => Parent != null && (Item.Kind == ComponentKind.Body || Item.FileName.Contains("|"))
+        ? Parent.ModelOwner : this;
+    internal string OpenModelCaption => ModelOwner != this ? "Открыть исходную модель в КОМПАСе" :
+        Item.Kind == ComponentKind.Part ? "Открыть деталь в КОМПАСе" :
+        Item.Kind == ComponentKind.Assembly ? "Открыть подсборку в КОМПАСе" : "Перейти к сборке в КОМПАСе";
 }
 
 internal sealed partial class AssemblyComposition
 {
     internal readonly SheetGeometryCache Flats = new();
+    internal readonly ComponentInspections Inspections = new();
     private readonly Dictionary<string, ComponentRow> byKey = new(StringComparer.OrdinalIgnoreCase);
     internal readonly List<ComponentRow> Rows = new();
     internal ComponentRow Product => Rows[0];
@@ -243,14 +322,15 @@ internal sealed partial class AssemblyComposition
     // pieces of insulation). Keep their previews distinct, but sum the stock.
     internal MaterialAmount MaterialTotal(ComponentRow selected)
     {
-        double? kg = 0, m3 = 0;
+        double? kg = 0, m3 = 0, metres = 0;
         foreach (var row in Rows.Where(r => r.Section == SpecificationSection.Materials))
         {
             if (!row.SameSupply(selected)) continue;
             kg += row.Amount.Kg * row.Quantity;
             m3 += row.Amount.M3 * row.Quantity;
+            metres += row.Amount.Metres * row.Quantity;
         }
-        return new MaterialAmount(kg, m3);
+        return new MaterialAmount(kg, m3, metres:metres);
     }
 
     internal ComponentNode Root { get; private set; } = null!;
@@ -266,6 +346,8 @@ internal sealed partial class AssemblyComposition
             existing.Quantity += instances;
             if (row.Problem.Length > 0) existing.Problem = row.Problem;
             existing.MissingLink |= row.MissingLink;
+            existing.AssemblyMachining |= row.AssemblyMachining;
+            if (existing.StockIssue.Length==0) existing.StockIssue=row.StockIssue;
             existing.Unfold &= row.Unfold;
             if (existing.Blank?.Key != row.Blank?.Key || existing.ProfileKey != row.ProfileKey || existing.Rectangle != row.Rectangle ||
                 existing.NoDrawing != row.NoDrawing && (existing.Plate != null || row.Plate != null))
@@ -299,6 +381,15 @@ internal sealed partial class AssemblyComposition
 
     internal void ExplainMissingLinks()
     {
+        foreach (var owner in Rows.Where(r=>r.CanRebuild))
+            owner.Problem="Ошибка в модели · "+owner.InvalidOperation+". Проверить → Перестроить сборку";
+        foreach (var node in UniqueComponents)
+        {
+            var owner=node.Parent!.Item;
+            if (node.Item.Kind==ComponentKind.Body && node.Item.Problem=="Ошибка в модели" && owner.CanRebuild)
+                node.Item.Problem="Ошибка родительской сборки "+owner.ExportMarking+" · "+owner.InvalidOperation+
+                    ". Выгрузка приостановлена до перестроения";
+        }
         // Visit propagates the owner's error to its embedded bodies. Distinguish
         // this from a failed tube measurement without claiming the link is the only cause.
         var missing=Rows.Where(r=>r.MissingLink).ToArray();
@@ -314,7 +405,7 @@ internal sealed partial class AssemblyComposition
             var links=node.Children.SelectMany(Explain).Distinct().ToArray();
             if (links.Length==0) return links;
             string hint=". Проверьте связи · "+string.Join(", ",links.Take(3));
-            if (node.Item.Problem=="Ошибка в модели") node.Item.Problem+=hint;
+            if (node.Item.Problem=="Ошибка в модели" || node.Item.CanRebuild) node.Item.Problem+=hint;
             foreach (var child in node.Children)
                 if (child.Item.Kind==ComponentKind.Body && child.Item.Problem=="Ошибка в модели")
                     child.Item.Problem="Ошибка родительской сборки или детали"+hint;
@@ -327,20 +418,29 @@ internal sealed partial class AssemblyComposition
     {
         if (Complete!=this)
         {
-            Complete.CheckCurrent(current);
+            try { Complete.CheckCurrent(current); }
+            catch { ForgetGeometry(); throw; }
             current=current.ExceptBranches(Omitted);
         }
+        if (!current.Inspections.Clean) ForgetGeometry();
         if (Reference != current.Reference || Rows.Count != current.Rows.Count ||
             !Rows.All(row => current.byKey.TryGetValue(row.Key, out var other) &&
                 row.Quantity == other.Quantity && row.Stamp == other.Stamp && row.FileTime == other.FileTime &&
+                (row.SourceDigest == null || other.SourceDigest == null || row.SourceDigest == other.SourceDigest) &&
                 row.BodyId == other.BodyId && row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
+                row.ConfirmedProfile == other.ConfirmedProfile && row.CaptionIssue == other.CaptionIssue &&
+                row.AssemblyMachining == other.AssemblyMachining && row.StockIssue == other.StockIssue &&
+                row.RolledShell == other.RolledShell && row.RollDiameter == other.RollDiameter &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
                 row.HasBends == other.HasBends && row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
-                row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold && row.TubeLengthMm == other.TubeLengthMm))
+                row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold &&
+                row.TubeLengthMm == other.TubeLengthMm && row.BarLengthMm == other.BarLengthMm &&
+                (!row.Spec.Billet || row.Amount.Kg == other.Amount.Kg) &&
+                row.Amount.SameDensity(other.Amount)))
         {
-            Flats.Forget();
+            ForgetGeometry();
             throw new UserInputException("Сборка или её компоненты изменились. Обновите состав и проверьте выбор.");
         }
     }
@@ -366,10 +466,19 @@ internal sealed class ExportChoice
 internal sealed class ExportResult
 {
     internal CuttingDxf? Preview;
+    internal bool? HasFolds => Preview?.Geometry.Any(c => c.Style == CuttingDxf.Fold);
     internal string StockSummary = "", StockDetails = "";
     internal PreviewMesh? Solid, Changes;
     internal string TubeComparison = "";
     internal readonly List<KompasAssembly.BendLocation> Bends = new();
+    private BendRules.Report? bendReport;
+    internal BendRules.Report BendReport(ComponentRow row) => bendReport ??= new BendRules.Report(row, this);
+    internal string[] CheckBends(ComponentRow row) => BendReport(row).Messages;
+    internal string PlateWarning = "";
+    internal bool FromPreviewStore, SourceUnfolded;
+    internal ExportOptions FlatOptions;
+    internal string[] CheckSheet(ComponentRow row) => PlateWarning.Length == 0 ? CheckBends(row) :
+        CheckBends(row).Concat(new[] { PlateWarning }).ToArray();
     internal string Dimensions = "";
     internal readonly List<string> Files = new(), Errors = new(), Notes = new(), Warnings = new();
     internal string Summary => string.Join(" · ", Files.Select(Path.GetExtension)
@@ -425,14 +534,14 @@ internal static class ExportFiles
     {
         string stem = Path.Combine(folder, Stem(row));
         string path = stem;
-        for (int i = 2; File.Exists(path + ".igs") || File.Exists(path + ".dxf") || File.Exists(path + ".frw"); i++)
+        for (int i = 1; File.Exists(path + ".igs") || File.Exists(path + ".dxf") || File.Exists(path + ".frw"); i++)
             path = stem + " (" + i + ")";
         return path;
     }
 
     // Never hand a user file to a converter. Publish only a completed file,
     // with an atomic no-replace move even if another export won the race.
-    internal static void Write(ExportResult result, string path, Action<string> convert)
+    internal static void Write(ExportResult result, string path, Action<string> convert, Action? beforePublish = null)
     {
         string ext = Path.GetExtension(path);
         string temp = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N") + ext);
@@ -441,11 +550,11 @@ internal static class ExportFiles
             convert(temp);
             if (ext == ".igs") CheckIges(temp);
             if (new FileInfo(temp).Length == 0) throw new InvalidDataException("Получен пустой файл.");
+            beforePublish?.Invoke();
             File.Move(temp, path);
             result.Files.Add(path);
         }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception error)
+        catch (Exception error) when (error is not (OperationCanceledException or AssemblySourceException))
         {
             result.Errors.Add(Label(ext) + " — " + error.Message);
         }

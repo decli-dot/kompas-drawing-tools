@@ -289,6 +289,11 @@ internal sealed class Preferences
     [DataMember(Order = 13, EmitDefaultValue = false)] public int PreviewWidth { get; set; }
     [DataMember(Order = 14, EmitDefaultValue = false)] public bool? LayoutAutosave { get; set; }
     [DataMember(Order = 15, EmitDefaultValue = false)] public bool HideExportColumns { get; set; }
+    [DataMember(Order = 16, EmitDefaultValue = false)] public bool AssemblySummary { get; set; }
+    [DataMember(Order = 17, EmitDefaultValue = false)] public bool AssemblyVolume { get; set; }
+    [DataMember(Order = 18, EmitDefaultValue = false)] public bool AssemblyDetails { get; set; }
+    [DataMember(Order = 19, EmitDefaultValue = false)] public bool? AssemblyPreview { get; set; }
+    [DataMember(Order = 20, EmitDefaultValue = false)] public string? AssemblyParameters { get; set; }
     // Fingerprint of the file we read. Never serialized or transferred.
     internal string Snapshot { get; set; } = "";
     internal void EnableInsertion()

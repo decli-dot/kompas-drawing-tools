@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -16,22 +17,32 @@ internal static class InterfaceStyle
         "AppsUseLightTheme", 1) == 0;
     private static readonly Color SystemAccent = ReadAccent();
 
-    internal static Color Canvas => Tone(0xF3F4F6, 0x202020, SystemColors.Control);
-    internal static Color Surface => Tone(0xFDFDFE, 0x2B2B2B, SystemColors.Window);
-    internal static Color Subtle => Tone(0xF6F7F9, 0x303030, SystemColors.Control);
-    internal static Color Input => Tone(0xFFFFFF, 0x373737, SystemColors.Window);
-    internal static Color Ink => Tone(0x1B1B1B, 0xF5F5F5, SystemColors.WindowText);
-    internal static Color Muted => Tone(0x555B63, 0xC6C6C6, SystemColors.WindowText);
+    internal static Color Canvas => Tone(0xF6F8FA, 0x202124, SystemColors.Control);
+    internal static Color Surface => Tone(0xFFFFFF, 0x252629, SystemColors.Window);
+    internal static Color Subtle => Tone(0xEFF3F7, 0x303237, SystemColors.Control);
+    internal static Color Input => Tone(0xFFFFFF, 0x34383F, SystemColors.Window);
+    internal static Color Ink => Tone(0x172331, 0xF1F3F7, SystemColors.WindowText);
+    internal static Color Muted => Tone(0x526376, 0xBAC4CF, SystemColors.WindowText);
     internal static Color Disabled => Tone(0x70747B, 0xA4A4A4, SystemColors.GrayText);
-    internal static Color Border => Tone(0xDDDFE2, 0x484848, SystemColors.WindowFrame);
-    internal static Color InputBorder => Tone(0xBFC3C9, 0x606060, SystemColors.WindowText);
+    internal static Color Border => Tone(0xDCE2E9, 0x41454B, SystemColors.WindowFrame);
+    internal static Color InputBorder => Tone(0xC0CAD5, 0x555E67, SystemColors.WindowText);
     internal static Color Accent => SystemInformation.HighContrast ? SystemColors.Highlight : SystemAccent;
     internal static Color OnAccent => SystemInformation.HighContrast ? SystemColors.HighlightText : Dark ? Color.Black : Color.White;
     internal static Color Selection => Accent;
     internal static Color SelectionInk => OnAccent;
     internal static Color Error => Tone(0xA4262C, 0xFF99A4, SystemColors.WindowText);
+    internal static Color BendError => Tone(0xCE202A, 0xFF636D, SystemColors.WindowText);
     internal static Color Warning => Tone(0x925400, 0xFFCD80, SystemColors.WindowText);
     internal static Color Preview => Surface;
+    internal static Color Blue => Tone(0x0564BA, 0x86C6FF, SystemColors.Highlight);
+    internal static Color Primary => Tone(0x0868BC, 0x186ABB, SystemColors.Highlight);
+    internal static Color OnPrimary => SystemInformation.HighContrast ? SystemColors.HighlightText : Color.White;
+    internal static Color SelectedRow => Tone(0xEAF4FF, 0x193D5C, SystemColors.Highlight);
+    internal static Color SelectedInk => SystemInformation.HighContrast ? SystemColors.HighlightText : Ink;
+    internal static Color Positive => Tone(0x057354, 0x68DBB3, SystemColors.WindowText);
+    internal static Color Tube => Tone(0x006C86, 0x61D6F3, SystemColors.WindowText);
+    internal static Color Shell => Tone(0xAA376B, 0xF499C6, SystemColors.WindowText);
+    internal static Color Violet => Tone(0x7041BE, 0xC0AAFF, SystemColors.WindowText);
 
     private static readonly string TextFamily = FamilyOr("Segoe UI Variable Text", "Segoe UI");
     private static readonly string DisplayFamily = FamilyOr("Segoe UI Variable Display Semibold", "Segoe UI Semibold");
@@ -43,6 +54,72 @@ internal static class InterfaceStyle
     internal static readonly Font Title = new Font(DisplayFamily, 21f);
     internal static readonly Font Icons = new Font(IconFamily, 12f);
     internal static readonly Icon? AppIcon = Icon.ExtractAssociatedIcon(typeof(InterfaceStyle).Assembly.Location);
+
+    // A point font on Framework 4.8 is measured at the desktop DPI. Keep a
+    // shared set of the six UI fonts per monitor scale, including custom paint.
+    private static readonly Font[] DesktopFonts = { Body, Small, Strong, Section, Title, Icons };
+    private static readonly int DesktopDpi = ReadDesktopDpi();
+    private static readonly Dictionary<int, Font[]> Fonts = new() { [DesktopDpi] = DesktopFonts };
+
+    private static int ReadDesktopDpi()
+    {
+        using var graphics = Graphics.FromHwnd(IntPtr.Zero);
+        return (int)Math.Round(graphics.DpiY);
+    }
+
+    private static Font[] FontsFor(int dpi)
+    {
+        if (!Fonts.TryGetValue(dpi, out var fonts))
+            Fonts[dpi] = fonts = Array.ConvertAll(DesktopFonts, font =>
+                new Font(font.FontFamily, font.SizeInPoints * dpi / 72f, font.Style, GraphicsUnit.Pixel));
+        return fonts;
+    }
+
+    internal static Font UiFont(this Control control, Font design)
+    {
+        int dpi = control.Dp(96);
+        if (dpi == DesktopDpi) return design;
+        int index = Array.IndexOf(DesktopFonts, design);
+        return index < 0 ? design : FontsFor(dpi)[index];
+    }
+
+    internal static void FitFonts(Control root, bool initial = false)
+    {
+        int dpi = root.Dp(96);
+        if (initial && dpi == DesktopDpi) return;
+        var target = FontsFor(dpi);
+        Font Match(Font font)
+        {
+            foreach (var set in Fonts.Values)
+                for (int i = 0; i < set.Length; ++i)
+                    if (ReferenceEquals(set[i], font)) return target[i];
+            return font;
+        }
+        void Apply(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                // Only retarget fonts explicitly supplied by our theme. The
+                // framework manages inherited and already rescaled fonts.
+                var font = Match(child.Font);
+                if (!ReferenceEquals(child.Font, font)) child.Font = font;
+                if (child is DataGridView grid)
+                {
+                    // WinForms can return a merged copy of the style.
+                    var cells = grid.DefaultCellStyle;
+                    cells.Font = Match(cells.Font);
+                    grid.DefaultCellStyle = cells;
+                    var header = grid.ColumnHeadersDefaultCellStyle;
+                    header.Font = Match(header.Font);
+                    grid.ColumnHeadersDefaultCellStyle = header;
+                }
+                if (child.HasChildren) Apply(child);
+            }
+        }
+        Apply(root);
+        root.PerformLayout();
+        root.Invalidate(true);
+    }
 
     private static string FamilyOr(string name, string fallback)
     {
@@ -85,7 +162,7 @@ internal static class InterfaceStyle
         return Color.FromArgb(Mix(background.R, foreground.R), Mix(background.G, foreground.G), Mix(background.B, foreground.B));
     }
 
-    internal static int Dp(this Control control, int value) => (int)Math.Round(value * control.DeviceDpi / 96d);
+    internal static int Dp(this Control control, int value) => DisplayScale.Pixels(value, DisplayScale.Dpi(control));
 
     internal static Color Behind(Control control)
     {
@@ -107,15 +184,34 @@ internal static class InterfaceStyle
         return path;
     }
 
-    internal static TableLayoutPanel Grid(int columns, int rows) => new TableLayoutPanel
+    internal static TableLayoutPanel Grid(int columns, int rows)
     {
-        ColumnCount = columns, RowCount = rows, Dock = DockStyle.Fill, Margin = Padding.Empty
-    };
+        var grid = new TableLayoutPanel
+        {
+            ColumnCount = columns, RowCount = rows, Dock = DockStyle.Fill, Margin = Padding.Empty
+        };
+        // An implicit AutoSize track can retain the previous layout's size after scaling.
+        if (columns == 1) grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        if (rows == 1) grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        return grid;
+    }
 
     internal static void Rows(TableLayoutPanel layout, params int[] heights)
     {
+        layout.RowStyles.Clear();
         foreach (int height in heights)
             layout.RowStyles.Add(height == 0 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
+    }
+
+    // .NET Framework scales the last absolute column from the space left by
+    // the other columns. Preserve its design width even in a narrow window.
+    internal static void FixedLastColumn(TableLayoutPanel layout, int width)
+    {
+        var style = new ColumnStyle(SizeType.Absolute, width);
+        layout.ColumnStyles.Add(style);
+        void Fit(object? sender, EventArgs args) => style.Width = layout.Dp(width);
+        layout.SizeChanged += Fit;
+        layout.DpiChangedAfterParent += Fit;
     }
 
     internal static ComboBox Choice(bool editable = false) => new ComboBox
@@ -143,7 +239,6 @@ internal static class InterfaceStyle
         form.BackColor = Canvas;
         form.ForeColor = Ink;
         form.Icon = AppIcon;
-        form.AutoScaleDimensions = new SizeF(96, 96);
         form.AutoScaleMode = AutoScaleMode.Dpi;
         form.ClientSize = client;
         form.MinimumSize = minimum;
@@ -152,18 +247,56 @@ internal static class InterfaceStyle
             int value = Dark && !SystemInformation.HighContrast ? 1 : 0;
             DwmSetWindowAttribute(form.Handle, 20, ref value, sizeof(int));
         };
-        form.Load += (_, _) =>
+        form.Load += ScaleLayout;
+        void ScaleLayout(object? sender, EventArgs e)
         {
-            var area = Screen.FromControl(form.Owner ?? form).WorkingArea;
-            form.MinimumSize = new Size(Math.Min(form.MinimumSize.Width, area.Width), Math.Min(form.MinimumSize.Height, area.Height));
+            form.Load -= ScaleLayout;
+            // The constructor builds the entire layout in 96 DPI units. Setting
+            // this earlier scales the empty form and leaves fixed rows unscaled.
+            form.AutoScaleDimensions = new SizeF(96, 96);
+            form.PerformAutoScale();
+            FitWindow(true);
+            // WinForms applies the suggested rectangle after DpiChanged returns.
+            form.DpiChanged += (_, _) => form.BeginInvoke(new Action(() => FitWindow(false)));
+        }
+        void FitWindow(bool initial)
+        {
+            if (form.IsDisposed || form.Disposing) return;
+            FitFonts(form, initial);
+            var area = Screen.FromControl(initial ? form.Owner ?? form : form).WorkingArea;
+            form.MinimumSize = new Size(Math.Min(form.Dp(minimum.Width), area.Width), Math.Min(form.Dp(minimum.Height), area.Height));
+            if (form.WindowState != FormWindowState.Normal) return;
             form.Size = new Size(Math.Min(form.Width, area.Width), Math.Min(form.Height, area.Height));
+            if (initial && form.StartPosition is FormStartPosition.CenterScreen or FormStartPosition.CenterParent)
+            {
+                var bounds = form.StartPosition == FormStartPosition.CenterParent && form.Owner != null ? form.Owner.Bounds : area;
+                form.Location = new Point(bounds.Left + (bounds.Width - form.Width) / 2, bounds.Top + (bounds.Height - form.Height) / 2);
+            }
             form.Location = new Point(Math.Max(area.Left, Math.Min(form.Left, area.Right - form.Width)),
                 Math.Max(area.Top, Math.Min(form.Top, area.Bottom - form.Height)));
-        };
+        }
     }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    // DataGridView owns two separate native windows. The form's dark title
+    // bar and the grid's background colour do not theme those scroll bars.
+    internal static void ThemeScrollBar(ScrollBar bar)
+    {
+        if (!Dark) return;
+        void Apply(object? sender, EventArgs args)
+        {
+            if (bar.IsHandleCreated)
+                SetWindowTheme(bar.Handle, SystemInformation.HighContrast ? null : "DarkMode_Explorer", null);
+        }
+        bar.HandleCreated += Apply;
+        bar.SystemColorsChanged += Apply;
+        Apply(null, EventArgs.Empty);
+    }
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr window, string? app, string? classes);
 }
 
 internal static class Glyph

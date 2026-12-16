@@ -7,7 +7,11 @@ namespace KompasDrawingTools;
 
 internal sealed class ProductMaterial
 {
-    private static readonly Regex Prefix = new(@"^(Лист|Труба)(?!\p{L})", RegexOptions.IgnoreCase);
+    private static readonly Regex Prefix = new(@"^(Лист|Труба|Круг|Пруток\s+круглый)(?!\p{L})", RegexOptions.IgnoreCase);
+    private static readonly Regex BilletPrefix = new(@"^изделие(?:\s*[-‐‑–—]\s*|\s+)заготовка\b", RegexOptions.IgnoreCase);
+    internal static bool BilletField(string name) => BilletPrefix.Match(name) is { Success:true } m && m.Length==name.Length;
+    internal static string BilletMaterial(string description) =>
+        BilletPrefix.IsMatch(description) ? description : ("Изделие-заготовка "+description).Trim();
     private static readonly Regex Size = new(
         @"(?<![\p{L}\d.,])\d+(?:[.,]\d+)?(?:\s*[хx×*]\s*\d+(?:[.,]\d+)?){0,2}(?![\p{L}\d])",
         RegexOptions.IgnoreCase);
@@ -21,10 +25,13 @@ internal sealed class ProductMaterial
         RegexOptions.IgnoreCase);
     internal bool FlatCandidate { get; }
     internal bool MeasuredSheet { get; }
-    internal bool CheckBody => Sheet || Pipe || FlatCandidate;
+    internal bool Billet { get; }
+    internal bool CheckBody => Sheet || Pipe || RoundBar || FlatCandidate;
     internal bool Sheet { get; }
     internal bool Pipe { get; }
     internal bool RoundPipe { get; }
+    internal bool RoundBar { get; }
+    internal double? SectionAreaMm2 { get; }
     internal double? OuterDiameter { get; }
     internal double? WallThickness { get; }
     internal string Stock { get; } = "";
@@ -34,8 +41,11 @@ internal sealed class ProductMaterial
     internal string StockKey { get; } = "";
     internal string ShortName => (Stock + " " + Grade).Trim();
     internal static string Mm(double value) => value.ToString("0.###", Ru);
-    internal static string Dimension(double mm) =>
-        Math.Round(mm, 1, MidpointRounding.AwayFromZero).ToString("0.0", Ru);
+    // Use the same decimal midpoint for displayed and checked distances, even
+    // when subtracting CAD coordinates gives e.g. 24.94999999999999 mm.
+    internal static double RoundDimension(double mm) =>
+        (double)Math.Round((decimal)mm, 1, MidpointRounding.AwayFromZero);
+    internal static string Dimension(double mm) => RoundDimension(mm).ToString("0.0", Ru);
 
     // For a straight, axis-aligned part without a profile property, identify
     // the two transverse dimensions. A short sleeve may be wider than it is long.
@@ -44,20 +54,36 @@ internal sealed class ProductMaterial
 
     internal double? AxialMillimeters(double x, double y, double z, bool turned = false)
     {
+        if (RoundBar && OuterDiameter is double diameter)
+            return RoundLength(x,y,z,diameter,true);
         if (!Pipe || !Stock.Contains("х")) return null;
         var size = Stock.Substring("Труба ".Length).Split('х');
         if (!double.TryParse(size[0], NumberStyles.AllowDecimalPoint, Ru, out double a) ||
             !double.TryParse(size.Length == 2 ? size[0] : size[1], NumberStyles.AllowDecimalPoint, Ru, out double b))
             return null;
+        if (RoundPipe) return RoundLength(x,y,z,a,turned);
         bool Fits(double u, double v) => Math.Abs(u - a) < .001 && Math.Abs(v - b) < .001;
         var extents = new[] { x, y, z };
         for (int i = 0; i < 3; i++)
         {
             double u = extents[(i + 1) % 3], v = extents[(i + 2) % 3];
             if (extents[i] > 0 && (Fits(u, v) || Fits(v, u))) return extents[i];
-            // A thread can turn the entire length below the stock diameter.
-            if (turned && RoundPipe && u > 0 && u < a && Math.Abs(u - v) < .001 &&
-                extents[i] > 0 && Math.Abs(extents[i] - u) >= .001) return extents[i];
+        }
+        return null;
+    }
+
+    // A short sleeve can be wider than it is long. A turned shaft can be
+    // smaller than the nominal stock along its entire length.
+    private static double? RoundLength(double x,double y,double z,double diameter,bool turned)
+    {
+        var extents = new[] { x,y,z };
+        for (int i=0; i<3; i++)
+        {
+            double u=extents[(i+1)%3], v=extents[(i+2)%3];
+            if (!(extents[i]>0 && u>0 && v>0)) continue;
+            if (Math.Abs(u-diameter)<.001 && Math.Abs(v-diameter)<.001 ||
+                turned && u<diameter && Math.Abs(u-v)<.001 && Math.Abs(extents[i]-u)>=.001)
+                return extents[i];
         }
         return null;
     }
@@ -84,6 +110,13 @@ internal sealed class ProductMaterial
         // KOMPAS stores a fraction as $d<stock and standard>;<grade and standard>$.
         // In plain material designations the grade can precede the dimensions.
         string raw = Regex.Replace(material.Replace("$d", " ").Replace("$", ""), @"\s+", " ").Trim();
+        // A purchased/previously made blank can itself be named "Лист…" or
+        // "Труба…". Its caption must never trigger contour recognition.
+        if (BilletPrefix.IsMatch(raw))
+        {
+            Billet=true;
+            return;
+        }
         var prefix = Prefix.Match(raw);
         if (!prefix.Success)
         {
@@ -91,10 +124,25 @@ internal sealed class ProductMaterial
             return;
         }
         Sheet = prefix.Value.Equals("Лист", StringComparison.OrdinalIgnoreCase);
-        Pipe = !Sheet;
+        Pipe = prefix.Value.Equals("Труба", StringComparison.OrdinalIgnoreCase);
+        RoundBar = !Sheet && !Pipe;
         string body = raw.Substring(prefix.Length).Trim();
         string[] parts = body.Split(';');
         string first = Standard.Replace(parts[0], "").Trim();
+        if (RoundBar)
+        {
+            Stock = "Круг";
+            var match = Regex.Match(first, @"^[Ø⌀Фф]?\s*(\d+(?:[.,]\d+)?)(?![\d.,])");
+            if (match.Success && double.TryParse(match.Groups[1].Value.Replace('.',','),NumberStyles.AllowDecimalPoint,
+                Ru,out double diameter) && diameter>0 && diameter<double.PositiveInfinity)
+            {
+                OuterDiameter=diameter;
+                SectionAreaMm2=Math.PI*diameter*diameter/4;
+                Stock+=" "+Mm(diameter);
+            }
+            Grade=parts.Length>1 ? Standard.Replace(parts[1],"").Trim() : first.Substring(match.Length).Trim();
+            return;
+        }
         var matches = Size.Matches(first).Cast<Match>().ToList();
         var size = matches.FirstOrDefault(m => Regex.IsMatch(m.Value, "[хХxX×*]"))
             ?? (Sheet ? matches.FirstOrDefault() : null);
@@ -124,7 +172,18 @@ internal sealed class ProductMaterial
                 RoundPipe = hasDiameter && hasWall &&
                     wall > 0 && diameter > 2 * wall &&
                     (dimensions.Length == 2 || dimensions.Length == 3 && Read(2, out double length) && length > diameter);
-                if (RoundPipe) (OuterDiameter,WallThickness)=(diameter,wall);
+                if (RoundPipe)
+                {
+                    (OuterDiameter,WallThickness)=(diameter,wall);
+                    SectionAreaMm2=Math.PI*wall*(diameter-wall);
+                }
+                else if (dimensions.Length==3 && hasDiameter && hasWall && Read(2,out double tWall) &&
+                    tWall>0 && Math.Min(diameter,wall)>2*tWall)
+                {
+                    // Nominal rectangular hollow section before corner radii.
+                    SectionAreaMm2=2*tWall*(diameter+wall-2*tWall);
+                    WallThickness=tWall;
+                }
                 if (RoundPipe && dimensions.Length == 3)
                 {
                     dimensions = dimensions.Take(2).ToArray();

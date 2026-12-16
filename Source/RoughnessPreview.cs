@@ -59,7 +59,9 @@ internal sealed class RoughnessPreview : Control
         const float labelStart = 30;
         float markStart = labelStart + labelWidth + 8;
         float symbolWidth = markStart + (brackets ? 43 : 0);
-        float scale = System.Math.Min(1.55f, System.Math.Min((Width - 28) / symbolWidth, (Height - 14) / 38f));
+        float scale = System.Math.Min(1.55f * this.Dp(96) / 96,
+            System.Math.Min((Width - this.Dp(28)) / symbolWidth, (Height - this.Dp(14)) / 38f));
+        if (scale <= 0) return;
         g.TranslateTransform((Width - symbolWidth * scale) / 2f, (Height - 32 * scale) / 2f);
         g.ScaleTransform(scale, scale);
 

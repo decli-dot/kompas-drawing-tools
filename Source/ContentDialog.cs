@@ -7,12 +7,12 @@ namespace KompasDrawingTools;
 
 internal sealed class ContentDialog : Form
 {
-    internal ContentDialog(string title, string message, string? action, string? alternative = null)
+    internal ContentDialog(string title, string message, string? action, string? alternative = null, string? closeText = null)
     {
         int width = alternative == null ? 465 : 530;
-        var measured = TextRenderer.MeasureText(message, Body, new Size(width - 60, int.MaxValue),
+        var measured = TextRenderer.MeasureText(message, Body, new Size(this.Dp(width - 60), int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
-        int bodyHeight = Math.Max(38, Math.Min(240, measured.Height + 12));
+        int bodyHeight = Math.Max(38, Math.Min(240, (int)Math.Ceiling(measured.Height * 96d / this.Dp(96)) + 12));
         Configure(this, title, new Size(width, 63 + bodyHeight + 68), new Size(310, 160));
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -34,7 +34,7 @@ internal sealed class ContentDialog : Form
             ForeColor = Ink, Font = Body, Text = message, AccessibleName = title
         };
         // Keep the safe initial button. Tab must also reach the end of long messages.
-        body.TabStop = measured.Height > bodyHeight - 8;
+        body.TabStop = measured.Height > this.Dp(bodyHeight - 8);
         body.ScrollBars = body.TabStop ? ScrollBars.Vertical : ScrollBars.None;
         if (body.TabStop) body.BorderStyle = BorderStyle.FixedSingle;
         body.KeyDown += (_, e) =>
@@ -46,7 +46,7 @@ internal sealed class ContentDialog : Form
             BackColor = Subtle, ColumnCount = action == null ? 1 : alternative == null ? 2 : 3,
             RowCount = 1, Padding = new Padding(20, 12, 20, 12) };
         grid.Controls.Add(footer, 0, 2);
-        var close = new CommandButton(action == null ? "Закрыть" : "Отмена",
+        var close = new CommandButton(closeText ?? (action == null ? "Закрыть" : "Отмена"),
             style: action == null ? CommandStyle.Accent : CommandStyle.Standard)
             { DialogResult = DialogResult.Cancel, Dock = DockStyle.Fill };
         if (action != null)

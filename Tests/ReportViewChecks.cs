@@ -1,0 +1,214 @@
+using System;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
+using System.Windows.Forms;
+using System.Xml.Linq;
+using KompasDrawingTools;
+
+internal static partial class Program
+{
+    private static void CheckReportView(string folder)
+    {
+        CheckMaterialUnits();
+        var product=new ComponentRow {Kind=ComponentKind.Product,Marking="Т.01",Name="Изделие"};
+        var batch=new ProductionBatch(product);
+        var amount=new MaterialAmount(.002,.0002,7850);
+        var plate=new ComponentRow { Kind=ComponentKind.Part,Marking="Т.01.01",Name="Пластина",
+            Sheet=true,Unfold=true,Material="Лист 2;Ст3",Quantity=2,Amount=amount };
+        var flat=new CuttingDxf();
+        flat.Line(0,0,100,0);flat.Line(100,0,100,60);flat.Line(100,60,0,60);flat.Line(0,60,0,0);
+        flat.Circle(10,10,4);
+        var first=new ProductionItem(plate);
+        first.SetLayout(new ExportResult { Preview=flat });
+        batch.Items.Add(first);
+        var pipe=new ComponentRow {Kind=ComponentKind.Body,Marking="Т.01.02",Name="Труба",NoDrawing=true,
+            Material="Труба 40х3",TubeLengthMm=4100,Quantity=1,Amount=amount};
+        batch.Items.Add(new ProductionItem(pipe));
+        batch.Items.Add(new ProductionItem(pipe.ForBranch(1)));
+        foreach (int n in new[]{1,3})
+        {
+            batch.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part,Standard=true,Name="Болт М8",Quantity=n }));
+            batch.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Body,Name="Краска",SectionName="Материалы",
+                Material="Краска",Amount=amount,Quantity=n }));
+        }
+        batch.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part,Name="Люк",SectionName="Прочие изделия",Quantity=2 }));
+        batch.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part,Name="БРС Камлок A-200",SectionName="Прочие изделия",Quantity=3 }));
+        batch.PlanStock(new ProductionOptions { Formats=new[]{new SheetFormat("",110,115)} },default);
+        var reports=new ProductionReports(batch,default);
+        var bent=reports.Lines[first];
+        var tube=reports.Lines[batch.Items[1]];
+        Check(reports.Sheets.Count==2 && reports.Locations[bent].Count==2 && reports.Blanks.Count==2 &&
+            reports.Lines[batch.Items[2]]==tube && tube.Quantity==2 && tube.Sources.Count==2 &&
+            reports.Tubes.Count>0 && reports.Tubes.Sum(t=>t.Items.Length)==2,"One detail can belong to multiple sheets or bodies");
+        Check(Math.Abs(reports.Groups[0].Mass!.Value-2*.006*.002*7850)<1e-10 &&
+            Math.Abs(reports.Mass!.Value-2*(tube.MassKg!.Value+bent.MassKg!.Value))<1e-10 &&
+            reports.Groups[3].Rows.Single().Quantity==4 && reports.Groups[4].Quantity==5 &&
+            reports.Groups[5].Rows.Single().Quantity==.008,"Full quantity, blank mass and supply units");
+        var files=new ExportResult();
+        reports.WriteExcel(folder,false,files,default);
+        reports.WriteExcel(folder,true,files,default);
+        Check(files.Files.Count==2 && files.Errors.Count==0,"Unable to write both workbooks");
+        XNamespace ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        XDocument Doc(ZipArchive book,string path)
+        {
+            using var stream=book.GetEntry("xl/"+path+".xml")!.Open();
+            return XDocument.Load(stream);
+        }
+        string Names(ZipArchive book)=>string.Join(",",Doc(book,"workbook").Descendants(ns+"sheet").Select(e=>(string)e.Attribute("name")!));
+        using (var book=new ZipArchive(File.OpenRead(files.Files[0]),ZipArchiveMode.Read))
+        {
+            Check(Names(book)=="Заготовки,Листы,Трубы" && book.Entries.Count(e=>e.FullName.StartsWith("xl/media/"))==
+                reports.Sheets.Count+reports.Tubes.Count && Doc(book,"worksheets/sheet1").Descendants(ns+"filterColumn").Count()==5,
+                "Blank book must contain both layouts and keep D/G filters");
+        }
+        using (var book=new ZipArchive(File.OpenRead(files.Files[1]),ZipArchiveMode.Read))
+        {
+            var sheet=Doc(book,"worksheets/sheet1");
+            Check(Names(book)=="Потребность,Комплектация" && !book.Entries.Any(e=>e.FullName.StartsWith("xl/media/")) &&
+                Math.Abs(double.Parse(sheet.Descendants(ns+"v").Last().Value,CultureInfo.InvariantCulture)-reports.Mass!.Value)<1e-9 &&
+                Doc(book,"worksheets/sheet2").Root!.Value.Contains("Краска"),"PDO contains totals and supplies only");
+        }
+        using var window=TestWindow(1050,560);
+        var panel=new ReportView(reports);
+        T Field<T>(string name)=>(T)typeof(ReportView).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(panel)!;
+        window.Controls.Add(panel);
+        window.Show();
+        panel.SwitchTo(ReportTab.Blanks);
+        var table=Field<DataGridView>("grid");
+        Check(table.ColumnCount==7 && table.Rows.Count==2 && Field<ComboBox>("picker").Items.Count==2 &&
+            Field<ReportDiagram>("drawing").Visible && Field<Label>("type").Text==BlankIcons.Caption(BlankKind.Plate) &&
+            Field<BlankKind>("selectedKind")==BlankKind.Plate && Field<CommandButton>("sheets").Icon==Symbol.Sheets,
+            "The BOM must open with a live left-hand preview and the standard plate symbol");
+        Field<CommandButton>("after").PerformClick();
+        Field<CommandButton>("locate").PerformClick();
+        Check(Field<ComboBox>("picker").SelectedIndex==1 && table.Rows.Count==1,"Jump to a non-first sheet");
+        int sheetIndex=-1,partIndex=-1;
+        panel.EditLayout+=(plan,index,cut)=>{sheetIndex=index;partIndex=cut;};
+        Field<CommandButton>("edit").PerformClick();
+        Check(sheetIndex==1 && partIndex==0,"Editor must open on selected sheet and part");
+        var edits=reports.Plan.Edits=new SheetEdits(reports.Plan) {ActiveSheet=sheetIndex,ActiveParts=new[]{partIndex}};
+        var original=edits.Current(1).Parts[0];
+        double offset=original.Shape.W<90?10:0;
+        Check(edits.Move(1,0,offset,10-offset,0,out _),"Expected room to move the selected blank");
+        var moved=reports.WithLayout(reports.Plan);
+        panel.RefreshLayout(moved);
+        var cut=edits.Current(1).Parts[0];
+        Check(table.CurrentRow.Cells["coords"].Value.Equals(ProductMaterial.Mm(cut.X+5)+" / "+ProductMaterial.Mm(cut.Y+5))
+            && moved.Locations[bent].Count==2 && moved.Mass==reports.Mass,"Refresh placement and retain BOM after manual edit");
+        var afterEdit=new ExportResult();
+        moved.WriteExcel(folder,false,afterEdit,default);
+        using (var book=new ZipArchive(File.OpenRead(afterEdit.Files.Single()),ZipArchiveMode.Read))
+        {
+            var coordinates=Doc(book,"worksheets/sheet2").Descendants(ns+"c")
+                .Where(c=>c.Element(ns+"v")!=null).GroupBy(c=>((string)c.Attribute("r")!)[0])
+                .ToDictionary(g=>g.Key,g=>double.Parse(g.Last().Element(ns+"v")!.Value,CultureInfo.InvariantCulture));
+            Check(Math.Abs(coordinates['D']-cut.X-5)<1e-8 && Math.Abs(coordinates['E']-cut.Y-5)<1e-8,
+                "The workbook must use the same updated position as the preview");
+        }
+        Field<CommandButton>("locate").PerformClick();
+        Check(table.CurrentRow.Tag==bent,"Return to selected blank");
+        table.CurrentCell=table[1,1];
+        Check(Field<Label>("position").Text==tube.Detail && Field<BlankKind>("selectedKind")==BlankKind.RoundTube &&
+            Field<Label>("type").Text=="Круглая труба" && table.CurrentRow.Cells["detail"].ToolTipText.Contains("Круглая труба"),
+            "Preview and type symbol must follow the new row");
+        Field<CommandButton>("locate").PerformClick();
+        Field<CommandButton>("locate").PerformClick();
+        Check(table.CurrentRow.Tag==tube,"A non-first row must survive a round trip through its layout");
+        Field<CommandButton>("tubes").PerformClick();
+        Check(table.RowCount>0 && table.Columns.Contains("coords"),"Tube detail list");
+        panel.SwitchTo(ReportTab.Pdo);
+        Field<ListBox>("groups").SelectedIndex=3;
+        Check(!Field<ReportDiagram>("drawing").Visible && table.RowCount==1 && table.Rows[0].Cells[0].Value.Equals("Болт М8"),
+            "The purchasing screen must not show cutting diagrams");
+        Check(table.Rows[0].Cells[0].ToolTipText.StartsWith(BlankIcons.Caption(BlankKind.Bolt)) &&
+            table.Rows[0].Cells[0].Style.Padding.Left>0 && table.Rows[0].Cells["unit"].Value.Equals("шт."),
+            "Standard product symbol and unit in PDO");
+        Field<ListBox>("groups").SelectedIndex=4;
+        var camlock=table.Rows.Cast<DataGridViewRow>().Single(r=>r.Tag is Requirement {Kind:BlankKind.Camlock});
+        Check(camlock.Cells[0].ToolTipText.StartsWith("Камлок") && camlock.Cells[0].Style.Padding.Left>0 &&
+            camlock.Cells["unit"].Value.Equals("шт."),"Other products keep their shared symbol and unit in PDO");
+        panel.SwitchTo(ReportTab.Blanks);
+        Check(table.Columns.Contains("coords"),"Switching reports should preserve the layout page");
+        batch.PlanStock(new ProductionOptions(),default);
+        var missed=new ProductionReports(batch,default);
+        Check(missed.Plan.Missed==2 && missed.Groups[0].Missed==2 && missed.Groups[0].Rows.Single().Quantity==null &&
+            missed.Mass==reports.Mass,"Do not turn unplaced parts into purchased sheets");
+        using var noFormat=new ReportView(missed);
+        window.Controls.Add(noFormat);
+        noFormat.BringToFront();
+        noFormat.SwitchTo(ReportTab.Blanks);
+        var control=typeof(ReportView).GetField("sheets",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        ((CommandButton)control.GetValue(noFormat)!).PerformClick();
+        bool configure=false;
+        noFormat.SetFormats+=()=>configure=true;
+        ((CommandButton)typeof(ReportView).GetField("edit",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(noFormat)!).PerformClick();
+        Check(configure,"An empty sheet layout should offer a direct shortcut to configure sheet sizes");
+        batch.Items.Add(new ProductionItem(new ComponentRow {Kind=ComponentKind.Part,Name="Без материала",Quantity=3}));
+        batch.PlanStock(new ProductionOptions(),default);
+        var partial=new ProductionReports(batch,default);
+        Check(partial.Mass==null && partial.Unknown==3 && partial.KnownMass==reports.Mass,
+            "A partial sum must never be reported as the full mass");
+        var mixed=new ProductionBatch(product);
+        var gauge=plate.ForBranch(2);
+        gauge.Material="Лист 1,5×1500×3000;Ст3";
+        var smallPlate=new ProductionItem(gauge);
+        smallPlate.SetLayout(new ExportResult { Preview=flat });
+        mixed.Items.Add(smallPlate);
+        var billet=new ComponentRow { Kind=ComponentKind.Part,Marking="Т.01.03",Name="Ушко",
+            Material=ProductMaterial.BilletMaterial("АБВ.210 Пластина"),Quantity=3,Amount=amount };
+        mixed.Items.Add(new ProductionItem(billet));
+        mixed.PlanStock(new ProductionOptions(),default);
+        var wide=new ProductionReports(mixed,default);
+        using (var view=new ReportView(wide))
+        {
+            window.Controls.Add(view);
+            view.BringToFront();
+            view.SwitchTo(ReportTab.Blanks);
+            var warning=Descendants(view).OfType<Button>().Single(b=>b.Text==StockPlan.FormatNotice);
+            Check(warning.Visible && wide.Sheets.Single().Group.Format=="1500 × 3000","Missing alternate sheet notice");
+            view.SwitchTo(ReportTab.Pdo);
+            Check(warning.Visible && wide.Groups[0].Quantity==1,"PDO should still order the specified sheet");
+        }
+        var books=new ExportResult();
+        wide.WriteExcel(folder,false,books,default);
+        wide.WriteExcel(folder,true,books,default);
+        Check(books.Files.Count==2 && books.Errors.Count==0,"Mixed-stock workbooks");
+        for (int i=0;i<2;i++)
+        {
+            using var book=new ZipArchive(File.OpenRead(books.Files[i]),ZipArchiveMode.Read);
+            var firstPage=Doc(book,"worksheets/sheet1").Root!.Value;
+            var notice=i==0 ? Doc(book,"worksheets/sheet2").Root!.Value : firstPage;
+            Check(firstPage.Contains(billet.Material) && notice.Contains(StockPlan.FormatNotice) &&
+                notice.Contains("1500 × 3000"),"Both Excel reports must include billet material and the format warning");
+        }
+        var longList=new ProductionBatch(product);
+        for (int i=0;i<45;i++)
+            longList.Items.Add(new ProductionItem(new ComponentRow
+            {
+                Kind=ComponentKind.Part,Name="Профиль опоры люка "+i,Marking=$"АБВ.{i:000}",
+                Material="Труба 45х3 ГОСТ 9941-81;08Х18Н10(AISI 304) ГОСТ 5582-75",TubeLengthMm=1200,Amount=amount
+            }));
+        longList.PlanStock(new ProductionOptions(),default);
+        using var many=new ReportView(new ProductionReports(longList,default));
+        window.Controls.Add(many);
+        many.BringToFront();
+        many.SwitchTo(ReportTab.Blanks);
+        var manyRows=(DataGridView)typeof(ReportView).GetField("grid",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(many)!;
+        foreach(int width in new[]{1140,810})
+        {
+            window.ClientSize=new Size(window.Dp(width),window.Dp(580));
+            Application.DoEvents();
+            foreach (int index in new[]{12,21,1,34,0})
+            {
+                manyRows.CurrentCell=manyRows[1,index];
+                Application.DoEvents();
+                Check(manyRows.CurrentRow.Displayed && manyRows.CurrentRow.Index==index,"Selection hidden by newly wrapped rows");
+            }
+        }
+        Console.WriteLine("PASS: in-app report tabs, shared blank symbols, wrapped rows, placement navigation, procurement and Excel parity.");
+    }
+}

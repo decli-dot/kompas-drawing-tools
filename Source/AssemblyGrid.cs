@@ -1,23 +1,126 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using static KompasDrawingTools.InterfaceStyle;
 
 namespace KompasDrawingTools;
 
-internal sealed class AssemblyGrid : DataGridView
+internal sealed class AssemblyGrid : WorkshopGrid
 {
-    private readonly ContextMenuStrip copy = new();
+    internal const string SheetTitle = "Листовые заготовки";
+    internal const string TubeTitle = "Трубные заготовки";
+    private readonly Dictionary<string, DataGridViewColumn[]> groups = new();
+    internal int GroupHeaderHeight { get; private set; }
+    internal int LabelOffset(DataGridViewColumn column) => column.HeaderCell.Tag is string ? GroupHeaderHeight : 0;
+    internal int HeaderPixels(int value) => this.Dp(value);
+    internal int CheckHeight => HeaderPixels(27);
+    internal readonly ContextMenuStrip RowMenu = new();
     internal event Action<string>? CopyFailed;
+    internal event Action<ComponentNode>? OpenModelRequested;
 
     internal AssemblyGrid()
     {
-        copy.Items.Add(new ToolStripMenuItem("Копировать ячейку", null, (_, _) => CopyText(false))
+        var open = new ToolStripMenuItem("Открыть в КОМПАСе", null, (_, _) => OpenCurrentModel())
+            { ShortcutKeyDisplayString = "Ctrl+Enter" };
+        RowMenu.Items.Add(open);
+        RowMenu.Items.Add(new ToolStripSeparator());
+        var copyMark = new ToolStripMenuItem("Копировать обозначение", null, (_, _) =>
+        {
+            if (CurrentRow?.Tag is ComponentNode node) CopyText(node.Item.Marking);
+        });
+        RowMenu.Opening += (_, e) =>
+        {
+            if (CurrentRow?.Tag is not ComponentNode node) { e.Cancel = true; return; }
+            open.Text = node.OpenModelCaption;
+            copyMark.Visible = !Columns["mark"].Visible && node.Item.Marking.Length != 0;
+        };
+        RowMenu.Items.Add(new ToolStripMenuItem("Копировать ячейку", null, (_, _) => CopyText(false))
             { ShortcutKeyDisplayString = "Ctrl+C" });
-        copy.Items.Add(new ToolStripMenuItem("Копировать строку", null, (_, _) => CopyText(true))
+        RowMenu.Items.Add(new ToolStripMenuItem("Копировать строку", null, (_, _) => CopyText(true))
             { ShortcutKeyDisplayString = "Ctrl+Shift+C" });
-        RowTemplate.ContextMenuStrip = copy;
+        RowMenu.Items.Add(copyMark);
+    }
+
+    private void OpenCurrentModel()
+    {
+        if (Enabled && CurrentRow?.Tag is ComponentNode node) OpenModelRequested?.Invoke(node);
+    }
+
+    internal void UpdateHeaderHeight()
+    {
+        groups.Clear();
+        var grouped = Columns.Cast<DataGridViewColumn>().Where(c => c.Visible && c.HeaderCell.Tag is string);
+        foreach (var group in grouped.GroupBy(c => (string)c.HeaderCell.Tag))
+        {
+            var columns = groups[group.Key] = group.ToArray();
+            // A tube may have only threads or only chamfers. Keep the full caption
+            // readable, then restore normal widths when both options return.
+            int titleWidth = TextRenderer.MeasureText(group.Key, this.UiFont(Strong), Size.Empty,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + HeaderPixels(8);
+            int extra = Math.Max(0, titleWidth - columns.Sum(c => c.MinimumWidth));
+            foreach (var column in columns)
+                column.Width = column.MinimumWidth + (extra + columns.Length - 1) / columns.Length;
+        }
+        GroupHeaderHeight = groups.Count > 0 ? HeaderPixels(26) : 0;
+        ColumnHeadersHeight = GroupHeaderHeight == 0 ? HeaderPixels(37) : HeaderPixels(51) + GroupHeaderHeight;
+        Invalidate(new Rectangle(0, 0, Width, ColumnHeadersHeight));
+    }
+
+    // WinForms can still report Displayed=false for the last partly visible
+    // column after a search. Clip the contiguous header span to the viewport.
+    private Rectangle HeaderSpan(DataGridViewColumn first, int width, int height)
+    {
+        int frozen = GetCellDisplayRectangle(0, -1, true).Left;
+        int left = frozen - HorizontalScrollingOffset;
+        foreach (DataGridViewColumn column in Columns)
+        {
+            if (!column.Visible || column.DisplayIndex >= first.DisplayIndex) continue;
+            left += column.Width;
+            if (column.Frozen) frozen += column.Width;
+        }
+        int right = Math.Min(left + width, ClientSize.Width - (VerticalScrollBar.Visible ? VerticalScrollBar.Width : 0));
+        left = Math.Max(left, frozen);
+        return right > left ? Rectangle.FromLTRB(left, 0, right, height) : Rectangle.Empty;
+    }
+
+    internal Rectangle GroupHeaderBounds(string title) => groups.TryGetValue(title, out var columns)
+        ? HeaderSpan(columns[0], columns.Sum(c => c.Width), GroupHeaderHeight) : Rectangle.Empty;
+
+    internal Rectangle OptionHeaderBounds(DataGridViewColumn column) => column.Frozen
+        ? GetCellDisplayRectangle(column.Index, -1, true) : HeaderSpan(column, column.Width, ColumnHeadersHeight);
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (GroupHeaderHeight == 0 || e.ClipRectangle.Top >= ColumnHeadersHeight) return;
+        using var fill = new SolidBrush(Blend(Subtle, Accent, .09f));
+        using var edge = new Pen(Border);
+        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        foreach (string title in groups.Keys)
+        {
+            var band = GroupHeaderBounds(title);
+            if (band.IsEmpty) continue;
+            e.Graphics.FillRectangle(fill, band);
+            e.Graphics.DrawLine(edge, band.Left, band.Bottom-1, band.Right-1, band.Bottom-1);
+            foreach (int x in new[] { band.Left, band.Right - 1 })
+                e.Graphics.DrawLine(edge, x, band.Top, x, ColumnHeadersHeight-1);
+            if (band.Width < HeaderPixels(30)) continue;
+            var font = TextRenderer.MeasureText(title, this.UiFont(Strong), Size.Empty,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + HeaderPixels(8) <= band.Width
+                ? this.UiFont(Strong) : this.UiFont(Small);
+            TextRenderer.DrawText(e.Graphics, title, font, Rectangle.Inflate(band,-HeaderPixels(3),0), Ink, flags);
+        }
+    }
+
+    protected override void OnScroll(ScrollEventArgs e)
+    {
+        base.OnScroll(e);
+        if (GroupHeaderHeight != 0 && e.ScrollOrientation == ScrollOrientation.HorizontalScroll)
+            Invalidate(new Rectangle(0, 0, Width, ColumnHeadersHeight));
     }
 
     protected override void OnCellMouseDown(DataGridViewCellMouseEventArgs e)
@@ -51,17 +154,25 @@ internal sealed class AssemblyGrid : DataGridView
                 return cell.ReadOnly ? "" : cell.Value is true ? "Да" : "Нет";
             return Convert.ToString(cell.Value) ?? "";
         }
+        string RowValue(DataGridViewColumn column)
+        {
+            string value = Value(CurrentRow.Cells[column.Index]);
+            if (column.Name == "name" && !Columns["mark"].Visible && CurrentRow.Tag is ComponentNode node)
+                return (node.Item.Marking + (node.Item.NoDrawing ? " БЧ" : "") + " - " + value).TrimStart(' ', '-');
+            return value;
+        }
         return wholeRow ? string.Join("\t", Columns.Cast<DataGridViewColumn>().Where(c => c.Visible)
-            .OrderBy(c => c.DisplayIndex).Select(c => Value(CurrentRow.Cells[c.Index])
+            .OrderBy(c => c.DisplayIndex).Select(c => RowValue(c)
                 .Replace("\r", "").Replace("\n", " / ").Replace('\t', ' '))) :
             Value(CurrentCell).Replace("\r\n", "\n").Replace("\n", "\r\n");
     }
 
     public override DataObject GetClipboardContent() => new(DataFormats.UnicodeText, CopyValue(false));
 
-    private void CopyText(bool row)
+    private void CopyText(bool row) => CopyText(CopyValue(row));
+
+    private void CopyText(string text)
     {
-        string text = CopyValue(row);
         if (text.Length == 0) return;
         try { Clipboard.SetText(text); }
         catch (ExternalException) { CopyFailed?.Invoke("Буфер обмена занят. Повторите копирование."); }
@@ -69,6 +180,11 @@ internal sealed class AssemblyGrid : DataGridView
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.Enter))
+        {
+            OpenCurrentModel();
+            return true;
+        }
         if (keyData == (Keys.Control | Keys.C) || keyData == (Keys.Control | Keys.Insert) ||
             keyData == (Keys.Control | Keys.Shift | Keys.C))
         {
@@ -80,7 +196,7 @@ internal sealed class AssemblyGrid : DataGridView
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) copy.Dispose();
+        if (disposing) RowMenu.Dispose();
         base.Dispose(disposing);
     }
 }
