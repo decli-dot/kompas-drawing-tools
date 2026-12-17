@@ -78,7 +78,10 @@ internal sealed class DemandFrameMonitor : IDisposable
     private bool OnSave(string name)
     {
         Interlocked.Exchange(ref saveTarget, name);
-        if (pending) CheckFrame(source);
+        // An edit can go straight to Save without reactivating the document.
+        // Check the tracked CDW synchronously, before KOMPAS serializes its pages.
+        if (pending || name?.EndsWith(".cdw", StringComparison.OrdinalIgnoreCase) == true)
+            CheckFrame(source);
         return true;
     }
 
