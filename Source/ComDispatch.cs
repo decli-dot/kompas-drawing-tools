@@ -41,11 +41,13 @@ internal sealed class ComDispatch : IDisposable
     internal static ComDispatch? FromRunningObject(string progId)
     {
         int result = CLSIDFromProgID(progId, out Guid clsid);
+        if (result < 0) SessionDiagnostics.Note($"COM · {progId} · регистрация 0x{result:X8}");
         if (result == InvalidClass || result == ClassNotRegistered)
             return null;
         Marshal.ThrowExceptionForHR(result);
 
         result = GetActiveObject(ref clsid, IntPtr.Zero, out IntPtr unknown);
+        SessionDiagnostics.Note($"COM · {progId} · GetActiveObject 0x{result:X8}");
         if (result == ObjectNotRunning || result == ClassNotRegistered)
             return null;
         Marshal.ThrowExceptionForHR(result);
@@ -176,18 +178,37 @@ internal sealed class ComDispatch : IDisposable
 
     internal int GetInt(string name) => Convert.ToInt32(Get<object>(name), CultureInfo.InvariantCulture);
 
-    private object? Invoke(string name, short flags, object?[] arguments)
+    private object? Invoke(string name, short flags, object?[] arguments) => Invoke(null, name, flags, arguments);
+
+    private object? Invoke(int? knownId, string name, short flags, object?[] arguments)
+    {
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            int id = knownId ?? MemberId(name);
+            var value = InvokeCore(id, name, flags, arguments);
+            SessionDiagnostics.Com(name, start, null, value == null && flags != PropertyPut);
+            return value;
+        }
+        catch (Exception ex)
+        {
+            SessionDiagnostics.Com(name, start, ex, false);
+            throw;
+        }
+    }
+
+    private int MemberId(string name)
     {
         if (memberIds != null && memberIds.TryGetValue(name, out int cached))
-            return Invoke(cached, name, flags, arguments);
+            return cached;
         Guid iidNull = Guid.Empty;
         int result = VTable<GetIdsOfNamesDelegate>(5)(pointer, ref iidNull, new[] { name }, 1, LocaleId, out int id);
         CheckResult(result, name);
         if (memberIds != null) memberIds[name] = id;
-        return Invoke(id, name, flags, arguments);
+        return id;
     }
 
-    private object? Invoke(int id, string name, short flags, object?[] arguments)
+    private object? InvokeCore(int id, string name, short flags, object?[] arguments)
     {
         Guid iidNull = Guid.Empty;
         var parameters = new DISPPARAMS { cArgs = arguments.Length };

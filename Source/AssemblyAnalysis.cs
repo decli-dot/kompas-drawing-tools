@@ -20,6 +20,25 @@ internal sealed class AssemblyAnalysis
     internal readonly List<Model> Models=new();
     internal readonly string Text;
     internal readonly int Affected;
+    internal readonly AssemblyComposition? Assembly;
+    internal readonly AssemblyComposition? Scope;
+    internal readonly Dictionary<ComponentRow, string> Issues = new();
+    internal readonly HashSet<ComponentRow> Failures = new();
+    internal readonly AssemblyWorker? Worker;
+
+    internal AssemblyAnalysis(AssemblyComposition? assembly = null, AssemblyWorker? worker = null)
+    {
+        Assembly = assembly?.Complete;
+        Scope = assembly;
+        if (assembly != null)
+            foreach (var row in assembly.Rows)
+            {
+                if (row.ReportProblem) Failures.Add(row);
+                if (row.Problem.Length > 0) Issues[row] = Clean(row.Problem);
+            }
+        Worker = worker;
+        Text = SessionDiagnostics.Snapshot();
+    }
 
     internal static string Clean(string s)
     {
@@ -33,8 +52,12 @@ internal sealed class AssemblyAnalysis
     internal AssemblyAnalysis(AssemblyComposition? data, IEnumerable<string> operations,
         IEnumerable<(ComponentRow Item,string Text)> errors, IEnumerable<(ComponentRow Item,string Text)> warnings,
         IReadOnlyDictionary<ComponentRow,List<string>> review, IReadOnlyDictionary<ComponentRow,ExportResult> results,
-        Func<ComponentRow,ExportOptions> options, string coverage)
+        Func<ComponentRow,ExportOptions> options, string coverage, AssemblyWorker? worker = null,
+        IReadOnlyDictionary<ComponentRow,string>? measurements = null, bool previousOnly = false)
     {
+        Assembly = previousOnly ? null : data?.Complete;
+        Scope = previousOnly ? null : data;
+        Worker = worker;
         var report=new StringBuilder();
         report.AppendLine($"Анализ сборки · {DateTime.Now:dd.MM.yyyy HH:mm} · приложение {SupportMail.Version}");
         report.AppendLine($"Windows {Environment.OSVersion.Version} · CLR {Environment.Version} · процесс {IntPtr.Size*8} бит");
@@ -43,10 +66,15 @@ internal sealed class AssemblyAnalysis
         if (data==null || data.Rows.Count==0)
         {
             report.AppendLine("Состав не прочитан. Проверьте подключение к КОМПАСу и активный документ.");
-            Text=report.ToString();
+            Text=report.AppendLine().Append(SessionDiagnostics.Snapshot()).ToString();
             return;
         }
+        if (previousOnly) report.AppendLine("Последнее чтение не завершено. Ниже приведён предыдущий состав. Модели из него не предлагаются для отправки.");
+        var tree = data.Complete;
         report.AppendLine("Изделие · "+Clean(data.Product.Description));
+        if (tree.SourceState.Length > 0) report.AppendLine(tree.SourceState);
+        if (tree.SourceNotice.Length > 0) report.AppendLine("Блокировка выгрузки · "+Clean(tree.SourceNotice));
+        report.AppendLine($"Всего с учётом скрытых ветвей {tree.Rows.Count - 1} · потеряно связей {tree.Rows.Count(r=>r.MissingLink)} · из кэша {tree.Inspections.Hits} · результатов выгрузки {results.Count}");
         report.AppendLine($"Позиций {data.Rows.Count-1} · исключено {data.Excluded} · DXF {data.Rows.Count(r=>r.CanDxf)} · IGES {data.Rows.Count(r=>r.CanIges)}");
         var failures=errors.ToLookup(e=>e.Item,e=>e.Text);
         var notices=warnings.ToLookup(e=>e.Item,e=>e.Text);
@@ -63,8 +91,9 @@ internal sealed class AssemblyAnalysis
             }
             if (row.MissingLink) Add("Связи",row.Problem.Length==0 ? "Не найден связанный файл" : row.Problem);
             if (row.ReportProblem) Add("Модель",row.Problem);
-            if (row.SourceChanged) Add("Актуальность","Есть несохранённые изменения");
+            if (row.SourceChanged) Add("Актуальность","КОМПАС вернул Changed. Состояние на диске может отличаться от открытой модели.");
             if (row.FlatIssue!="") Add("Контур",row.FlatIssue);
+            if (measurements != null && measurements.TryGetValue(row,out var measure)) Add("Габариты",measure);
             if (row.FeatureProblem!="") Add("IGES",row.FeatureProblem);
             if (row.Blank!=null && !row.PrepareBlank) Add("Настройки",row.BlankHint);
             var item=new ProductionItem(row);
@@ -82,6 +111,16 @@ internal sealed class AssemblyAnalysis
             foreach (var reason in notices[row]) Add("Предупреждение",reason);
             if (issues.Count==0) continue;
 
+            if (!previousOnly)
+            {
+                Issues[row] = string.Join("\n", issues.Select(i => i.Value + " · " + i.Key));
+                if (row.ReportProblem || row.PreviewProblem.Length != 0 || row.SheetIssues.Length > 0 ||
+                    row.FlatIssue.Length > 0 || row.FeatureProblem.Length > 0 || failures[row].Any() ||
+                    saved?.Errors.Count > 0 || measurements?.ContainsKey(row) == true ||
+                    found?.Any(note => !note.StartsWith(StockPlan.FormatNotice,StringComparison.Ordinal)) == true ||
+                    row.CaptionIssue.Length > 0)
+                    Failures.Add(row);
+            }
             Affected++;
             foreach (string stage in issues.Values.Distinct())
                 counts[stage]=counts.TryGetValue(stage,out int n) ? n+1 : 1;
@@ -114,22 +153,22 @@ internal sealed class AssemblyAnalysis
                 details.AppendLine("  Сверьте проектную толщину с материалом и телом.");
             // A body from an A3D is not a standalone part. Never suggest its
             // parent assembly, a transitive dependency or a guessed file.
-            if (row.Kind is ComponentKind.Part or ComponentKind.Body && !row.MissingLink &&
+            if (!previousOnly && row.Kind is (ComponentKind.Part or ComponentKind.Body) && !row.MissingLink &&
                 !row.SourceChanged && row.FileTime!=default && IsPartPath(row.FileName) && paths.Add(row.FileName))
                 Models.Add(new Model(row.FileName,$"[{Affected}] {Clean(row.Description)}",row.FileTime));
         }
         report.AppendLine($"Позиций с замечаниями {Affected} · по этапам (позиция может повторяться)");
         foreach (var pair in counts.OrderByDescending(p=>p.Value)) report.AppendLine($"  {pair.Key} · {pair.Value}");
         if (Affected==0) report.AppendLine("Для перечисленных этапов замечания по позициям не зарегистрированы.");
-        Text=report.Append(details).ToString();
+        if (Affected > 0) report.AppendLine("Замечания по позициям").Append(details);
+        Text=report.AppendLine().Append(SessionDiagnostics.Snapshot()).ToString();
     }
 
     private static bool IsPartPath(string path) => Regex.IsMatch(path,@"^[A-Za-z]:[\\/][^:|*?""<>]+\.m3d$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) && !path.Contains(@"\..\");
 
-    internal static ReportAttachment[] Attach(ReportAttachment[] current,string report,Model[] selected)
+    internal static void VerifyModels(Model[] selected)
     {
-        var files=ReportAttachment.WithAnalysis(current,report);
         foreach (var file in selected)
         {
             if (!IsPartPath(file.Path) || !File.Exists(file.Path) ||
@@ -137,9 +176,5 @@ internal sealed class AssemblyAnalysis
                 File.GetLastWriteTimeUtc(file.Path)!=file.Time)
                 throw new UserInputException("Файл детали изменён или недоступен. Обновите состав и повторите анализ.");
         }
-        var updated=ReportAttachment.Add(files,selected.Select(f=>f.Path).ToArray());
-        if (selected.Any(f=>File.GetLastWriteTimeUtc(f.Path)!=f.Time))
-            throw new UserInputException("Во время чтения модель изменилась. Повторите анализ.");
-        return updated;
     }
 }

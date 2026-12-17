@@ -294,6 +294,7 @@ internal sealed class Preferences
     [DataMember(Order = 18, EmitDefaultValue = false)] public bool AssemblyDetails { get; set; }
     [DataMember(Order = 19, EmitDefaultValue = false)] public bool? AssemblyPreview { get; set; }
     [DataMember(Order = 20, EmitDefaultValue = false)] public string? AssemblyParameters { get; set; }
+    [DataMember(Order = 21, EmitDefaultValue = false)] public List<DesignationTemplate>? Designations { get; set; }
     // Fingerprint of the file we read. Never serialized or transferred.
     internal string Snapshot { get; set; } = "";
     internal void EnableInsertion()

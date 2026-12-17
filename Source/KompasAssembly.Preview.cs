@@ -88,8 +88,7 @@ internal sealed partial class KompasAssembly
     {
         const string changed = "Обновите состав для просмотра этой модели.";
         if (doc.GetInt("Reference") != tree.Reference) throw new UserInputException(changed);
-        using var model = As(doc, "IKompasDocument3D1");
-        using var main = model.RequireObject("MainTopPart");
+        using var main = ReadAssemblyRoot(doc, token);
         void Locate(ComDispatch part, int depth)
         {
             token.ThrowIfCancellationRequested();

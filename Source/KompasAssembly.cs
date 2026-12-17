@@ -84,7 +84,7 @@ internal sealed partial class KompasAssembly : IDisposable
         catch (COMException ex) when (AssemblyUnavailableException.Disconnected(ex)) { return false; }
     }
 
-    internal AssemblyComposition OpenAssembly(string file, CancellationToken token)
+    internal AssemblyComposition OpenAssembly(string file, CancellationToken token, bool readOnly = true, bool forPackage = false)
     {
         string path = Path.GetFullPath(file);
         if (!path.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
@@ -93,14 +93,15 @@ internal sealed partial class KompasAssembly : IDisposable
         application.Set("Visible", true);
         using var docs = application.RequireObject("Documents");
         using var existing = docs.GetObject("Item", path);
-        using var doc = existing != null && existing.GetBool("Visible") ? existing.Retain() :
-            OpenModelFile(docs, path, readOnly: true);
+        bool reuse = existing != null && existing.GetBool("Visible");
+        SessionDiagnostics.Note($"Открытие A3D · документ найден {existing != null} · видим {reuse} · запрошен ReadOnly={readOnly}");
+        using var doc = reuse ? existing!.Retain() : OpenModelFile(docs, path, readOnly, token);
         if (doc.GetInt("DocumentType") != AssemblyType || !doc.GetBool("Visible") ||
             !path.Equals(doc.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("КОМПАС вернул другой документ.");
         if (!doc.GetBool("Active")) doc.Set("Active", true);
         if (!doc.GetBool("Active")) throw new UserInputException("Не удалось активировать сборку в КОМПАСе.");
-        var data = Read(token, null, existing == null);
+        var data = Read(token, null, !reuse, forPackage);
         if (data.Reference != doc.GetInt("Reference")) throw new UserInputException("Активный документ изменился.");
         return data;
     }
@@ -127,14 +128,17 @@ internal sealed partial class KompasAssembly : IDisposable
     internal AssemblyComposition Read(CancellationToken token, AssemblyComposition? previous = null) =>
         Read(token, previous, false);
 
-    private AssemblyComposition Read(CancellationToken token, AssemblyComposition? previous, bool justOpened)
+    internal AssemblyComposition ReadPackage(CancellationToken token) => Read(token, null, false, forPackage: true);
+
+    private AssemblyComposition Read(CancellationToken token, AssemblyComposition? previous, bool justOpened, bool forPackage = false)
     {
         using var doc = ActiveAssembly();
         bool dirtyAtStart = doc.GetBool("Changed");
+        SessionDiagnostics.Note($"Чтение A3D · запуск {justOpened} · Changed={dirtyAtStart} · ReadOnly={doc.GetBool("ReadOnly")} · комплект КД {forPackage}");
         using var docs = application.RequireObject("Documents");
         var modified = ModifiedFiles(docs, token);
-        using var model = As(doc, "IKompasDocument3D1");
-        using var top = model.RequireObject("MainTopPart");
+        SessionDiagnostics.Note($"Документов {docs.GetInt("Count")} · с изменениями {modified.Count}");
+        using var top = ReadAssemblyRoot(doc, token);
         var composition = new AssemblyComposition { Reference = doc.GetInt("Reference") };
         using var properties = As(application, "IPropertyMng");
         using var material = Property(properties, doc, 9d);
@@ -145,7 +149,9 @@ internal sealed partial class KompasAssembly : IDisposable
         using var billet = optional.Billet;
         composition.Inspections.Clean = !dirtyAtStart && !doc.GetBool("Changed") && modified.Count == 0;
         var reuse = previous?.Reference == composition.Reference ? previous.Complete.Inspections : null;
-        Visit(top, null, composition, new[] { material, section, format }, length, billet, Array.Empty<int>(), token, reuse);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        Visit(top, null, composition, new[] { material, section, format }, length, billet, Array.Empty<int>(), token, reuse, forPackage);
+        SessionDiagnostics.Note($"Обход дерева · {timer.ElapsedMilliseconds} мс · позиций {composition.Rows.Count} · исключено {composition.Excluded} · повторное использование {composition.Inspections.Hits}");
         if (!doc.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Обновите состав.");
         // Warn as soon as the tree is displayed. The exporter still checks the
         // live source again just before each file is written.
@@ -332,7 +338,8 @@ internal sealed partial class KompasAssembly : IDisposable
     }
 
     private void Visit(ComDispatch sourcePart, ComponentNode? parent, AssemblyComposition composition,
-        ComDispatch[] fields, ComDispatch? length, ComDispatch? billet, int[] path, CancellationToken token, ComponentInspections? previous)
+        ComDispatch[] fields, ComDispatch? length, ComDispatch? billet, int[] path, CancellationToken token,
+        ComponentInspections? previous, bool forPackage)
     {
         token.ThrowIfCancellationRequested();
         if (parent?.Depth >= 100) throw new UserInputException("Слишком много уровней вложенности сборок. Проверьте ссылки.");
@@ -381,6 +388,14 @@ internal sealed partial class KompasAssembly : IDisposable
         else if (parent != null && !string.Equals(Path.GetExtension(source), detail ? ".m3d" : ".a3d",
                      StringComparison.OrdinalIgnoreCase)) row.Problem = "Нужна модель КОМПАСа";
         if (!local && File.Exists(source)) row.FileTime = File.GetLastWriteTimeUtc(source);
+        // An M3D is a single file in the package. Inspecting its individual
+        // solids for stock and flat patterns can take minutes on wire meshes.
+        // Assembly bodies still need their IDs and creating operations below.
+        if (forPackage && detail)
+        {
+            composition.Add(row, parent);
+            return;
+        }
         if (parent != null && (row.Purchased || row.Section == SpecificationSection.Materials))
         {
             if (row.SupplyKind == BlankKind.Hose) ReadHoseLength(part,row,length);
@@ -471,7 +486,7 @@ internal sealed partial class KompasAssembly : IDisposable
         for (int i = 0; i < count; i++)
         {
             using var child = parts.RequireObject("Part", i);
-            Visit(child, node, composition, fields, length, billet, path.Concat(new[] { i }).ToArray(), token, previous);
+            Visit(child, node, composition, fields, length, billet, path.Concat(new[] { i }).ToArray(), token, previous, forPackage);
         }
     }
 
@@ -519,10 +534,13 @@ internal sealed partial class KompasAssembly : IDisposable
             var solids = feature.GetById(2010, "ResultBodies");
             foreach (var solid in Objects(solids))
             {
+                token.ThrowIfCancellationRequested();
                 using var body = As(solid, "IBody7");
                 if (!body.GetBool("IsSolid")) continue;
                 var bodyRow = ReadBody(body, row, fields[0]);
                 if (!detail || solids is Array { Length: > 1 }) ReadFields(body, bodyRow, fields);
+                if (!detail && !bodyRow.Purchased && bodyRow.Section != SpecificationSection.Materials)
+                    bodyRow.CreatedByEasySteel = CreatedByEasySteel(body);
                 bool multiple=solids is Array { Length: > 1 };
                 if (detail && !multiple && row.Material.Length==0) row.Material=bodyRow.Material;
                 if (bodyRow.SupplyKind == BlankKind.Hose)
@@ -597,6 +615,26 @@ internal sealed partial class KompasAssembly : IDisposable
         }
         if (bodies.Count>0 && (BendRules.MetalSheet(row) || bodies.Any(BendRules.MetalSheet)))
             ReadRolledShells(part,row,bodies,detail);
+    }
+
+    private bool CreatedByEasySteel(ComDispatch body)
+    {
+        try
+        {
+            using var feature = As(body, "IFeature7");
+            // ksMultiTree returns the operations of this particular solid in order.
+            // Keep library operations intact. A later EasySteel cut or hole must
+            // never turn a solid made by a different operation into a steel part.
+            using var history = Objects(feature.GetOptional("SubFeatures", 1, true, false)).GetEnumerator();
+            if (!history.MoveNext()) return false;
+            using var creator = As(history.Current, "IUserParameters");
+            string name = (creator.GetOptional("LibraryName") as string ?? "").Trim();
+            if (name.Equals("EasySteel", StringComparison.OrdinalIgnoreCase)) return true;
+            string file = creator.GetOptional("LibraryFileName") as string ?? "";
+            return string.Equals(Path.GetFileName(file), "EasySteel.rtw", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (COMException ex) when (!AssemblyUnavailableException.Shared(ex)) { return false; }
+        catch (InvalidCastException) { return false; }
     }
 
     private ComponentRow ReadBody(ComDispatch body, ComponentRow owner, ComDispatch material)

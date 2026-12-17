@@ -1,6 +1,6 @@
-# Run from a Windows session with KOMPAS-3D v23 already open.
+# Use a running v23 instance, or pass -PrivateCad to start a dedicated one.
 [CmdletBinding()]
-param()
+param([switch]$PrivateCad)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
@@ -19,13 +19,16 @@ try {
     $screens = ".\Tests\bin\Release\ui-$version"
     Invoke-CheckedCommand 'dotnet' @('build', '.\Source\KompasDrawingTools.csproj', '-c', 'Release')
     Invoke-CheckedCommand 'dotnet' @('build', '.\Tests\KompasDrawingTools.Checks.csproj', '-c', 'Release')
-    $processes = Get-Process -Name KOMPAS -ErrorAction Stop
-    $versions = @($processes | ForEach-Object { $_.MainModule.FileVersionInfo.FileVersion })
-    if ($versions.Count -ne 1 -or $versions[0] -notmatch '^23\.') { throw 'Run one instance of KOMPAS-3D v23.' }
-    Write-Output "KOMPAS $versions"
+    if (-not $PrivateCad) {
+        $processes = Get-Process -Name KOMPAS -ErrorAction Stop
+        $versions = @($processes | ForEach-Object { $_.MainModule.FileVersionInfo.FileVersion })
+        if ($versions.Count -ne 1 -or $versions[0] -notmatch '^23\.') { throw 'Run one instance of KOMPAS-3D v23.' }
+        Write-Output "KOMPAS $versions"
+    }
     $hash = (Get-FileHash -LiteralPath $tested -Algorithm SHA256).Hash
     Invoke-CheckedCommand $checks @('--builder-ui', $screens)
-    Invoke-CheckedCommand $checks @('--release-cad')
+    if ($PrivateCad) { Invoke-CheckedCommand $checks @('--release-cad-private') }
+    else { Invoke-CheckedCommand $checks @('--release-cad') }
     foreach ($file in $tested, $built) {
         if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hash) {
             throw 'The EXE changed during the test run.'

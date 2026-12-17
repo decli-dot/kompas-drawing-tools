@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using static KompasDrawingTools.InterfaceStyle;
@@ -78,8 +79,43 @@ internal sealed partial class IssueDialog
         return group;
     }
 
-    internal Task AddAttachmentsAsync(string[] paths) => paths.Length==0 ? Task.CompletedTask :
-        AddFilesAsync(current=>ReportAttachment.Add(current,paths));
+    internal Task AddAttachmentsAsync(string[] paths) => paths.Length==0 ? Task.CompletedTask : AddPrivateFiles(paths);
+
+    private async Task<bool> AddPrivateFiles(string[] paths, string? analysis = null, AssemblyAnalysis.Model[]? inspected = null)
+    {
+        var models = paths.Where(SupportModels.IsModel).ToArray();
+        var other = paths.Where(p => !SupportModels.IsModel(p)).ToArray();
+        var names = new SupportText();
+        names.Include(privateNames);
+        bool added = await AddFilesAsync(current =>
+        {
+            if (other.Any(p => Path.GetExtension(p).ToLowerInvariant() is ".kdtkey" or ".kdtmap" or ".dpapi" or ".zip" or ".rar" or ".7z" or ".bak"))
+                throw new UserInputException("Добавьте сами A3D и M3D. Архивы, резервные копии и ключи прикреплять нельзя.");
+            var next = ReportAttachment.Add(current, other);
+            if (models.Length != 0)
+            {
+                if (inspected != null) AssemblyAnalysis.VerifyModels(inspected);
+                var plan = new SupportModels();
+                foreach (string file in models) plan.Add(file);
+                if (plan.Files.Count != models.Length || plan.Files.Sum(m => m.Size) > ReportAttachment.Limit ||
+                    inspected != null && !plan.Files.Select(m => m.Time).SequenceEqual(inspected.Select(i => i.Time)))
+                    throw new UserInputException("Проверьте доступ, актуальность и общий размер моделей до 10 МБ.");
+                using var worker = new AssemblyWorker();
+                using var job = worker.InvokeAsync(() => SupportPrivacy.Prepare(plan.Files.ToArray(), null, CancellationToken.None))
+                    .GetAwaiter().GetResult();
+                names.Include(job);
+                if (inspected != null) AssemblyAnalysis.VerifyModels(inspected);
+                next = ReportAttachment.AddPrivate(next, job);
+            }
+            return analysis == null ? next : ReportAttachment.WithAnalysis(next, names.Clean(analysis));
+        });
+        if (added)
+        {
+            privateNames.Include(names);
+            RedactReport();
+        }
+        return added;
+    }
 
     private async Task<bool> AddFilesAsync(Func<ReportAttachment[],ReportAttachment[]> read)
     {
@@ -94,10 +130,10 @@ internal sealed partial class IssueDialog
             if (!IsDisposed && !Disposing) SetAttachments(next);
         }
         catch (UserInputException ex) { error = ex.Message; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-            NotSupportedException or System.Security.SecurityException)
+        catch (Exception ex)
         {
-            error = "Не удалось прочитать файл. Проверьте доступ и выберите обычные файлы без папок.";
+            SessionDiagnostics.Note($"Проверка вложений · {ex.GetType().Name} 0x{ex.HResult:X8}");
+            error = "Не удалось проверить копии. Проверьте файлы, размер и доступность КОМПАСа.";
         }
         finally { readingFiles = false; }
         if (IsDisposed || Disposing) return false;
@@ -109,7 +145,9 @@ internal sealed partial class IssueDialog
     private void RemoveSelected()
     {
         if (!remove.Enabled) return;
-        SetAttachments(files.Where((_, i) => !fileList.Items[i].Selected).ToArray());
+        var groups = files.Where((f, i) => f.ModelGroup != null && fileList.Items[i].Selected)
+            .Select(f => f.ModelGroup).ToArray();
+        SetAttachments(files.Where((f, i) => !fileList.Items[i].Selected && !groups.Contains(f.ModelGroup)).ToArray());
         RefreshActions();
     }
 

@@ -5,14 +5,20 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.8.0/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.8.0/KompasDrawingTools-0.8.0-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.9.0/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.9.0/KompasDrawingTools-0.9.0-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.8.0"><strong>Версия 0.8.0</strong></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.9.0"><strong>Версия 0.9.0</strong></a>
   &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; .NET Framework 4.8 &nbsp; · &nbsp; <a href="#первый-запуск">Первый запуск</a>
 </p>
+
+## Новое в 0.9.0
+
+**[Сборка и КД](docs/assembly.md#сборка-и-кд)** · Создайте копию изделия с новыми обозначениями, выберите заимствованные узлы и проверьте связи с чертежами. Сохраните комплект для КОМПАС-3D v19–v22 или соберите PDF-альбом.
+
+**[Мои обращения](docs/setup.md#мои-обращения)** · Откройте <kbd>F1</kbd>, чтобы посмотреть статус и ответ. К отчёту можно приложить [обезличенные копии моделей](docs/setup.md#связь-с-автором) всей сборки или проблемных компонентов.
 
 ## Проверка сборки
 

@@ -82,20 +82,30 @@ internal sealed partial class MainForm : Form
             catch (Exception ex) { ShowError(ex.Message); }
         };
         tabs.TabPages.Add(assemblyPage);
+        var package = new AssemblyPackagePage(preferences.Designations,
+            list => SavePreferences(p => p.Designations = list));
+        tabs.TabPages.Add(package);
         tabs.Deselecting += (_, e) =>
         {
-            if (assemblyPage.Busy) e.Cancel = true;
-            else if (e.TabPage == assemblyPage && assemblyPage.Measuring)
+            if (assemblyPage.Busy || package.Busy) e.Cancel = true;
+        };
+        tabs.Selecting += (_, e) =>
+        {
+            if (e.TabPage != assemblyPage && assemblyPage.Measuring)
             {
-                // Wait for the private projection to close before the other
-                // tab asks KOMPAS for its active drawing.
                 e.Cancel = true;
-                assemblyPage.PauseMeasurement(() => tabs.SelectedTab = drawingPage);
+                var target = e.TabPage;
+                assemblyPage.PauseMeasurement(() => tabs.SelectedTab = target);
             }
         };
         FormClosing += (_, e) =>
         {
-            if ((assemblyPage.Busy || assemblyPage.Measuring) && e.CloseReason == CloseReason.UserClosing)
+            if (package.Busy && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                if (!installOnClose) package.Cancel();
+            }
+            else if ((assemblyPage.Busy || assemblyPage.Measuring) && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
                 if (!installOnClose) assemblyPage.CancelAndClose();
@@ -142,7 +152,7 @@ internal sealed partial class MainForm : Form
         Shown += (_, _) =>
         {
             FitPreviewScrollbar();
-            RefreshDrawing();
+            if (tabs.SelectedTab == drawingPage) RefreshDrawing();
             tabs.SelectedIndexChanged += (_, _) =>
             {
                 if (tabs.SelectedTab == drawingPage) RefreshDrawing(resetStatus: false);
@@ -157,10 +167,13 @@ internal sealed partial class MainForm : Form
     {
         if (!Enabled || IsDisposed || Disposing) return;
         var page=tabs.SelectedTab as AssemblyPage;
-        using var dialog = new AboutDialog(page!=null,page is { Busy:false } ? page.Analyze : null, updateSession);
+        var package = tabs.SelectedTab as AssemblyPackagePage;
+        Func<AssemblyAnalysis>? analysis = page is { Busy:false } ? page.Analyze :
+            package is { Busy:false } ? package.Analyze : null;
+        using var dialog = new AboutDialog(page!=null || package!=null, analysis, updateSession);
         if (dialog.ShowDialog(this) != DialogResult.OK || !updateSession.Ready) return;
         var assembly = (AssemblyPage)tabs.TabPages[1];
-        if (assembly.Busy || assembly.Measuring)
+        if (assembly.Busy || assembly.Measuring || ((AssemblyPackagePage)tabs.TabPages[2]).Busy)
         {
             ContentDialog.Inform(this, "Обновление готово",
                 "Дождитесь завершения операции со сборкой. После этого выберите установку в окне «О программе».");
@@ -421,10 +434,13 @@ internal sealed partial class MainForm : Form
 
     private void RefreshDrawing(bool resetStatus = true)
     {
+        using var trace = SessionDiagnostics.Begin("Чтение чертежа");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             using var doc = KompasDrawing.Connect();
             DisplayDrawing(doc, resetStatus);
+            SessionDiagnostics.Finish("Чтение чертежа", timer.Elapsed);
         }
         catch (Exception ex)
         {
@@ -433,6 +449,7 @@ internal sealed partial class MainForm : Form
             if (resetStatus || connectionError != ex.Message)
                 SetStatus(ex.Message, isError: true);
             diagnostics = DrawingDiagnostics.Failure("Подключение", ex);
+            SessionDiagnostics.Finish("Чтение чертежа", timer.Elapsed, ex);
             connectionError = ex.Message;
         }
     }
@@ -455,6 +472,8 @@ internal sealed partial class MainForm : Form
 
     private void Apply()
     {
+        using var trace = SessionDiagnostics.Begin("Оформление чертежа");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var options = ReadOptions();
@@ -474,6 +493,8 @@ internal sealed partial class MainForm : Form
                 }
             }
             diagnostics = DrawingDiagnostics.Summary(result);
+            SessionDiagnostics.Finish("Оформление чертежа", timer.Elapsed);
+            SessionDiagnostics.Note(diagnostics);
             if (result.Errors.Count > 0)
                 ShowResult(result);
 
@@ -499,6 +520,7 @@ internal sealed partial class MainForm : Form
         catch (Exception ex)
         {
             diagnostics = DrawingDiagnostics.Failure("Применение", ex);
+            SessionDiagnostics.Finish("Оформление чертежа", timer.Elapsed, ex);
             ShowError(ex.Message);
         }
     }

@@ -43,7 +43,7 @@ internal sealed partial class KompasAssembly
         using var existing = product ? root.Retain() : docs.GetObject("Item", path);
         bool alreadyOpen = existing != null && existing.GetBool("Visible");
         token.ThrowIfCancellationRequested();
-        using var doc = alreadyOpen ? existing!.Retain() : OpenModelFile(docs, path, readOnly: !rebuild);
+        using var doc = alreadyOpen ? existing!.Retain() : OpenModelFile(docs, path, !rebuild, token);
         if (doc.GetInt("DocumentType") != (row.Kind == ComponentKind.Part ? PartType : AssemblyType) ||
             !doc.GetBool("Visible") || !product && !path.Equals(doc.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("КОМПАС вернул другой документ. Обновите состав.");
@@ -124,12 +124,19 @@ internal sealed partial class KompasAssembly
         throw new UserInputException("Исходная сборка закрыта или открыта заново. Откройте её и обновите состав.");
     }
 
-    private static ComDispatch OpenModelFile(ComDispatch docs, string path, bool readOnly)
+    private static ComDispatch OpenModelFile(ComDispatch docs, string path, bool readOnly, CancellationToken token)
     {
         if (!File.Exists(path)) throw new UserInputException(MissingModel);
         // OpenDocument with ApplyingIndex marks even an unchanged M3D dirty in v23.
-        return docs.Call("Open", path, true, readOnly) as ComDispatch ??
-            throw new UserInputException("КОМПАС не открыл модель «" + Path.GetFileName(path) + "».");
+        if (docs.Call("Open", path, true, readOnly) is ComDispatch opened) return opened;
+        SessionDiagnostics.Note("Documents.Open вернул пустой ответ · проверка открытых документов");
+        return WaitForModel(() =>
+        {
+            using var found = docs.GetObject("Item", path);
+            return found != null && found.GetBool("Visible") &&
+                path.Equals(found.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase) ? found.Retain() : null;
+        }, token) ?? throw new UserInputException("КОМПАС не подтвердил открытие «" + Path.GetFileName(path) +
+            "». Откройте файл вручную, проверьте сообщения о загрузке и нажмите «Обновить состав».");
     }
 
     private static int ActiveFrame(ComDispatch doc)

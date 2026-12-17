@@ -42,19 +42,44 @@ internal static partial class Program
         send.PerformClick();
         Check(!send.Enabled && !draft.Enabled && calls == 1 && uri == null &&
             Descendants(report).Any(c => c.Text.Contains("принял отчёт")), "Single direct submission");
+        Check(TicketStore.Current.All().Single(t => t.Hash == report.TicketHash).Stage == SupportTicket.Waiting,
+            "Form acceptance alone is not a registered ticket");
         outcome = ReportStatus.Unconfirmed;
         input.Text = message + "2";
         send.PerformClick();
         Check(send.Enabled && draft.Enabled && calls == 2 && input.Text == message + "2" && uri == null &&
-            Descendants(report).Any(c => c.Text.Contains("не подтвердил")), "Retry without opening mail");
+            Descendants(report).Any(c => c.Text.Contains(SupportTicket.Waiting)), "Unconfirmed without opening mail");
+        var waiting = TicketStore.Current.All().Single(t => t.Hash == report.TicketHash);
+        Check(waiting.Stage == SupportTicket.Waiting && waiting.Number == "", "Waiting for delivery is persisted");
+        using (var dismiss = new System.Windows.Forms.Timer { Interval = 80 })
+        {
+            bool warned = false;
+            dismiss.Tick += (_, _) =>
+            {
+                var prompt = Application.OpenForms.OfType<ContentDialog>().FirstOrDefault();
+                if (prompt == null) return;
+                warned = prompt.Text == "Возможна повторная отправка";
+                prompt.Close();
+            };
+            dismiss.Start();
+            send.PerformClick();
+            Check(warned && calls == 2 && uri == null, "No accidental duplicate after an ambiguous result");
+        }
         input.Text = message + "3";
         draft.PerformClick();
         Check(uri != null && uri.StartsWith("mailto:varlocksremkoy@gmail.com?subject=", StringComparison.Ordinal) &&
             uri.Count(c => c == '&') == 1 && !uri.Contains("#") && !uri.Contains("\r") &&
-            Uri.UnescapeDataString(uri.Split('&')[1]) == "body=" + SupportMail.BodyText("Состав изделия", input.Text) &&
+            Uri.UnescapeDataString(uri.Split('&')[1]).EndsWith(input.Text, StringComparison.Ordinal) &&
+            Uri.UnescapeDataString(uri.Split('&')[1]).Contains("KDT-KEY: " + report.TicketHash) &&
             calls == 2, "Escaping, recipient and report content");
         Check(!SupportMail.Draft("Раскрой", null).Contains("&body="), "Long draft must not truncate the text");
-        CheckDelivery(message);
+        // These transport checks synchronously wait for simulated HTTP replies.
+        // Keep them off the WinForms context used by the dialog tests.
+        Task.Run(() =>
+        {
+            CheckDelivery(message);
+            CheckFormSubmitFallback();
+        }).GetAwaiter().GetResult();
         CheckPendingReport();
 
         foreach (var name in new[] { "BendIn.frw", "BendOut.frw" })
@@ -249,6 +274,9 @@ internal static partial class Program
         send.PerformClick();
         send.PerformClick();
         Check(calls == 1 && input.ReadOnly && !send.Enabled && !cancellation.IsCancellationRequested, "Busy report");
+        Check(Descendants(form).Any(t => t.Text.Contains(SupportTicket.Waiting)) &&
+            TicketStore.Current.All().Single(t => t.Hash == form.TicketHash).Stage == SupportTicket.Waiting,
+            "Pending status visible while the request is active");
         form.Close();
         Check(cancellation.IsCancellationRequested, "Cancel request on close");
         completion.SetCanceled();

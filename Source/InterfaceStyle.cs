@@ -287,12 +287,16 @@ internal static class InterfaceStyle
         if (!Dark) return;
         void Apply(object? sender, EventArgs args)
         {
-            if (bar.IsHandleCreated)
-                SetWindowTheme(bar.Handle, SystemInformation.HighContrast ? null : "DarkMode_Explorer", null);
+            if (bar.IsHandleCreated) ThemeScrollBar(bar.Handle);
         }
         bar.HandleCreated += Apply;
         bar.SystemColorsChanged += Apply;
         Apply(null, EventArgs.Empty);
+    }
+
+    internal static void ThemeScrollBar(IntPtr window)
+    {
+        if (Dark) SetWindowTheme(window, SystemInformation.HighContrast ? null : "DarkMode_Explorer", null);
     }
 
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]

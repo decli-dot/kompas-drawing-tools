@@ -26,6 +26,8 @@ Backups/
 *.iges
 *.kdtcut
 *.kdt.json
+*.kdtkey
+*.kdtmap
 *.eml
 Recovery/
 *.tmp

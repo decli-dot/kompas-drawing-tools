@@ -8,7 +8,7 @@ internal enum Symbol
 {
     None, Assembly, Drawing, Details, List, Sheets, Pipe, Round, Bolt, Layers,
     Check, Cut, Report, Excel, Arrow, Back, Folder, Download, Stop, Pen, Filter, Clock, Down,
-    Info, Cloud, Refresh, Restart, Warning, Person, Copy, Done, Bug, Windows
+    Info, Cloud, Refresh, Restart, Warning, Person, Copy, Done, Bug, Windows, Link, Exclude
 }
 
 // All command and section symbols share the same 24-unit drawing grid. No
@@ -31,6 +31,17 @@ internal static class WorkshopIcons
             void Path(params Point[] vertices)=>g.DrawLines(pen,vertices);
             switch (symbol)
             {
+                case Symbol.Exclude:
+                    Circle(12,12,8.5f); Line(8,12,16,12);
+                    break;
+                case Symbol.Link:
+                    g.TranslateTransform(12,12);
+                    g.RotateTransform(-45);
+                    g.DrawArc(pen,-10,-4,8,8,90,180);
+                    g.DrawArc(pen,2,-4,8,8,-90,180);
+                    Line(-6,-4,-1,-4); Line(-6,4,-1,4);
+                    Line(1,-4,6,-4); Line(1,4,6,4); Line(-4,0,4,0);
+                    break;
                 case Symbol.Assembly:
                     Path(new(3,7),new(12,2),new(21,7),new(21,17),new(12,22),new(3,17),new(3,7),new(12,12),new(21,7));
                     Line(12,12,12,22); Line(7.5f,4.5f,16.5f,9.5f); break;

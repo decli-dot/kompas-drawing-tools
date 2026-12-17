@@ -69,9 +69,13 @@ internal static partial class Program
             Check(Last()==changed && changed.Edits!.Unsaved && selected.DataGridView==grid &&
                 selected.Cells[0].Value is true && selected.Cells["marking"].Value is true,
                 "Failed or cancelled read discarded selection, export flags or layout");
+            var previous=page.Analyze();
+            Check(previous.Assembly==null && previous.Models.Count==0 && previous.Text.Contains("предыдущий состав"),
+                "A report must retain previous diagnostics without offering an unrelated product");
         }
         Respond(DialogResult.No,()=>page.ReadComposition("Чтение","Чтение",_=>tree));
         Check(Last()==null && selected.DataGridView==null,"Successful refresh retained a stale layout");
+        Check(page.Analyze().Assembly==tree.Complete,"A successful read must enable transfer of the current product");
         form.Close();
         Console.WriteLine("PASS: unsaved layout, cancelled close, failed read, preserved choices and confirmed refresh.");
     }

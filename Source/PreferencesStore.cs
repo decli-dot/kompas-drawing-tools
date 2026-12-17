@@ -67,6 +67,14 @@ internal sealed class PreferencesStore
             value.Templates.RemoveAll(LegacyTemplates.IsStock);
         }
         value.Developers ??= new List<string>();
+        if (value.Designations != null)
+        {
+            foreach (var template in value.Designations)
+            {
+                if (template == null) throw new IOException("В настройках отсутствует шаблон обозначений.");
+                template.Validate();
+            }
+        }
         value.LocalRules?.Validate();
         value.Drawing?.Validate();
         value.Presets ??= new List<FilterPreset>();

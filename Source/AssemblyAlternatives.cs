@@ -27,6 +27,8 @@ internal sealed partial class AssemblyComposition
         {
             if (node.Parent==root && skip.Contains(node.Item.Key)) return;
             var copy=result.Add(node.Item.ForBranch(node.Instances),parent);
+            copy.BodyIds=node.BodyIds == null ? null : new HashSet<int>(node.BodyIds);
+            copy.PartIndices=node.PartIndices == null ? null : new HashSet<int>(node.PartIndices);
             foreach (var child in node.Children) Copy(child,copy);
         }
         Copy(root,null);

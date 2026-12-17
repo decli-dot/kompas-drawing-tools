@@ -421,6 +421,8 @@ internal sealed partial class AssemblyPage : TabPage
     {
         if (Busy || !ConfirmLayoutChanges(action)) return;
         // Keep the current tree, selections and all layouts until the read succeeds.
+        // Do not preselect the previous product for a report about a failed open.
+        awaitingComposition = true;
         Run(message, token =>
         {
             var data = read(token);
@@ -436,6 +438,7 @@ internal sealed partial class AssemblyPage : TabPage
 
     internal void Display(AssemblyComposition? data, bool offerSetup = false)
     {
+        awaitingComposition = false;
         filling = true;
         if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
         composition = data;
@@ -476,7 +479,7 @@ internal sealed partial class AssemblyPage : TabPage
         measurementPaused = false;
         ClearIssues();
         title.Text = data?.Product.Description ?? "Активная сборка";
-        if (data?.Complete.SourceNotice.Length > 0) title.Text+=" · При чтении были несохранённые изменения";
+        if (data?.Complete.SourceNotice.Length > 0) title.Text+=" · КОМПАС отметил изменения";
         if (data?.Omitted.Length>0) title.Text+=" · Замены · исключено позиций "+data.Omitted.Length;
         if (data != null)
         {
@@ -887,6 +890,7 @@ internal sealed partial class AssemblyPage : TabPage
                 files += result.Files.Count;
                 ok &= result.Errors.Count == 0;
                 int current = index++;
+                SessionDiagnostics.Note($"Выгрузка {current+1}/{choices.Length} · {(choice.Dxf ? "DXF" : "IGES")} · файлов {result.Files.Count} · ошибок {result.Errors.Count} · предупреждений {result.Warnings.Count}");
                 bool retried = choices[current].Options != choice.Options;
                 if (retried) settings[choice.Row] = choice.Options;
                 Post(() =>
@@ -1015,6 +1019,8 @@ internal sealed partial class AssemblyPage : TabPage
         var token = job.Token;
         bool Current() => !token.IsCancellationRequested && composition == snapshot && !IsDisposed;
         int completed=0;
+        var measurementTime = System.Diagnostics.Stopwatch.StartNew();
+        int failed = 0;
         dimensionsProgress.Start("Габариты",pending.Length);
         try
         {
@@ -1035,6 +1041,8 @@ internal sealed partial class AssemblyPage : TabPage
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException && !AssemblyUnavailableException.Shared(ex))
                     {
+                        failed++;
+                        if (failed <= 3) SessionDiagnostics.Finish("Габариты · позиция " + (completed + 1), measurementTime.Elapsed, ex);
                         return ("н/д", ex.Message, Array.Empty<string>(), BlankKind.Unknown);
                     }
                 });
@@ -1049,10 +1057,12 @@ internal sealed partial class AssemblyPage : TabPage
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            SessionDiagnostics.Finish("Габариты", measurementTime.Elapsed, ex);
             if (Current()) PauseMeasurements(ex);
         }
         finally
         {
+            SessionDiagnostics.Note($"Габариты · {completed} из {pending.Length} · ошибок {failed} · отмена {token.IsCancellationRequested} · {measurementTime.ElapsedMilliseconds} мс");
             if (measuring == job)
             {
                 measuring = null;
@@ -1073,6 +1083,7 @@ internal sealed partial class AssemblyPage : TabPage
         string cancelled = "Остановлено. Готовые файлы оставлены в папке.", Action? after=null, bool keepTable=false)
     {
         var watch=System.Diagnostics.Stopwatch.StartNew();
+        SessionDiagnostics.Note("Начало · " + message.TrimEnd('…'));
         measuring?.Cancel();
         dimensionsProgress.Stop();
         var request = operation = new CancellationTokenSource();
@@ -1087,6 +1098,7 @@ internal sealed partial class AssemblyPage : TabPage
             finally
             {
                 RecordOperation(message,watch.Elapsed,failure);
+                SessionDiagnostics.Finish(message,watch.Elapsed,failure);
                 activity.Stop();
                 operation = null;
                 request.Dispose();
@@ -1109,6 +1121,7 @@ internal sealed partial class AssemblyPage : TabPage
         }
         preview.Worker.Post(() =>
         {
+            using var trace = SessionDiagnostics.Begin(message);
             try
             {
                 request.Token.ThrowIfCancellationRequested();

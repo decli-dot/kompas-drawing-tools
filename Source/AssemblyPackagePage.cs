@@ -1,0 +1,486 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using static KompasDrawingTools.InterfaceStyle;
+
+namespace KompasDrawingTools;
+
+internal sealed class AssemblyPackagePage : TabPage
+{
+    private readonly AssemblyWorker worker = new();
+    private readonly ComboBox modes = Choice(), patterns = Choice(), output = Choice();
+    private readonly TextBox basis = new() { MaxLength = 80 };
+    private readonly CommandButton source = new("Выбрать сборку…", style: CommandStyle.Quiet) { Icon = Symbol.Folder, IconColor = Blue };
+    private readonly CommandButton docs = new("Связи с КД", style: CommandStyle.Quiet) { Icon = Symbol.Link };
+    private readonly CommandButton settings = new("Настроить…") { Icon = Symbol.Filter };
+    private readonly CommandButton borrowed = new("", style: CommandStyle.Quiet) { Icon = Symbol.Link, IconColor = Positive };
+    private readonly CommandButton excluded = new("", style: CommandStyle.Quiet) { Icon = Symbol.Exclude, IconColor = Warning };
+    private readonly CommandButton[] scopes = { new("Все компоненты"), new("Только выбранные"), new("Только БЧ") };
+    private readonly CommandButton directory = new("Выбрать папку…") { Icon = Symbol.Folder, IconColor = Blue };
+    private readonly CommandButton run = new("Создать копию…", style: CommandStyle.Accent) { Icon = Symbol.Copy };
+    private readonly CommandButton active = new("Из активной сборки", style: CommandStyle.Accent) { Icon = Symbol.Refresh };
+    private readonly CommandButton browse = new("Открыть сборку…") { Icon = Symbol.Folder };
+    private readonly Label title = Caption("Выберите исходную сборку", Section);
+    private readonly Label caption = Caption("Основа обозначения", Small, Muted);
+    private readonly Label label = Caption("Шаблон", Small, Muted);
+    private readonly Label scope = Caption("Новые обозначения", Small, Muted);
+    private readonly Label folder = Caption("Папка копии", Small, Muted);
+    private readonly Label status = Caption("", Small, Muted);
+    private readonly Label hint = Caption("", Body, Muted);
+    private readonly InputField modeField, templateField, baseField, outputField;
+    private readonly ContextMenuStrip menu = new();
+    private readonly ToolTip tips = new();
+    private readonly DesignationTree tree = new();
+    private readonly ListBox files = new() { BorderStyle = BorderStyle.None, IntegralHeight = false,
+        BackColor = Surface, ForeColor = Ink, HorizontalScrollbar = true, AccessibleName = "Файлы комплекта" };
+    private readonly List<PackageDocument> documents = new();
+    private readonly Action<List<DesignationTemplate>> save;
+    private List<DesignationTemplate> templates;
+    private CancellationTokenSource? operation;
+    private string parent = "", sourceFolder = "";
+    private bool loading;
+    private DesignationPlan? copy, replace;
+    private PackageMode Mode { get; set; } = PackageMode.Copy;
+    private bool CopyMode => Mode == PackageMode.Copy;
+    private bool ModelMode => CopyMode || Mode == PackageMode.Replace;
+    private DesignationPlan? Plan => Mode == PackageMode.Replace ? replace : copy;
+    internal bool Busy => operation != null;
+    internal AssemblyAnalysis Analyze() => new(Plan?.Data, worker);
+    internal void Cancel() => operation?.Cancel();
+    private string Leaf => Mode switch
+    {
+        PackageMode.Copy => copy?.Root.Stem ?? "",
+        PackageMode.Pdf => "Комплект КД",
+        PackageMode.Previous => "КОМПАС-3D v" + (22 - output.SelectedIndex),
+        _ => ""
+    };
+    private string Destination => parent.Length == 0 ? "" : Path.Combine(parent, ExportFiles.SafeName(Leaf));
+
+    internal AssemblyPackagePage(List<DesignationTemplate>? saved, Action<List<DesignationTemplate>> saveSettings)
+    {
+        Text = "Сборка и КД";
+        BackColor = Surface;
+        Font = Body;
+        save = saveSettings;
+        templates = saved is { Count: > 0 } ? saved : new List<DesignationTemplate> { new() };
+        modes.Items.AddRange(new[]
+        {
+            new IconChoice(Symbol.Copy, "Копия сборки"),
+            new IconChoice(Symbol.Pen, "Обозначения и наименования", "Переименование"),
+            new IconChoice(Symbol.Clock, "Ранние версии"),
+            new IconChoice(Symbol.Download, "КД в PDF")
+        });
+        modes.SelectedIndex = 0;
+        modeField = new InputField(modes, "Операция");
+        templateField = new InputField(patterns, "Шаблон обозначений");
+        baseField = new InputField(basis, "Основа обозначения", "УЧ.240");
+        outputField = new InputField(output, "Вариант выгрузки");
+        patterns.Items.AddRange(templates.ToArray());
+        patterns.SelectedIndex = 0;
+        title.TextAlign = ContentAlignment.MiddleCenter;
+        Controls.AddRange(new Control[] { modeField, source, docs, caption, baseField, label, templateField, settings,
+            scope, borrowed, excluded, folder, directory, run, active, browse, title, tree, status, hint, files, outputField });
+        Controls.AddRange(scopes);
+        foreach (Control c in Controls) c.Dock = DockStyle.None;
+        tips.SetToolTip(source, "Прочитать активную сборку или открыть файл");
+        docs.CompactGlyph = settings.CompactGlyph = "";
+        tips.SetToolTip(docs, "Связи с КД");
+        tips.SetToolTip(directory, "Выбрать родительскую папку");
+        tips.SetToolTip(settings, "Редактировать, переименовать, удалить или сохранить шаблон");
+        tips.SetToolTip(scopes[1], "Щёлкните по наименованиям нужных компонентов в дереве");
+        tips.SetToolTip(scopes[2], "Только тела, созданные в сборке через «Металлоконструкции». БЧ переносятся вместе со сборкой.");
+        tips.SetToolTip(excluded, "Показать исключённые позиции и вернуть в состав");
+        for (int n = 0; n < scopes.Length; n++)
+        {
+            int index = n;
+            scopes[n].Click += (_, _) =>
+            {
+                if (copy == null) return;
+                tree.EndEdit();
+                if (copy.Scope != (DesignationScope)index)
+                    foreach (var i in copy.Items) i.RequiredParent = false;
+                copy.Scope = (DesignationScope)index;
+                UpdatePlan();
+            };
+        }
+        // Arrow keys preview a choice. Do not rebuild the workspace until
+        // the user confirms it, or lose the current settings on Escape.
+        void SelectMode()
+        {
+            if (modes.SelectedIndex < 0 || modes.SelectedIndex == (int)Mode) return;
+            Mode = (PackageMode)modes.SelectedIndex;
+            ShowMode();
+        }
+        modes.SelectedIndexChanged += (_, _) => { if (!modes.DroppedDown) SelectMode(); };
+        modes.SelectionChangeCommitted += (_, _) => SelectMode();
+        modes.DropDownClosed += (_, _) => modes.SelectedIndex = (int)Mode;
+        output.SelectedIndexChanged += (_, _) => { if (!loading) UpdateFooter(); };
+        patterns.SelectedIndexChanged += (_, _) => { if (!loading) UpdatePlan(); };
+        basis.TextChanged += (_, _) => { if (!loading) UpdatePlan(); };
+        settings.Click += (_, _) => ConfigureTemplate();
+        tree.Changed += UpdateFooter;
+        source.Click += (_, _) =>
+        {
+            menu.Items.Clear();
+            menu.Items.Add("Прочитать активную сборку", null, (_, _) => LoadModel(null));
+            menu.Items.Add("Открыть сборку…", null, (_, _) => Browse());
+            if (!ModelMode) menu.Items.Add("Папка с документами…", null, (_, _) => ReadFolder());
+            menu.Show(source, 0, source.Height);
+        };
+        browse.Click += (_, _) => { if (ModelMode) Browse(); else ReadFolder(); };
+        active.Click += (_, _) => LoadModel(null);
+        docs.Click += (_, _) => EditDocuments();
+        borrowed.Click += (_, _) => ShowLoans();
+        excluded.Click += (_, _) =>
+        {
+            if (copy == null) return;
+            menu.Items.Clear();
+            foreach (var item in copy.Exclusions)
+                menu.Items.Add(item.Source.Description + "    Вернуть в состав", null,
+                    (_, _) => { copy.ToggleExclusion(item); UpdatePlan(); });
+            menu.Show(excluded, 0, excluded.Height);
+        };
+        directory.Click += (_, _) => PickDirectory();
+        run.Click += (_, _) => { if (Busy) Cancel(); else Execute(); };
+        Layout += (_, _) => LayoutPage();
+        DpiChangedAfterParent += (_, _) => LayoutPage();
+        Disposed += (_, _) => { Cancel(); worker.Dispose(); menu.Dispose(); tips.Dispose(); };
+        ShowMode();
+    }
+
+    private void LayoutPage()
+    {
+        int d(int n) => this.Dp(n);
+        int margin = d(12), w = ClientSize.Width - 2 * margin, h = ClientSize.Height;
+        if (w < d(260) || h < d(200)) return;
+        bool hasExclusions = CopyMode && copy?.Exclusions.Any() == true;
+        bool narrow = w < d(hasExclusions ? 930 : 765), small = w < d(540);
+        int x = margin, right = x+w, y = d(10), row = d(34), pad = d(8);
+        void Place(Control c, int left, int top, int width, int height = 0) =>
+            c.SetBounds(left, top, Math.Max(1,width), Math.Max(1, height == 0 ? row : height));
+        int link = d(small ? 38 : 140);
+        int op = Math.Min(d(292), Math.Max(d(164), w - link - pad * 2 - d(156)));
+        Place(modeField, x, y, op);
+        Place(source, x+op+pad, y, w-op-link-pad*2);
+        Place(docs, right-link, y, link);
+        y += row + d(14);
+        if (CopyMode)
+        {
+            int nameWidth = d(small ? 0 : 145), start = x + nameWidth, b = d(small ? 106 : 137);
+            Place(caption, x, y, nameWidth);
+            Place(baseField, start, y, b);
+            int config = d(small ? 41 : 154);
+            int t = start+b+pad*2;
+            Place(label, t, y, d(62));
+            t += d(small ? 0 : 62);
+            Place(templateField, t, y, right-t-config-pad);
+            Place(settings, right-config, y, config);
+            y += row + pad;
+            Place(scope, x, y, nameWidth);
+            int actions = Math.Min(d(445), right-start-(narrow ? 0 : d(hasExclusions ? 340 : 182)));
+            int a = actions*34/100, b2 = actions*39/100;
+            Place(scopes[0], start, y, a);
+            Place(scopes[1], start+a, y, b2);
+            Place(scopes[2], start+a+b2, y, actions-a-b2);
+            if (narrow) y += row + d(2);
+            int choices = narrow ? w : d(hasExclusions ? 340 : 181);
+            int omitted = hasExclusions ? (narrow ? choices / 2 : d(159)) : 0;
+            Place(borrowed, right-choices, y, choices-omitted);
+            Place(excluded, right-omitted, y, omitted);
+            y += row + d(10);
+        }
+        else
+        {
+            if (ModelMode) Place(hint, x, y, w);
+            else
+            {
+                Place(hint, x, y, d(115));
+                Place(outputField, x+d(115), y, Math.Min(w-d(115),d(358)));
+            }
+            y += row + pad;
+        }
+        int bottom = h-row-d(12);
+        int foot = d(small || Mode == PackageMode.Replace ? 0 : 104);
+        int primary = d(small ? 170 : 185);
+        Place(run, right-primary, bottom, primary);
+        Place(folder, x, bottom, foot);
+        Place(directory, x+foot, bottom, w-foot-primary-pad);
+        if (Mode == PackageMode.Replace || Busy) Place(status, x, bottom, w-primary-pad);
+        else Place(status, x, bottom-d(29), w, d(27));
+        int height = bottom-y-d(12) - (CopyMode && status.Text.Length != 0 && !Busy ? d(28) : 0);
+        Place(tree, x, y, w, height);
+        Place(files, x, y, w, height);
+        int middle = y + Math.Max(0,(height-d(92))/2);
+        Place(title, x, middle, w, d(38));
+        int half = Math.Min(d(210), (w-pad)/2);
+        Place(active, x+w/2-half-pad/2, middle+d(48), half);
+        Place(browse, x+w/2+pad/2, middle+d(48), half);
+    }
+
+    private void ShowMode()
+    {
+        SuspendLayout();
+        loading = true;
+        bool model = Plan != null, data = ModelMode ? model : model || sourceFolder.Length != 0;
+        source.Text = !data ? "Выбрать источник…" : model ? Path.GetFileName(Plan!.Data.Product.FileName) : sourceFolder;
+        tree.Visible = ModelMode && model;
+        files.Visible = !ModelMode && data;
+        title.Visible = browse.Visible = active.Visible = !data;
+        title.Text = ModelMode ? "Выберите исходную сборку" : "Выберите сборку или папку с КД";
+        browse.Text = ModelMode ? "Открыть сборку…" : "Папка с КД…";
+        docs.Enabled = data && model;
+        caption.Visible = baseField.Visible = label.Visible = templateField.Visible = settings.Visible =
+            scope.Visible = borrowed.Visible = CopyMode;
+        foreach (var b in scopes) { b.Visible = CopyMode; b.Enabled = model; }
+        outputField.Visible = !ModelMode;
+        hint.Visible = !CopyMode;
+        hint.Text = Mode == PackageMode.Replace ? "Двойной щелчок или F2 — изменить обозначение или наименование. Правки действуют на все вхождения." :
+            Mode == PackageMode.Pdf ? "Выгрузить" : "Версия";
+        output.Items.Clear();
+        if (!ModelMode)
+        {
+            output.Items.AddRange(Mode == PackageMode.Pdf ? new[] { "Отдельные PDF", "Один PDF-альбом", "Отдельные PDF и альбом" } :
+                new[] { "КОМПАС-3D v22", "КОМПАС-3D v21", "КОМПАС-3D v20", "КОМПАС-3D v19" });
+            output.SelectedIndex = 0;
+        }
+        tree.ShowPlan(ModelMode ? Plan : null);
+        files.Items.Clear();
+        if (Mode == PackageMode.Previous && model)
+            foreach (var i in copy!.Items.Where(i => !i.Library && !i.Local)) files.Items.Add(i.Source.FileName);
+        if (!ModelMode) foreach (var item in documents.Where(d => !d.Model || Mode == PackageMode.Previous)) files.Items.Add(item.Path);
+        if (!ModelMode && data && files.Items.Count == 0) files.Items.Add("Нет подходящих документов. Выберите другой источник или добавьте файлы КД.");
+        run.Enabled = data;
+        folder.Text = CopyMode ? "Папка копии" : "Сохранить в";
+        run.Icon = CopyMode ? Symbol.Copy : ModelMode ? Symbol.Pen : Symbol.Download;
+        run.Text = Mode switch { PackageMode.Copy => "Создать копию…", PackageMode.Replace => "Заменить…",
+            PackageMode.Pdf => "Выгрузить PDF…", _ => "Сохранить…"};
+        loading = false;
+        UpdatePlan();
+        ResumeLayout(true);
+    }
+
+    private void UpdatePlan()
+    {
+        if (copy != null && CopyMode && patterns.SelectedItem is DesignationTemplate selected)
+        {
+            copy.Prefix = basis.Text.Trim();
+            copy.Template = selected;
+            copy.Calculate();
+            tree.RefreshValues();
+        }
+        UpdateFooter();
+    }
+
+    private void UpdateFooter()
+    {
+        if (Busy) return;
+        foreach (var b in scopes)
+        {
+            b.Highlight = Array.IndexOf(scopes, b) == (int)(copy?.Scope ?? DesignationScope.All);
+            b.Invalidate();
+        }
+        bool select = copy?.Scope == DesignationScope.Selected;
+        int count = copy?.Items.Count(i => i.Selected && i.Target) ?? 0;
+        borrowed.Text = "Заимствовано · " + (copy?.Loans.Count() ?? 0);
+        borrowed.Enabled = copy != null && copy.Loans.Any();
+        int skipped = copy?.Exclusions.Count() ?? 0;
+        excluded.Text = "Исключено · " + skipped;
+        excluded.Visible = CopyMode && skipped > 0;
+        directory.Visible = folder.Visible = Mode != PackageMode.Replace;
+        directory.Text = Destination.Length > 0 ? Destination : "Выбрать папку…";
+        tips.SetToolTip(directory, Destination.Length == 0 ? "Выбрать родительскую папку" : Destination);
+        var error = ModelMode ? Plan?.Error ?? "" : "";
+        status.ForeColor = error.Length != 0 ? Warning : Muted;
+        status.Text = error.Length != 0 ? error : CopyMode && select ?
+            "Выбрано · " + count + "     Щёлкните по наименованию для выбора" :
+            Mode == PackageMode.Replace && Plan != null ? "Изменено · " + Plan.Items.Count(i => i.Changed) : "";
+        status.Visible = status.Text.Length != 0;
+        tips.SetToolTip(status, status.Text);
+        LayoutPage();
+    }
+
+    private void ConfigureTemplate()
+    {
+        tree.EndEdit();
+        using var dialog = new DesignationDialog(templates, patterns.SelectedIndex, basis.Text, copy, save);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        loading = true;
+        templates = dialog.Result;
+        patterns.Items.Clear();
+        patterns.Items.AddRange(templates.ToArray());
+        patterns.SelectedIndex = dialog.Index;
+        if (!dialog.Deleted)
+        {
+            basis.Text = dialog.Prefix;
+            if (dialog.Preview != null && copy != null)
+                foreach (var item in copy.Items)
+                {
+                    var edited = dialog.Preview[item.Owner];
+                    item.Owner = edited.Owner;
+                    item.Digit = edited.Digit;
+                }
+        }
+        loading = false;
+        UpdatePlan();
+    }
+
+    private void ShowLoans()
+    {
+        if (copy == null) return;
+        menu.Items.Clear();
+        foreach (var item in copy.Loans)
+            menu.Items.Add(item.Name + "  ·  " + item.Original + "    Вернуть в копию", null,
+                (_, _) => { copy.ToggleLoan(item); UpdatePlan(); });
+        menu.Show(borrowed, 0, borrowed.Height);
+    }
+
+    private void PickDirectory()
+    {
+        try
+        {
+            string? path = FolderPicker.Show(this, parent, Leaf);
+            if (path != null) parent = path;
+            UpdateFooter();
+        }
+        catch (Exception ex) { ContentDialog.Inform(this, "Папка результата", ex.Message); }
+    }
+
+    private void Browse()
+    {
+        using var dialog = new OpenFileDialog { Filter = "Сборка КОМПАС-3D (*.a3d)|*.a3d", CheckFileExists = true };
+        if (dialog.ShowDialog(this) == DialogResult.OK) LoadModel(dialog.FileName);
+    }
+
+    private bool CanReload() => copy == null || !copy.Items.Concat(replace!.Items).Any(i =>
+        i.Loan || i.Omit || i.Selected || i.Manual != null || i.Renamed != null) ||
+        ContentDialog.Ask(this, "Прочитать новый состав", "Правки строк, заимствования и исключения будут сброшены.", "Продолжить");
+
+    private async void LoadModel(string? file)
+    {
+        if (!CanReload()) return;
+        await Run("Чтение сборки…", async token =>
+        {
+            bool readOnly = Mode != PackageMode.Replace;
+            var data = await worker.InvokeAsync(() => file == null ? worker.Connect(refresh:true).ReadPackage(token) :
+                worker.Connect(launch:true).OpenAssembly(file, token, readOnly, forPackage:true));
+            string path = Path.GetDirectoryName(data.Product.FileName) ?? "";
+            SetAssembly(data, path);
+            if (Directory.Exists(path))
+            {
+                var found = await Task.Run(() => PackageDocument.Find(path, copy, token));
+                documents.AddRange(found);
+            }
+        });
+    }
+
+    internal void SetAssembly(AssemblyComposition data, string path)
+    {
+        documents.Clear();
+        sourceFolder = "";
+        parent = path;
+        copy = new DesignationPlan(data, (DesignationTemplate)patterns.SelectedItem);
+        replace = new DesignationPlan(data, copy.Template, true);
+        basis.Text = copy.Prefix;
+        if (!Busy) ShowMode();
+    }
+
+    private async void ReadFolder()
+    {
+        if (!CanReload()) return;
+        try
+        {
+            var folderPath = FolderPicker.Show(this, parent, "Комплект КД");
+            if (folderPath == null) return;
+            await Run("Поиск документов…", async token =>
+            {
+                var result = await Task.Run(() => PackageDocument.Find(folderPath, null, token));
+                copy = replace = null;
+                parent = sourceFolder = folderPath;
+                documents.Clear();
+                documents.AddRange(result);
+            });
+        }
+        catch (Exception ex) { ContentDialog.Inform(this, "Папка КД", ex.Message); }
+    }
+
+    private void EditDocuments()
+    {
+        if (copy == null) return;
+        using var dialog = new PackageDocumentsDialog(copy, documents);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        documents.Clear();
+        documents.AddRange(dialog.Documents);
+        if (!ModelMode) ShowMode();
+    }
+
+    private async Task Run(string message, Func<CancellationToken, Task> action)
+    {
+        if (Busy) return;
+        using var cancel = operation = new CancellationTokenSource();
+        int option = output.SelectedIndex;
+        foreach (Control control in Controls) if (control != run && control != status) control.Enabled = false;
+        run.Enabled = status.Visible = true;
+        run.Text = "Остановить";
+        run.Icon = Symbol.Stop;
+        status.ForeColor = Blue;
+        status.Text = message;
+        directory.Visible = folder.Visible = false;
+        LayoutPage();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        SessionDiagnostics.Note("Сборка и КД · " + message);
+        try { await action(cancel.Token); SessionDiagnostics.Finish(message, timer.Elapsed); }
+        catch (OperationCanceledException ex) { SessionDiagnostics.Finish(message, timer.Elapsed, ex); }
+        catch (Exception ex) { SessionDiagnostics.Finish(message, timer.Elapsed, ex); ContentDialog.Inform(this, "Сборка и КД", ex.Message); }
+        finally
+        {
+            operation = null;
+            if (!IsDisposed)
+            {
+                foreach (Control control in Controls) control.Enabled = true;
+                ShowMode();
+                if (option >= 0 && option < output.Items.Count) output.SelectedIndex = option;
+            }
+        }
+    }
+
+    private async void Execute()
+    {
+        tree.EndEdit();
+        try
+        {
+            if (Plan?.Data.Reference == 0)
+            {
+                ContentDialog.Inform(this, "Тестовая сборка", "В примере можно проверить таблицу, заимствования, исключения и шаблоны. Для работы с файлами выберите сборку КОМПАСа в верхней строке.");
+                return;
+            }
+            if (CopyMode && copy!.Needed.Count != 0)
+            {
+                if (!ContentDialog.Ask(this, "Копировать родительские узлы", "Чтобы сохранить связи оригинала, нужно скопировать эти узлы.\n" +
+                    string.Join("\n", copy.Needed.Select(i => i.Name)), "Включить в копию")) return;
+                copy.IncludeParents();
+                UpdatePlan();
+            }
+            if (Mode != PackageMode.Replace && parent.Length == 0) PickDirectory();
+            if (Mode != PackageMode.Replace && parent.Length == 0) return;
+            var job = new AssemblyPackage(Mode, Plan, documents, Destination, 22 - output.SelectedIndex, (PdfMode)output.SelectedIndex);
+            job.Check();
+            if (!ContentDialog.Ask(this, modes.Text, job.Review(), run.Text.TrimEnd('…'))) return;
+            await Run("Обработка файлов…", async token =>
+            {
+                string summary = await worker.InvokeAsync(() => worker.Connect(launch: job.Plan == null).ProcessPackage(job, token));
+                ContentDialog.Inform(this, "Сборка и КД", summary);
+                if (job.Mode == PackageMode.Replace)
+                {
+                    documents.Clear();
+                    copy = replace = null;
+                }
+            });
+        }
+        catch (Exception ex) { ContentDialog.Inform(this, "Проверка комплекта", ex.Message); }
+    }
+}

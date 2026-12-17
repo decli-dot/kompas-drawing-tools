@@ -117,6 +117,59 @@ internal static partial class Program
         using var dpiConfig = DisplayScale.ConfigureWinForms();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args.Length == 1 && args[0] is "--reports" or "--ticket-sync" or "--reports-ui")
+        {
+            string prefix = args[0] == "--reports-ui" ? "KdtReportsUI-" : "KdtReports-";
+            string temp = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            TicketStore.Current = new TicketStore(temp);
+            try
+            {
+                if (args[0] == "--reports-ui")
+                {
+                    // Real transport, explicit user click only. Keep test tickets out of the user's history.
+                    Console.WriteLine("Isolated history: " + temp);
+                    using (var issue = new IssueDialog(false) { ShowInTaskbar = true })
+                        issue.ShowDialog();
+                    using var updates = new UpdateSession();
+                    using var dialog = new TicketDialog(false, null, updates) { ShowInTaskbar = true };
+                    dialog.ShowDialog();
+                    return;
+                }
+                if (args[0] == "--ticket-sync")
+                {
+                    try { CheckLiveTicket(); }
+                    catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
+                    return;
+                }
+                CheckTicketHistory(temp);
+                CheckSupportAndTemplates();
+                CheckReportAttachments(temp);
+                CheckSupportTransfer(temp);
+            }
+            finally
+            {
+                foreach (string file in Directory.GetFiles(temp)) File.Delete(file);
+                Directory.Delete(temp);
+            }
+            return;
+        }
+        if (args.Length == 2 && args[0] is "--package-cad" or "--package-exclusions")
+        {
+            try { CheckPackageCad(Path.GetFullPath(args[1]), args[0] == "--package-exclusions"); }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
+            return;
+        }
+        if (args.Length == 1 && args[0] == "--package-preview")
+        {
+            CheckPackageWindow(null);
+            return;
+        }
+        if (args.Length == 2 && args[0] == "--package-ui")
+        {
+            CheckPackageWindow(Path.GetFullPath(args[1]));
+            return;
+        }
         if (args.Length == 3 && args[0] == "--assembly-cad")
         {
             CheckAssemblyCad(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]));
@@ -127,17 +180,26 @@ internal static partial class Program
             CheckAssemblyPreviewCad(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), args[3]);
             return;
         }
-        if (args.Length == 1 && args[0] == "--release-cad")
+        if (args.Length == 1 && args[0] is "--release-cad" or "--release-cad-private")
         {
-            string a4 = CreateSheetCopy(4, true);
-            string a3 = CreateSheetCopy(3, false);
-            CheckDrawingConsistencyCopy(a4);
-            CheckSheetMatrix();
-            foreach (string scenario in new[] { "cut-ra", "cut-rz", "fasteners", "fasteners-g", "threads", "inspection" })
-                CheckBlankDrawing(scenario);
-            CheckBuilderDrawing(a4, "part-m");
-            CheckBuilderDrawing(a3, "weld-zp-II");
-            Console.WriteLine("PASS: release drawing checks.");
+            static void CheckReleaseDrawings()
+            {
+                string a4 = CreateSheetCopy(4, true);
+                string a3 = CreateSheetCopy(3, false);
+                CheckDrawingConsistencyCopy(a4);
+                CheckSheetMatrix();
+                foreach (string scenario in new[] { "cut-ra", "cut-rz", "fasteners", "fasteners-g", "threads", "inspection" })
+                    CheckBlankDrawing(scenario);
+                CheckBuilderDrawing(a4, "part-m");
+                CheckBuilderDrawing(a3, "weld-zp-II");
+                Console.WriteLine("PASS: release drawing checks.");
+            }
+            if (args[0] == "--release-cad-private")
+            {
+                try { CheckPrivateCad(CheckReleaseDrawings); }
+                catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
+            }
+            else CheckReleaseDrawings();
             return;
         }
         if (args.Length == 1 && args[0] == "--sheet-matrix")
@@ -205,11 +267,15 @@ internal static partial class Program
         Check(options.StampFields().Select(f => f.Id).SequenceEqual(new[]{110,111,114}), "Optional stamp cells");
         string dir = Path.Combine(Path.GetTempPath(), "KompasDrawingTools-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        TicketStore.Current = new TicketStore(dir);
         try
         {
             CheckAssemblyModel(dir);
+            CheckDesignations(dir);
             CheckSupportAndTemplates();
+            CheckTicketHistory(dir);
             CheckReportAttachments(dir);
+            CheckSupportTransfer(dir);
             CheckDrawingConsistency();
             CheckInteractions(dir);
             CheckReleaseRegressions();

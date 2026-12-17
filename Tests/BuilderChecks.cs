@@ -201,11 +201,12 @@ internal static partial class Program
                     "Открыл раскрой, выбрал второй лист и нажал «Весь лист».";
                 Capture(report, "report");
                 Descendants(report).OfType<Button>().Single(b => b.Text == "Отправить").PerformClick();
-                Check(Descendants(report).Any(c => c.Text.Contains("не подтвердил")), "Missing report status");
+                Check(Descendants(report).Any(c => c.Text.Contains(SupportTicket.Waiting)), "Missing report status");
                 report.Size = report.MinimumSize;
                 Capture(report, "report-small");
                 var buttons = Descendants(report).OfType<Button>().Where(b => b.Parent is FlowLayoutPanel).ToArray();
                 Check(buttons.Length == 4 && buttons.All(b => b.Parent!.ClientRectangle.Contains(b.Bounds)), "Report actions clipped");
+                Descendants(report).OfType<TextBox>().Single(t => t.Multiline).AppendText(" Новое описание.");
                 buttons.Single(b => b.Text == "Через почту…").PerformClick();
                 Check(Descendants(report).Any(c => c.Text.Contains("Не удалось открыть почту")), "Missing mail fallback");
             }
@@ -215,7 +216,8 @@ internal static partial class Program
                 var about = Descendants(form).OfType<CommandButton>().Single(b => b.Name == "about");
                 var root = tabs.Parent!;
                 var rect = tabs.GetTabRect(0);
-                Check(about.HasSymbol && rect.Width >= TextRenderer.MeasureText(tabs.TabPages[0].Text, tabs.Font).Width &&
+                Check(about.HasSymbol && tabs.TabPages.Cast<TabPage>().All(page =>
+                    rect.Width >= TextRenderer.MeasureText(page.Text, tabs.Font).Width) &&
                     tabs.GetTabRect(tabs.TabCount - 1).Right + tabs.Left < about.Left && root.ClientRectangle.Contains(about.Bounds) &&
                     root.GetChildAtPoint(about.Location) == about &&
                     about.Bottom <= tabs.Top + tabs.DisplayRectangle.Top,
@@ -248,15 +250,23 @@ internal static partial class Program
                 tabs.TabPages.Remove(other);
             }
             organization.Text = storage.Load().Company;
+            var wideSize = form.ClientSize;
             form.ClientSize = new Size(form.Dp(460), form.Dp(575));
             Capture(form, "main-narrow");
             CheckStrip();
+            Check(tabs.TabPages[0].AccessibleName == "Заполнение чертежа" && tabs.TabPages[1].AccessibleName == "Состав изделия",
+                "Keep accessible names at minimum width");
             var workspace = Descendants(drawing).OfType<DrawingWorkspace>().Single();
             var before = apply.PointToScreen(Point.Empty);
             workspace.AutoScrollPosition = new Point(0, workspace.DisplayRectangle.Height);
             Capture(form, "main-scrolled");
             Check(workspace.AutoScrollPosition.Y < 0 && apply.PointToScreen(Point.Empty) == before &&
                 apply.Bottom <= apply.Parent!.ClientSize.Height, "Apply must remain in view while scrolling");
+            form.ClientSize = wideSize;
+            Application.DoEvents();
+            CheckStrip();
+            Check(tabs.TabPages[0].Text == "Заполнение чертежа" && tabs.TabPages[1].Text == "Состав изделия",
+                "Restore full titles after resizing");
             form.Close();
         }
         CheckProfileUi(Path.GetDirectoryName(storage.FilePath)!, Show, Capture);
