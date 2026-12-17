@@ -19,6 +19,12 @@ internal static class Program
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args.Length == 1 && args[0] == "--restore-names")
+        {
+            using var restore = new SupportRecoveryDialog();
+            Application.Run(restore);
+            return;
+        }
         if (args.Length == 1 && args[0] == UpdateInstaller.Apply)
         {
             UpdateInstaller.RunHelper();

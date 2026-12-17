@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace KompasDrawingTools;
@@ -54,13 +55,31 @@ internal sealed class WorkspaceTabs : TabControl
 
     private void FitTabs()
     {
-        Font target = this.UiFont(Width < this.Dp(490) ? InterfaceStyle.Strong : InterfaceStyle.Section);
+        int room = Math.Max(1, (Width - this.Dp(52)) / Math.Max(1, TabCount));
+        // Decide from the full title, even when expanding a compact window.
+        // Keep the full accessible names for keyboard and screen reader users.
+        const string drawing = "Заполнение чертежа", product = "Состав изделия";
+        if (TabCount >= 2 && TabPages[1] is AssemblyPage)
+        {
+            bool compact = TextRenderer.MeasureText(drawing, this.UiFont(InterfaceStyle.Small)).Width + this.Dp(12) > room;
+            TabPages[0].AccessibleName = drawing;
+            TabPages[1].AccessibleName = product;
+            TabPages[0].Text = compact ? "Чертёж" : drawing;
+            TabPages[1].Text = compact ? "Состав" : product;
+        }
+        Font target = this.UiFont(InterfaceStyle.Section);
+        foreach (var design in new[] { InterfaceStyle.Section, InterfaceStyle.Strong, InterfaceStyle.Small })
+        {
+            target = this.UiFont(design);
+            if (TabPages.Cast<TabPage>().All(p => TextRenderer.MeasureText(p.Text, target).Width + this.Dp(6) <= room))
+                break;
+        }
         if (!Font.Equals(target)) Font = target;
         int width = 0;
         foreach (TabPage page in TabPages)
             width = Math.Max(width, TextRenderer.MeasureText(page.Text, Font).Width);
-        int iconSpace=Width>=2*(width+Font.Height+this.Dp(28))+this.Dp(90) ? Font.Height+this.Dp(8) : 0;
-        var size = new Size(width + this.Dp(20)+iconSpace, Math.Max(this.Dp(42),Font.Height+this.Dp(12)));
+        int iconSpace = room >= width + Font.Height + this.Dp(28) ? Font.Height + this.Dp(8) : 0;
+        var size = new Size(Math.Min(room, width + this.Dp(20) + iconSpace), Math.Max(this.Dp(42),Font.Height+this.Dp(12)));
         if (ItemSize != size) ItemSize = size;
     }
 
@@ -83,7 +102,8 @@ internal sealed class WorkspaceTabs : TabControl
             if (size>0 && tab.Width>=needed)
             {
                 int x=tab.Left+(tab.Width-needed)/2;
-                WorkshopIcons.Draw(g,TabPages[i] is AssemblyPage?Symbol.Assembly:Symbol.Drawing,
+                WorkshopIcons.Draw(g,TabPages[i] is AssemblyPage ? Symbol.Assembly :
+                    TabPages[i] is AssemblyPackagePage ? Symbol.Copy : Symbol.Drawing,
                     new Rectangle(x,tab.Top+(tab.Height-size)/2,size,size),ink);
                 caption.X+=size+this.Dp(7);
                 caption.Width-=size+this.Dp(7);
@@ -331,6 +351,7 @@ internal sealed class InputField : Panel
     private readonly Panel viewport;
     private readonly string placeholder;
     private readonly Label? displayValue;
+    private ChoicePopup? popup;
 
     internal InputField(Control input, string name, string placeholder = "")
     {
@@ -363,8 +384,19 @@ internal sealed class InputField : Panel
                 displayValue.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && input.Enabled) input.Focus(); };
                 combo.TextChanged += (_, _) => displayValue.Text = combo.Text;
             }
-            combo.DropDown += (_, _) => SetColors();
-            combo.DropDownClosed += (_, _) => SetColors();
+            combo.DropDown += (_, _) =>
+            {
+                popup?.Detach();
+                popup = ChoicePopup.Open(this, combo);
+                SetColors();
+            };
+            combo.DropDownClosed += (_, _) =>
+            {
+                popup?.Detach();
+                popup = null;
+                SetColors();
+            };
+            combo.HandleDestroyed += (_, _) => { popup?.Detach(); popup = null; };
         }
         else if (input is TextBox box) box.BorderStyle = BorderStyle.None;
         input.GotFocus += (_, _) => SetColors();
@@ -400,16 +432,20 @@ internal sealed class InputField : Panel
     {
         base.OnLayout(e);
         if (viewport == null) return;
-        int h = Math.Min(Math.Max(1, Height - this.Dp(5)), input.Font.Height + this.Dp(4));
+        int h = Math.Min(Math.Max(1, Height - this.Dp(5)), input.Font.Height + (displayValue == null ? this.Dp(4) : 0));
         int left = this.Dp(10);
         viewport.SetBounds(left, (Height - h) / 2, Math.Max(1, Width - left - this.Dp(combo == null ? 8 : 30)), h);
         if (combo == null) input.SetBounds(0, (h - input.PreferredSize.Height) / 2, viewport.Width, input.PreferredSize.Height);
         else
         {
-            combo.ItemHeight = this.Dp(27);
+            bool icons = combo.Items.Count > 0 && combo.Items[0] is IconChoice;
+            combo.ItemHeight = Math.Max(input.Font.Height + this.Dp(12), this.Dp(icons ? 39 : 34));
             // Owner-drawn native combos can be taller than PreferredHeight.
             int arrow = Math.Max(this.Dp(34), SystemInformation.VerticalScrollBarWidth + this.Dp(10));
-            combo.SetBounds(-this.Dp(3), (h - combo.Height) / 2, viewport.Width + arrow, combo.Height);
+            // The native edit control draws at the top of the row. Center its
+            // single line independently of the taller popup items.
+            int offset = (h - (displayValue == null ? combo.Height : combo.PreferredHeight)) / 2;
+            combo.SetBounds(-this.Dp(3), offset, viewport.Width + arrow, combo.Height);
         }
     }
 
@@ -418,46 +454,86 @@ internal sealed class InputField : Panel
         var g = e.Graphics;
         g.Clear(InterfaceStyle.Behind(this));
         if (Width < 4 || Height < 4) return;
-        bool active = input.ContainsFocus || combo?.DroppedDown == true;
+        bool expanded = popup != null || combo?.DroppedDown == true;
+        bool active = input.ContainsFocus || expanded;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var shape = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(4));
+        using var shape = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(combo == null ? 4 : 6));
         using var fill = new SolidBrush(BackColor);
-        using var edge = new Pen(input.Enabled ? InterfaceStyle.InputBorder : InterfaceStyle.Border);
+        bool focus = combo != null && active && input.Enabled;
+        using var edge = new Pen(focus ? InterfaceStyle.Blue : input.Enabled ? InterfaceStyle.InputBorder : InterfaceStyle.Border,
+            focus ? this.Dp(1) : 1) { Alignment = PenAlignment.Inset };
         g.FillPath(fill, shape); g.DrawPath(edge, shape);
-        if (active || combo == null && input.Enabled)
+        if (combo == null && input.Enabled)
         {
             using var bar = new Pen(active ? InterfaceStyle.Accent : InterfaceStyle.Muted, this.Dp(active ? 2 : 1));
             g.DrawLine(bar, this.Dp(3), Height - bar.Width / 2, Width - this.Dp(3), Height - bar.Width / 2);
         }
         if (combo != null)
-            TextRenderer.DrawText(g, Glyph.Down, this.UiFont(InterfaceStyle.Icons), new Rectangle(Width - this.Dp(28), 0, this.Dp(24), Height),
-                input.Enabled ? InterfaceStyle.Muted : InterfaceStyle.Disabled,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        {
+            var state = g.Save();
+            g.TranslateTransform(Width - this.Dp(17), Height / 2f);
+            if (expanded) g.RotateTransform(180);
+            int size = this.Dp(18);
+            WorkshopIcons.Draw(g, Symbol.Down, new Rectangle(-size / 2, -size / 2, size, size),
+                !input.Enabled ? InterfaceStyle.Disabled : expanded ? InterfaceStyle.Blue : InterfaceStyle.Muted);
+            g.Restore(state);
+        }
     }
 
     private void DrawItem(object? sender, DrawItemEventArgs e)
     {
         if (combo == null || e.Bounds.Width <= 0) return;
         bool face = (e.State & DrawItemState.ComboBoxEdit) != 0;
-        bool selected = (e.State & DrawItemState.Selected) != 0 && !face;
-        var bg = face ? BackColor : selected ? InterfaceStyle.Selection : InterfaceStyle.Surface;
-        var fg = selected ? InterfaceStyle.SelectionInk : !combo.Enabled || e.Index < 0 ? InterfaceStyle.Disabled : InterfaceStyle.Ink;
+        int index = face && popup != null ? popup.Current : e.Index;
+        if (index >= combo.Items.Count) return;
+        bool hot = !face && (e.State & DrawItemState.Selected) != 0;
+        bool current = !face && index >= 0 && index == (popup?.Current ?? combo.SelectedIndex);
+        var bg = face ? BackColor : ChoicePopup.Background;
+        var fg = !combo.Enabled || index < 0 ? InterfaceStyle.Disabled : InterfaceStyle.Ink;
         using var fill = new SolidBrush(bg);
         e.Graphics.FillRectangle(fill, e.Bounds);
         var rect = e.Bounds;
         if (face) rect.Width = Math.Max(1, Math.Min(rect.Width, viewport.Width - combo.Left - rect.X - this.Dp(2)));
         else
         {
-            if (selected)
+            if (hot || current)
             {
-                using var marker = new SolidBrush(fg);
-                e.Graphics.FillRectangle(marker, rect.Left + this.Dp(2), rect.Top + this.Dp(4),
-                    this.Dp(3), Math.Max(1, rect.Height - this.Dp(8)));
+                bool high = SystemInformation.HighContrast;
+                Color tint = high ? (hot ? SystemColors.Highlight : bg) : current
+                    ? InterfaceStyle.Blend(bg, InterfaceStyle.Blue, hot ? .19f : .13f)
+                    : InterfaceStyle.Blend(bg, InterfaceStyle.Ink, .075f);
+                if (high && hot) fg = SystemColors.HighlightText;
+                var state = e.Graphics.Save();
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using var highlight = new SolidBrush(tint);
+                using var row = InterfaceStyle.Rounded(Rectangle.Inflate(rect, -this.Dp(1), -this.Dp(1)), this.Dp(5));
+                e.Graphics.FillPath(highlight, row);
+                e.Graphics.Restore(state);
             }
-            rect.X += this.Dp(10);
-            rect.Width = Math.Max(1, rect.Width - this.Dp(14));
+            if (current)
+                WorkshopIcons.Draw(e.Graphics, Symbol.Done,
+                    new Rectangle(rect.Right - this.Dp(27), rect.Top + (rect.Height - this.Dp(17)) / 2, this.Dp(17), this.Dp(17)),
+                    SystemInformation.HighContrast ? fg : InterfaceStyle.Blue);
+            rect.X += this.Dp(ChoicePopup.TextInset);
+            rect.Width = Math.Max(1, rect.Width - this.Dp(ChoicePopup.TextInset + ChoicePopup.MarkSpace));
         }
-        string value = e.Index < 0 ? placeholder : combo.GetItemText(combo.Items[e.Index]);
+        var item = index < 0 ? null : combo.Items[index];
+        string value = item == null ? placeholder : combo.GetItemText(item);
+        if (item is IconChoice choice)
+        {
+            int size = this.Dp(18), space = this.Dp(ChoicePopup.IconSpace);
+            if (face && choice.ShortTitle != null && ChoicePopup.TextWidth(value, combo.Font) > rect.Width - space)
+                value = choice.ShortTitle;
+            if (!face || ChoicePopup.TextWidth(value, combo.Font) <= rect.Width - space)
+            {
+                WorkshopIcons.Draw(e.Graphics, choice.Icon,
+                    new Rectangle(rect.Left, rect.Top + (rect.Height - size) / 2, size, size),
+                    !combo.Enabled || SystemInformation.HighContrast ? fg :
+                    current || face ? InterfaceStyle.Blue : InterfaceStyle.Muted);
+                rect.X += space;
+                rect.Width = Math.Max(1, rect.Width - space);
+            }
+        }
         TextRenderer.DrawText(e.Graphics, value, combo.Font, rect, fg, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
             TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }

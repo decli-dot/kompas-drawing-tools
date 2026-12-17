@@ -11,6 +11,25 @@ internal static partial class Program
 {
     private static void CheckInteractions(string dir)
     {
+        foreach (int dpi in new[] { 96, 120, 144, 192, 240 })
+        {
+            int D(int pixels) => DisplayScale.Pixels(pixels, dpi);
+            var screen = new Rectangle(-D(900), D(20), D(900), D(580));
+            var anchor = new Rectangle(-D(880), D(30), D(185), D(34));
+            Rectangle Menu(int width, int count) => ChoicePopup.Fit(anchor, screen, D(width), D(39),
+                count, 12, D(4), D(5), D(17));
+            var list = Menu(292, 4);
+            Check(list.Left == anchor.Left && list.Top == anchor.Bottom + D(5) && list.Width == D(292) &&
+                list.Height == 4 * D(39) + 2 * D(4), "Full operation names and integral menu rows");
+            anchor.Location = new Point(screen.Right - anchor.Width, screen.Bottom - anchor.Height);
+            list = Menu(320, 25);
+            Check(screen.Contains(list) && list.Right == screen.Right && list.Bottom == anchor.Top - D(5) &&
+                list.Width == D(320) + D(17), "Menu above field with room for its scrollbar");
+            anchor.Y = D(300);
+            list = Menu(1200, 25);
+            Check(screen.Contains(list) && !anchor.IntersectsWith(list) && (list.Height - 2 * D(4)) % D(39) == 0,
+                "Menu fits the working area of a small secondary monitor");
+        }
         double Linear(byte c) => c <= 10 ? c / 3294.6 : Math.Pow((c / 255d + .055) / 1.055, 2.4);
         double Luminance(Color c) => .2126 * Linear(c.R) + .7152 * Linear(c.G) + .0722 * Linear(c.B);
         foreach (bool dark in new[] { false, true })

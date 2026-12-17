@@ -16,6 +16,7 @@ internal sealed class ReportAttachment
     internal const string BundleName = "KOMPAS-Report.zip";
     internal string Name { get; }
     internal byte[] Bytes { get; }
+    internal string? ModelGroup { get; private set; }
 
     private ReportAttachment(string name, byte[] bytes)
     {
@@ -37,7 +38,26 @@ internal sealed class ReportAttachment
 
     // The relay strips non-ASCII characters from MIME attachment names.
     internal static bool NeedsZip(ReportAttachment[] files) =>
-        files.Any(file => file.Name.Any(c => c > 127));
+        files.Any(file => file.ModelGroup != null || file.Name.Any(c => c > 127));
+
+    internal static ReportAttachment[] AddPrivate(ReportAttachment[] current, SupportPrivacy job)
+    {
+        foreach (var item in job.Files) item.Verify();
+        var files = Add(current, job.Files.Select(m => m.Source).ToArray());
+        string group = job.Files.Last().Entry;
+        foreach (var file in files.Skip(current.Length)) file.ModelGroup = group;
+        foreach (var item in job.Files) item.Verify();
+        return files;
+    }
+
+    internal static void CheckModels(ReportAttachment[] files)
+    {
+        if (files.Any(f => f.ModelGroup == null && (SupportModels.IsModel(f.Name) ||
+            f.Name.EndsWith(".kdtmap", StringComparison.OrdinalIgnoreCase))) ||
+            files.Where(f => f.ModelGroup != null).GroupBy(f => f.ModelGroup).Any(g =>
+                !g.Any(f => SupportModels.IsModel(f.Name)) || !g.Any(f => f.Name == Path.GetFileName(g.Key))))
+            throw new UserInputException("Передача исходных моделей запрещена. Добавьте комплект заново.");
+    }
 
     internal static ReportAttachment Bundle(ReportAttachment[] files, CancellationToken token)
     {

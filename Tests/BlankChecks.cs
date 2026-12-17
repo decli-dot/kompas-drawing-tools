@@ -94,17 +94,18 @@ internal static partial class Program
             analysis.Models.Single().Path==part,"Deduplicate problem parts and hide local paths");
         host.Close();
         var none=Array.Empty<ReportAttachment>();
-        var text=AssemblyAnalysis.Attach(none,analysis.Text,Array.Empty<AssemblyAnalysis.Model>());
+        var text=ReportAttachment.WithAnalysis(none,analysis.Text);
         Check(text.Length==1 && Encoding.UTF8.GetString(text[0].Bytes).Contains("Макс. толщина"),"No model by default");
-        Reject(()=>AssemblyAnalysis.Attach(text,analysis.Text,analysis.Models.ToArray()));
-        Reject(()=>AssemblyAnalysis.Attach(none,analysis.Text,new[]{
+        Reject(()=>ReportAttachment.WithAnalysis(text,analysis.Text));
+        Reject(()=>AssemblyAnalysis.VerifyModels(new[]{
             new AssemblyAnalysis.Model(Path.Combine(dir,"host.a3d"),"",DateTime.UtcNow)}));
-        var selected=AssemblyAnalysis.Attach(none,analysis.Text,analysis.Models.ToArray());
-        Check(selected.Length==2 && selected[1].Name=="Колесо.m3d","Only chosen part");
+        AssemblyAnalysis.VerifyModels(analysis.Models.ToArray());
+        var selected=ReportAttachment.Add(text, new[] {part});
+        Reject(()=>ReportAttachment.CheckModels(selected));
         CheckAnalysisDialog(analysis);
         File.WriteAllText(part,"modified");
         File.SetLastWriteTimeUtc(part,row.FileTime.AddMinutes(1));
-        Reject(()=>AssemblyAnalysis.Attach(none,analysis.Text,analysis.Models.ToArray()));
+        Reject(()=>AssemblyAnalysis.VerifyModels(analysis.Models.ToArray()));
         Check(Encoding.UTF8.GetString(selected[1].Bytes)=="synthetic","Selected version retained");
         Console.WriteLine("PASS: round blanks, opt-in controls, assembly analysis and explicit model attachments.");
     }
@@ -125,8 +126,7 @@ internal static partial class Program
             dialog.Opacity=0;
             var list=Descendants(dialog).OfType<ListView>().Single();
             initial=list.CheckedItems.Count==0;
-            list.Items[0].Checked=true;
-            Descendants(dialog).OfType<TextBox>().Single().Text="Edited preview";
+            Descendants(dialog).OfType<TextBox>().Single().Text="Edited preview R-1";
             Descendants(dialog).OfType<Button>().Single(b=>b.Text=="Добавить в отчёт").PerformClick();
         };
         timer.Start();
@@ -136,8 +136,8 @@ internal static partial class Program
         while(!send.Enabled && watch.Elapsed.TotalSeconds<5) { Application.DoEvents(); System.Threading.Thread.Sleep(5); }
         Check(initial && sent==null && send.Enabled,"Analysis must not send or select models automatically");
         send.PerformClick();
-        Check(sent?.Length==2 && Encoding.UTF8.GetString(sent[0].Bytes).EndsWith("Edited preview") &&
-            sent[1].Name=="Колесо.m3d","Submit exactly the approved report and model to mock transport");
+        Check(sent?.Length==1 && Encoding.UTF8.GetString(sent[0].Bytes).Contains("Edited preview") &&
+            !Encoding.UTF8.GetString(sent[0].Bytes).Contains("R-1"), "Redact identities in the edited analysis, never attach the raw model");
         form.Close();
     }
 }

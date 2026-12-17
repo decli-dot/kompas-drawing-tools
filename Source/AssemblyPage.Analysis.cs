@@ -7,6 +7,7 @@ internal sealed partial class AssemblyPage
 {
     private readonly Queue<string> history=new();
     private string coverage="Состав не прочитан.";
+    private bool awaitingComposition;
 
     private void RecordOperation(string stage, TimeSpan elapsed, Exception? error)
     {
@@ -21,7 +22,8 @@ internal sealed partial class AssemblyPage
         if (error!=null) coverage="Последняя операция не завершена. Ниже показаны доступные данные предыдущих этапов.";
     }
 
-    internal AssemblyAnalysis Analyze() => new(composition,history,errors,warnings,review,results,OptionsFor,coverage);
+    internal AssemblyAnalysis Analyze() => new(composition,history,errors,warnings,
+        review,results,OptionsFor,coverage,preview.Worker,sizeErrors,awaitingComposition);
 
     private void ShowAnalysisReport()
     {

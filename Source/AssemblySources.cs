@@ -16,21 +16,27 @@ internal sealed class AssemblySourceException : UserInputException
 internal sealed partial class AssemblyComposition
 {
     internal string SourceNotice { get; private set; } = "";
+    internal string SourceState { get; private set; } = "";
+    internal bool ReadOnlyAtInspection { get; private set; }
 
     internal void RecordSources(HashSet<string> changed, bool dirtyAtStart, bool dirtyAtEnd,
         bool justOpened, bool readOnly)
     {
+        ReadOnlyAtInspection = readOnly;
         foreach (var row in Rows)
             row.SourceChanged = row.FileName.Length != 0 && changed.Contains(row.FileName);
         Product.SourceChanged |= dirtyAtStart || dirtyAtEnd;
+        SourceState = $"API 7 · открыта сейчас {justOpened} · ReadOnly={readOnly} · Changed до чтения={dirtyAtStart}, после={dirtyAtEnd} · изменённых позиций {Rows.Count(r => r.SourceChanged)}";
+        SessionDiagnostics.Note(SourceState);
         if (Product.SourceChanged)
         {
             string when = dirtyAtStart
                 ? justOpened ? "КОМПАС отметил сборку изменённой при открытии." :
-                    "До чтения состава в сборке уже были несохранённые изменения."
+                    "До чтения состава КОМПАС уже выставил признак изменения сборки."
                 : "КОМПАС отметил сборку изменённой во время чтения состава.";
-            SourceNotice = when + (readOnly ? " Файл открыт только для чтения." : "") +
-                " Выгрузка остановлена. Проверьте модель и связи в КОМПАСе, затем обновите состав.";
+            SourceNotice = when + (readOnly ? " Открыта только для чтения. Проверьте связи и перестроение на копии." :
+                " Проверьте и сохраните или отмените правки в КОМПАСе.") +
+                " Выгрузка остановлена. Обновите состав после проверки.";
         }
         else if (Rows.FirstOrDefault(r => r.SourceChanged) is ComponentRow component)
             SourceNotice = "При чтении состава в «" + Path.GetFileName(component.FileName) +

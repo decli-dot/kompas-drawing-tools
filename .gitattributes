@@ -10,3 +10,7 @@
 *.ico binary
 *.frw binary
 *.png binary
+*.public binary
+*.LICENSE.txt text eol=lf
+*.gs text eol=lf
+*.cjs text eol=lf

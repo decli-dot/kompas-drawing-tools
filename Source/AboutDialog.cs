@@ -41,12 +41,14 @@ internal sealed class AboutDialog : Form
 {
     internal AboutDialog(bool assembly, Func<AssemblyAnalysis>? analysis=null, UpdateSession? updates=null)
     {
-        Configure(this, "О программе", new Size(612, 376), new Size(510, 354));
+        bool owner = System.IO.File.Exists(SupportOwner.LocalKey);
+        Configure(this, "О программе", new Size(612, owner ? 422 : 376), new Size(510, 354));
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ShowInTaskbar = MaximizeBox = MinimizeBox = false;
-        var body = Grid(1, 4);
-        Rows(body, 0, 112, 94, 58);
+        var body = Grid(1, 5);
+        Rows(body, 0, 112, 94, owner ? 46 : 0, 58);
+        body.RowStyles[3] = new RowStyle(SizeType.Absolute, owner ? 46 : 0);
         Controls.Add(body);
         body.Controls.Add(AboutArtwork.Header(), 0, 0);
 
@@ -58,8 +60,9 @@ internal sealed class AboutDialog : Form
         body.Controls.Add(UpdatePanel(updates), 0, 1);
         body.Controls.Add(ContactPanel(), 0, 2);
 
-        var footer = Grid(2, 1);
+        var footer = Grid(3, 1);
         footer.Padding = new Padding(14, 0, 22, 4);
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         FixedLastColumn(footer, 98);
         var report = new CommandButton("Сообщить об ошибке…", style: CommandStyle.Quiet)
@@ -71,13 +74,51 @@ internal sealed class AboutDialog : Form
             using var dialog = new IssueDialog(assembly, analysis: analysis);
             dialog.ShowDialog(this);
         };
+        var history = new CommandButton("Мои обращения", style: CommandStyle.Quiet)
+        {
+            Icon = Symbol.List, IconColor = Blue, Anchor = AnchorStyles.Left, Name = "myReports"
+        };
+        var store = TicketStore.Current;
+        void ShowCount()
+        {
+            history.Text = store.Unread == 0 ? "Мои обращения" : $"Мои обращения ({store.Unread})";
+            history.Highlight = store.Unread > 0;
+        }
+        ShowCount();
+        store.Changed += ShowCount;
+        Disposed += (_, _) => store.Changed -= ShowCount;
+        history.Click += (_, _) =>
+        {
+            using var dialog = new TicketDialog(assembly, analysis, updates);
+            if (dialog.ShowDialog(this) == DialogResult.OK && updates.Ready) DialogResult = DialogResult.OK;
+        };
         var close = new CommandButton("Закрыть")
         {
             Anchor = AnchorStyles.Left | AnchorStyles.Right, DialogResult = DialogResult.Cancel
         };
         footer.Controls.Add(report, 0, 0);
-        footer.Controls.Add(close, 1, 0);
-        body.Controls.Add(footer, 0, 3);
+        footer.Controls.Add(history, 1, 0);
+        footer.Controls.Add(close, 2, 0);
+        void Recover()
+        {
+            using var dialog = new SupportRecoveryDialog();
+            dialog.ShowDialog(this);
+        }
+        if (owner)
+        {
+            var recover = new CommandButton("Восстановить имена моделей…", style: CommandStyle.Quiet)
+                { Icon = Symbol.Layers, Anchor = AnchorStyles.Left, Margin = new Padding(14, 0, 0, 0) };
+            recover.Click += (_, _) => Recover();
+            body.Controls.Add(recover, 0, 3);
+        }
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyData != (Keys.Control | Keys.Shift | Keys.R)) return;
+            e.SuppressKeyPress = true;
+            Recover();
+        };
+        body.Controls.Add(footer, 0, 4);
         CancelButton = close;
     }
 
@@ -222,6 +263,7 @@ internal sealed class AboutDialog : Form
 internal sealed partial class IssueDialog : Form
 {
     private readonly ComboBox area = Choice();
+    private readonly TextBox subject = new() { MaxLength = 90, Name = "reportSubject" };
     private readonly TextBox message = new() { Multiline = true, ScrollBars = ScrollBars.Vertical, Font = Body,
         AccessibleName = "Описание ошибки", MaxLength = 6000, AcceptsReturn = true,
         BackColor = Input, ForeColor = Ink, Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 6) };
@@ -233,66 +275,141 @@ internal sealed partial class IssueDialog : Form
     private readonly Func<string, string, ReportAttachment[], CancellationToken, Task<ReportStatus>> submit;
     private CancellationTokenSource? pending;
     private string? acceptedReport;
+    private bool confirmationPending;
+    private readonly SupportTicket? parentTicket;
+    private SupportTicket? ticket;
+    private string? lastReport;
+    private string eventId = "";
+    private ReportAttachment[]? sentFiles;
+    internal string? TicketHash => ticket?.Hash;
 
     internal IssueDialog(bool assembly, Action<string>? compose = null,
         Func<string, string, ReportAttachment[], CancellationToken, Task<ReportStatus>>? deliver = null,
-        Func<AssemblyAnalysis>? analysis=null, bool showAnalysis=false)
+        Func<AssemblyAnalysis>? analysis=null, bool showAnalysis=false, SupportTicket? parentTicket=null)
     {
+        this.parentTicket = parentTicket;
         launch = compose ?? (uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose());
         submit = deliver ?? SupportDelivery.SendAsync;
-        Configure(this, "Сообщить об ошибке", new Size(644, 610), new Size(568, 550));
+        Configure(this, "Сообщить об ошибке", new Size(810, 654), new Size(690, 590));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = MinimizeBox = false;
         BackColor = Surface;
         var root = Grid(1, 2);
         Rows(root, 0, 64);
         Controls.Add(root);
-        var body = Grid(2, 8);
+        var body = Grid(2, 9);
         body.Padding = new Padding(22, 14, 22, 6);
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        Rows(body, 39, 29, 36, 36, 0, 124, 46, 44);
+        Rows(body, 39, 29, 36, 46, 36, 0, 124, 46, 44);
         root.Controls.Add(body, 0, 0);
         void Wide(Control c, int row) { body.Controls.Add(c, 0, row); body.SetColumnSpan(c, 2); }
         body.Controls.Add(Caption("Кому    " + SupportMail.Address, Strong), 0, 0);
         var address = new CommandButton("Копировать адрес", style: CommandStyle.Quiet);
         address.Click += (_, _) => { if (SupportMail.Copy(this, SupportMail.Address)) Notice("Адрес скопирован."); };
         body.Controls.Add(address, 1, 0);
-        Wide(Caption("Раздел программы", Body), 1);
-        area.Items.AddRange(new object[] { "Заполнение чертежа", "Состав изделия", "Конструктор ТТ",
-            "Предпросмотр", "Раскрой", "Выгрузка DXF и IGES", "Отчёты", "Другое" });
-        area.SelectedIndex = assembly ? 1 : 0;
-        var section=new InputField(area,"Раздел программы");
-        if (analysis==null) Wide(section,2);
-        else
+        var names = Grid(2, 1);
+        var fields = Grid(2, 1);
+        foreach (var pair in new[] { names, fields })
         {
-            body.Controls.Add(section,0,2);
-            analyze.Anchor=AnchorStyles.Right;
-            body.Controls.Add(analyze,1,2);
-            analyze.Click+=async (_,_)=>await ChooseAnalysis(analysis());
-            if (showAnalysis) Shown+=(_,_)=>analyze.PerformClick();
+            pair.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+            pair.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
         }
-        Wide(Caption("Что вы сделали, чего ожидали и что произошло?", Body), 3);
-        Wide(message, 4);
-        Wide(AttachmentPanel(), 5);
-        Wide(Caption("FormSubmit получит текст, раздел, версию программы и выбранные файлы.\r\n" +
-            "Текст хранится до 30 дней. Не отправляйте конфиденциальные данные.", Small, Muted), 6);
-        Wide(hint, 7);
+        names.Controls.Add(Caption("Раздел программы", Body), 0, 0);
+        names.Controls.Add(Caption("Кратко о проблеме", Body), 1, 0);
+        Wide(names, 1);
+        area.Items.AddRange(new object[] { "Заполнение чертежа", "Состав изделия", "Конструктор ТТ",
+            "Предпросмотр", "Раскрой", "Выгрузка DXF и IGES", "Отчёты", "Сборка и КД", "Другое" });
+        area.SelectedIndex = assembly ? 1 : 0;
+        fields.Controls.Add(new InputField(area, "Раздел программы") { Margin = new Padding(0,0,10,0) }, 0, 0);
+        fields.Controls.Add(new InputField(subject, "Кратко о проблеме", "Можно оставить пустым"), 1, 0);
+        Wide(fields, 2);
+        if (parentTicket != null)
+        {
+            Text = "Дополнить обращение · " + parentTicket.Caption;
+            area.SelectedItem = parentTicket.Area;
+            subject.Text = parentTicket.Subject;
+            send.Text = "Дополнить";
+        }
+        var tools=Grid(3,1);
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        if (analysis==null) analyze.Text="Диагностика…";
+        analyze.Icon=Symbol.Report;
+        analyze.Anchor=transfer.Anchor=components.Anchor=AnchorStyles.Left;
+        transfer.Margin=components.Margin=new Padding(8,0,0,0);
+        tools.Controls.Add(analyze,0,0);
+        tools.Controls.Add(transfer,1,0);
+        tools.Controls.Add(components,2,0);
+        tools.SizeChanged += (_,_) =>
+        {
+            bool small = tools.Width < tools.Dp(735);
+            transfer.Text = small ? "Всю сборку…" : "Передать всю сборку…";
+            components.Text = small ? "Компоненты с ошибками…" : "Только компоненты с ошибками…";
+        };
+        Wide(tools,3);
+        analyze.Click+=async (_,_)=>await ChooseAnalysis(analysis?.Invoke() ?? new AssemblyAnalysis(), analysis==null);
+        transfer.Click+=(_,_)=>TransferAssembly(analysis?.Invoke() ?? new AssemblyAnalysis());
+        components.Click+=(_,_)=>TransferComponents(analysis?.Invoke() ?? new AssemblyAnalysis());
+        if (showAnalysis) Shown+=(_,_)=>analyze.PerformClick();
+        Wide(Caption("Что вы сделали, чего ожидали и что произошло?", Body), 4);
+        Wide(message, 5);
+        Wide(AttachmentPanel(), 6);
+        Wide(Caption("Отчёт и вложения получит FormSubmit. История хранится на этом ПК.\r\n" +
+            "Google проверяет статус по ключу и при сбое DNS ищет адрес formsubmit.co.", Small, Muted), 7);
+        Wide(hint, 8);
         var close = new CommandButton("Закрыть") { DialogResult = DialogResult.Cancel };
         root.Controls.Add(AboutDialog.Actions(send, open, copy, close), 0, 1);
         CancelButton = close;
-        copy.Click += (_, _) => { if (SupportMail.Copy(this, Report)) Notice("Текст отчёта скопирован."); };
+        copy.Click += (_, _) =>
+        {
+            if (Prepare(Awaiting ? SupportTicket.Waiting : acceptedReport == Report ? "Ждёт регистрации" : "Текст скопирован") &&
+                SupportMail.Copy(this, MailBody))
+                Notice("Текст скопирован. Сохраните строки KDT в письме для получения номера.");
+        };
         open.Click += (_, _) => Compose();
         send.Click += async (_, _) => await SendReportAsync();
         FormClosed += (_, _) => pending?.Cancel();
         Disposed += (_, _) => pending?.Cancel();
         area.SelectedIndexChanged += (_, _) => RefreshActions();
+        subject.TextChanged += (_, _) => RefreshActions();
         message.TextChanged += (_, _) => RefreshActions();
         Shown += (_, _) => message.Focus();
         RefreshActions();
     }
 
-    private string Report => SupportMail.BodyText(area.Text, message.Text);
+    private string Report => subject.Text + "\r\n" + SupportMail.BodyText(area.Text, message.Text);
+    private string Payload => ticket!.Envelope(eventId, message.Text, parentTicket != null);
+    private string MailBody => SupportMail.BodyText(area.Text, Payload);
+    private bool Awaiting => confirmationPending && lastReport == Report && sentFiles == files;
+    private bool ConfirmRepeat() => !Awaiting || ContentDialog.Ask(this, "Возможна повторная отправка",
+        "Письмо могло дойти. Сначала проверьте номер в «Моих обращениях». Отправить этот отчёт ещё раз?",
+        "Отправить повторно");
+
+    private bool Prepare(string delivery)
+    {
+        RedactReport();
+        if (ticket == null || lastReport != Report || sentFiles != files)
+        {
+            confirmationPending = false;
+            ticket = parentTicket ?? SupportTicket.Create(area.Text, subject.Text, message.Text);
+            lastReport = Report;
+            sentFiles = files;
+            eventId = Guid.NewGuid().ToString("N");
+        }
+        try
+        {
+            TicketStore.Current.Record(ticket, eventId, message.Text, delivery, parentTicket != null);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            SessionDiagnostics.Note($"История обращений · {ex.GetType().Name} · 0x{ex.HResult:X8}");
+            Notice($"Не удалось сохранить ключ обращения (0x{ex.HResult:X8}). Проверьте доступ к папке приложения.", true);
+            return false;
+        }
+    }
 
     private void Notice(string text, bool error = false)
     {
@@ -304,14 +421,17 @@ internal sealed partial class IssueDialog : Form
     {
         bool busy = pending != null || readingFiles;
         bool accepted = acceptedReport == Report;
-        area.Enabled = !busy;
+        area.Enabled = !busy && parentTicket == null;
+        subject.ReadOnly = busy || parentTicket != null;
         message.ReadOnly = pending != null;
+        transfer.Enabled = components.Enabled = !busy && !message.Text.Contains("https://filebin.net/");
         analyze.Enabled = attach.Enabled = fileList.Enabled = !busy;
         remove.Enabled = !busy && fileList.SelectedIndices.Count > 0;
-        copy.Enabled = !string.IsNullOrWhiteSpace(message.Text);
+        copy.Enabled = !busy && !string.IsNullOrWhiteSpace(message.Text);
         send.Enabled = open.Enabled = copy.Enabled && !busy && !accepted;
-        Notice(readingFiles ? "Добавляем файлы…" : busy ? "Отправляем отчёт…" :
-            accepted ? "Спасибо! Сервис принял отчёт для отправки автору." :
+        Notice(readingFiles ? "Проверяем вложения и готовим копии моделей…" : busy ? SupportTicket.Waiting + "… До 90 секунд." :
+            accepted ? "Сервис принял отчёт. Статус и номер после регистрации — в «Моих обращениях»." :
+            Awaiting ? SupportTicket.Waiting + ". Проверьте «Мои обращения» перед повторной отправкой." :
             ReportAttachment.NeedsZip(files) ? $"Чтобы сохранить имена, «Отправить» соберёт все файлы в {ReportAttachment.BundleName}." :
             files.Length > 0 ? "«Отправить» передаст все файлы из списка. В почтовом приложении прикрепите их вручную." :
             "«Отправить» работает прямо здесь. «Через почту…» открывает письмо в вашем приложении.");
@@ -319,54 +439,75 @@ internal sealed partial class IssueDialog : Form
 
     private async Task SendReportAsync()
     {
-        if (pending != null || !send.Enabled) return;
+        if (pending != null || !send.Enabled || !ConfirmRepeat()) return;
+        if (!Prepare(SupportTicket.Waiting)) return;
         string report = Report;
         using var operation = new CancellationTokenSource();
         pending = operation;
         RefreshActions();
+        var timer = Stopwatch.StartNew();
         ReportStatus status;
         try
         {
-            status = await submit(area.Text, message.Text, files, operation.Token);
+            status = await submit(area.Text, Payload, files, operation.Token);
         }
-        catch (Exception)
+        catch (OperationCanceledException) when (!operation.IsCancellationRequested)
         {
-            // A timeout can happen after acceptance. Never retry silently or launch another application.
+            SessionDiagnostics.Note($"FormSubmit · время ожидания истекло · {timer.ElapsedMilliseconds} мс");
             status = ReportStatus.Unconfirmed;
         }
+        catch (Exception ex)
+        {
+            // A timeout can happen after acceptance. Never retry silently or launch another application.
+            SessionDiagnostics.Finish("Отправка отчёта",timer.Elapsed,ex);
+            status = SupportDelivery.DnsFailure(ex) ? ReportStatus.DnsFailure : ReportStatus.Unconfirmed;
+        }
         finally { pending = null; }
+        SessionDiagnostics.Note($"FormSubmit · {status} · {timer.ElapsedMilliseconds} мс");
         if (operation.IsCancellationRequested || IsDisposed || Disposing) return;
+        confirmationPending = status is ReportStatus.Unconfirmed or ReportStatus.NeedsActivation;
         if (status == ReportStatus.Accepted) acceptedReport = report;
         RefreshActions();
-        if (status == ReportStatus.Accepted) return;
+        if (status == ReportStatus.Accepted)
+        {
+            if (!Prepare("Ждёт регистрации"))
+                Notice("Сервис принял отчёт. Не удалось обновить локальный статус. Повторно отправлять не нужно.", true);
+            return;
+        }
+        if (status == ReportStatus.DnsFailure || status == ReportStatus.TooLarge || status == ReportStatus.RateLimited)
+            Prepare("Не отправлено");
         Notice(status switch
         {
             ReportStatus.NeedsActivation => "Автору нужно подтвердить форму. Отчёт может прийти после активации.",
             ReportStatus.RateLimited => "Слишком много запросов. Повторите позже или отправьте через почту.",
             ReportStatus.TooLarge => "Размер ZIP превышает 10 МБ. Уберите часть вложений и повторите отправку.",
-            _ => "Сервис не подтвердил отправку. Текст остался в окне. Проверьте подключение или выберите «Через почту…»."
-        }, true);
+            ReportStatus.DnsFailure => "Не удалось подключиться к FormSubmit или прокси. Письмо не отправлено. Проверьте сеть.",
+            _ => SupportTicket.Waiting + ". Письмо могло дойти. Проверьте «Мои обращения» перед повторной отправкой."
+        }, status != ReportStatus.Unconfirmed);
     }
 
     private void Compose()
     {
+        if (!ConfirmRepeat()) return;
         if (files.Length != 0 && !ContentDialog.Ask(this, "Вложения в почтовом приложении",
             "В черновик попадёт только текст. Прикрепите файлы вручную перед отправкой. Для отправки с вложениями из программы нажмите «Отмена», затем «Отправить».",
             "Открыть черновик")) return;
         try
         {
-            string uri = SupportMail.Draft(area.Text, Report);
+            if (!Prepare("Черновик в почте")) return;
+            string uri = SupportMail.Draft(area.Text, MailBody);
             // Some Windows mail handlers silently truncate long links.
             bool paste = uri.Length > 1900;
             if (paste)
             {
                 if (!ContentDialog.Ask(this, "Длинный отчёт",
                     "Скопировать текст в буфер обмена и открыть письмо? Вставьте текст в письмо сочетанием Ctrl + V.",
-                    "Скопировать и открыть") || !SupportMail.Copy(this, Report)) return;
+                    "Скопировать и открыть") || !SupportMail.Copy(this, MailBody)) return;
                 uri = SupportMail.Draft(area.Text, null);
             }
             launch(uri);
-            if (paste) Notice("Вставьте текст отчёта в письмо сочетанием Ctrl + V.");
+            Notice(paste ? "Вставьте текст отчёта в письмо сочетанием Ctrl + V." :
+                "Завершите отправку в почте. Номер появится в «Моих обращениях» после регистрации.");
         }
         catch (Exception)
         {

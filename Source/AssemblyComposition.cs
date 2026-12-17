@@ -72,6 +72,8 @@ internal sealed class ComponentRow
 {
     internal string SectionName = "", Variant = "";
     internal bool NoDrawing, NameFromFile, Rectangle, SourceChanged;
+    // The KOMPAS format field (NoDrawing) does not identify the generating operation.
+    internal bool CreatedByEasySteel;
     internal PlateBlank? Plate;
     internal string? ProfileKey;
     internal RoundBlank? Blank;
@@ -274,7 +276,7 @@ internal sealed class ComponentRow
 
     // Equal planar contours can come from different thicknesses of the same
     // material. Include the measured stock before aggregating occurrences.
-    internal string Key => SourceKey + (Section == SpecificationSection.Materials
+    internal string Key => SourceKey + (CreatedByEasySteel ? "\0EasySteel" : "") + (Section == SpecificationSection.Materials
         ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}") +
             (Amount.Metres.HasValue ? FormattableString.Invariant($"\0{Amount.Metres:R}") : "")
         : Spec.MeasuredSheet ? "\0" + Spec.StockKey : "");
@@ -296,6 +298,12 @@ internal sealed class ComponentNode
     internal int Depth { get; }
     internal int Instances;
     internal int InParent => Instances / (Parent?.Instances ?? 1);
+    // Several solids can share one specification row. Preserve every native
+    // ID before Add folds repeated names, so edits address the actual bodies.
+    internal HashSet<int>? BodyIds;
+    // A row is shared even across different subassemblies. Keep the local
+    // insertion indices on the branch, before occurrence aggregation.
+    internal HashSet<int>? PartIndices;
     internal readonly List<ComponentNode> Children = new();
     internal string Path => Parent == null ? Item.Description : Parent.Path + "  ›  " + Item.Description;
 
@@ -340,6 +348,8 @@ internal sealed partial class AssemblyComposition
 
     internal ComponentNode Add(ComponentRow row, ComponentNode? parent = null)
     {
+        int bodyId = row.BodyId;
+        int slot = row.PartPath.Length == 0 ? -1 : row.PartPath[row.PartPath.Length - 1];
         int instances = row.Quantity;
         if (byKey.TryGetValue(row.Key, out var existing))
         {
@@ -376,6 +386,8 @@ internal sealed partial class AssemblyComposition
             else parent.Children.Add(node);
         }
         node.Instances += instances;
+        if (row.Kind == ComponentKind.Body) (node.BodyIds ??= new HashSet<int>()).Add(bodyId);
+        else if (parent != null && slot >= 0) (node.PartIndices ??= new HashSet<int>()).Add(slot);
         return node;
     }
 

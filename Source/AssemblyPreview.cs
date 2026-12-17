@@ -238,11 +238,14 @@ internal sealed partial class AssemblyPreview : Control
         Invalidate();
         Worker.Post(() =>
         {
+            using var trace = SessionDiagnostics.Begin(unfold ? "Предпросмотр развёртки" : tube != 0 ? "Предпросмотр IGES" : "Предпросмотр 3D");
             PreviewMesh? data = null;
             SheetPicture? picture = null;
             ExportResult? tubeResult = null;
             string error = "";
             bool sessionError = false;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            Exception? failure = null;
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -257,19 +260,22 @@ internal sealed partial class AssemblyPreview : Control
                 }
                 else data = session.ReadPreview(snapshot, row, token);
             }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException ex) { failure = ex; return; }
             catch (Exception ex) when (AssemblyUnavailableException.Shared(ex))
             {
+                failure = ex;
                 sessionError = true;
                 error = AssemblyUnavailableException.Explain(ex);
             }
             catch (Exception ex)
             {
+                failure = ex;
                 error = ex is UserInputException ? ex.Message : unfold ? "Развёртка недоступна. " + ex.Message :
                     "3D недоступно. Проверьте активную сборку.";
             }
             finally
             {
+                SessionDiagnostics.Finish(unfold ? "Предпросмотр DXF" : tube != 0 ? "Предпросмотр IGES" : "Предпросмотр 3D", timer.Elapsed, failure);
                 if (unfold || tube != 0)
                 {
                     try

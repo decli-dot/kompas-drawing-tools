@@ -15,6 +15,8 @@ internal sealed partial class MainForm
     private NotifyIcon? notification;
     private readonly System.Windows.Forms.Timer updateClock = new() { Interval = 4000 };
     private readonly System.Windows.Forms.Timer hideNotice = new() { Interval = 30000 };
+    private readonly System.Windows.Forms.Timer ticketClock = new() { Interval = 12000 };
+    private readonly System.Threading.CancellationTokenSource ticketLifetime = new();
 
     private void ScheduleUpdates()
     {
@@ -24,6 +26,16 @@ internal sealed partial class MainForm
             if (preferencesError == null) await updateSession.CheckAsync();
         };
         updateClock.Start();
+        ticketClock.Tick += async (_, _) =>
+        {
+            ticketClock.Interval = (int)TimeSpan.FromHours(1).TotalMilliseconds;
+            if (!TicketClient.Shared.Configured || OwnedForms.Any(f => f is AboutDialog)) return;
+            try { await TicketStore.Current.RefreshAsync(TicketClient.Shared, ticketLifetime.Token); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { SessionDiagnostics.Note($"Фоновая проверка обращений · {ex.GetType().Name}"); }
+            catch (OperationCanceledException) { }
+        };
+        ticketClock.Start();
     }
 
     private void BindUpdates(CommandButton about, ToolTip hints)
@@ -32,11 +44,13 @@ internal sealed partial class MainForm
         {
             var version = updateSession.Available;
             bool show = version != null && (updateSession.Ready || updateSession.Error);
-            string title = show ? "Доступна версия " + version!.ToString(3) : "О программе, обновления и связь с автором";
+            int unread = TicketStore.Current.Unread;
+            string suffix = unread > 0 ? $" · Обращения ({unread})" : "";
+            string title = (show ? "Доступна версия " + version!.ToString(3) : "О программе, обновления и связь с автором") + suffix;
             if (title == about.AccessibleName) return;
-            about.Text = show ? "О программе · " + version!.ToString(3) : "О программе";
-            about.Highlight = show;
-            about.Icon = show ? Symbol.Refresh : Symbol.Info;
+            about.Text = (show ? "О программе · " + version!.ToString(3) : "О программе") + suffix;
+            about.Highlight = show || unread > 0;
+            about.Icon = show ? Symbol.Refresh : unread > 0 ? Symbol.List : Symbol.Info;
             about.AccessibleName = title;
             hints.SetToolTip(about, title + " (F1)");
             about.Parent?.PerformLayout();
@@ -65,10 +79,16 @@ internal sealed partial class MainForm
 
         hideNotice.Tick += (_, _) => { hideNotice.Stop(); notification?.Dispose(); notification = null; };
         updateSession.Changed += RefreshNotice;
+        TicketStore.Current.Changed += RefreshNotice;
+        TicketStore.Current.All();
         RefreshNotice();
         Disposed += (_, _) =>
         {
             updateClock.Dispose();
+            ticketClock.Dispose();
+            if (!ticketLifetime.IsCancellationRequested) ticketLifetime.Cancel();
+            ticketLifetime.Dispose();
+            TicketStore.Current.Changed -= RefreshNotice;
             hideNotice.Dispose();
             notification?.Dispose();
             updateSession.Dispose();

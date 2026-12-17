@@ -28,11 +28,12 @@ internal sealed class AssemblyWorker : IDisposable
         commands.Add(work);
     }
 
-    internal Task<T> InvokeAsync<T>(Func<T> work)
+    internal Task<T> InvokeAsync<T>(Func<T> work, [System.Runtime.CompilerServices.CallerMemberName] string stage = "")
     {
         var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         Post(() =>
         {
+            using var trace = SessionDiagnostics.Begin(stage);
             try { result.SetResult(work()); }
             catch (OperationCanceledException) { result.SetCanceled(); }
             catch (Exception ex) { result.SetException(ex); }
@@ -59,10 +60,17 @@ internal sealed class AssemblyWorker : IDisposable
         // Never switch instances during a measurement or an export.
         if (session != null && (refresh || launch) && !session.Connected())
         {
+            SessionDiagnostics.Note("COM · прежнее соединение потеряно, повторное подключение");
             session.Dispose();
             session = null;
         }
-        return session ??= new KompasAssembly(launch);
+        if (session == null)
+        {
+            SessionDiagnostics.Note(launch ? "COM · подключение с разрешением запуска" : "COM · подключение к запущенному КОМПАСу");
+            session = new KompasAssembly(launch);
+            SessionDiagnostics.Note("COM · API 7 подключён");
+        }
+        return session;
     }
 
     public void Dispose()
