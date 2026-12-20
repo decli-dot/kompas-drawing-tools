@@ -11,6 +11,42 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckSectionColors(Form owner)
+    {
+        var parts = Enumerable.Range(1,4).Select(i => new ComponentRow
+            { Kind=ComponentKind.Part, Standard=true, Name="Болт М" + i, Quantity=i });
+        bool populated = false, empty = false;
+        using var timer = new Timer { Interval = 25 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Modal && f.Text == "Разделы отчёта по заготовкам");
+            if (dialog == null) return;
+            timer.Stop();
+            try
+            {
+                var grid = dialog.Controls.OfType<DataGridView>().Single();
+                bool Readable(DataGridViewRow row) => row.Cells.Cast<DataGridViewCell>().All(c =>
+                {
+                    var style = c.InheritedStyle;
+                    return style.ForeColor == InterfaceStyle.Ink && style.SelectionForeColor == InterfaceStyle.SelectedInk &&
+                        style.SelectionBackColor == InterfaceStyle.SelectedRow &&
+                        style.BackColor == (row.Index % 2 == 0 ? InterfaceStyle.Surface : InterfaceStyle.Subtle);
+                });
+                grid.ClearSelection();
+                populated = grid.RowCount == 4 && grid.Rows.Cast<DataGridViewRow>().All(Readable) &&
+                    !grid.EnableHeadersVisualStyles && grid.ColumnHeadersDefaultCellStyle.ForeColor == InterfaceStyle.Ink;
+                grid.Rows[1].Selected = true;
+                populated &= grid.Rows.Cast<DataGridViewRow>().All(Readable);
+                dialog.Controls.OfType<OptionCheck>().Single(c => c.Text == "Стандартные изделия").Checked = false;
+                empty = grid.RowCount == 1 && Readable(grid.Rows[0]) && grid[0,0].Value.ToString()!.Contains("Выберите");
+            }
+            finally { dialog.Close(); }
+        };
+        timer.Start();
+        ProductionDialog.ChooseSections(owner, new BlankSections(standard:true), parts, false);
+        Check(populated && empty, "Sections must use theme colors for all rows, selection and empty hint");
+    }
+
     private static void CheckReportView(string folder)
     {
         CheckMaterialUnits();
@@ -72,19 +108,64 @@ internal static partial class Program
                 Math.Abs(double.Parse(sheet.Descendants(ns+"v").Last().Value,CultureInfo.InvariantCulture)-reports.Mass!.Value)<1e-9 &&
                 Doc(book,"worksheets/sheet2").Root!.Value.Contains("Краска"),"PDO contains totals and supplies only");
         }
+        var supplies=new ProductionBatch(product);
+        supplies.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part,SectionName="Материалы",
+            Material="EURO-лайт",Amount=new MaterialAmount(null,.02),Quantity=2 }));
+        supplies.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part,Standard=true,Name="Болт М8",Quantity=3 }));
+        supplies.PlanStock(new ProductionOptions(),default);
+        var onlyMaterials=new BlankSections(materials:true);
+        var extraBooks=new ExportResult();
+        var purchase=new ProductionReports(supplies,default);
+        purchase.WriteExcel(folder,false,extraBooks,default,sections:onlyMaterials);
+        purchase.WriteExcel(folder,true,extraBooks,default,sections:onlyMaterials);
+        supplies.WriteDocuments(folder,new ProductionOptions {BlankReport=true,Sections=onlyMaterials},default);
+        Check(extraBooks.Files.Count==2 && supplies.Output.Files.Count==1,"Supplies-only reports");
+        foreach (string file in extraBooks.Files.Append(supplies.Output.Files.Single()))
+        {
+            using var book=new ZipArchive(File.OpenRead(file),ZipArchiveMode.Read);
+            bool pdo=file==extraBooks.Files[1];
+            int index=file==extraBooks.Files[0]?4:2;
+            var sheet=Doc(book,"worksheets/sheet"+index);
+            var cells=sheet.Descendants(ns+"row").Single(r=>r.Elements(ns+"c").Any(c=>c.Value=="EURO-лайт"))
+                .Elements(ns+"c").ToArray();
+            Check(Names(book).EndsWith(pdo?"Комплектация":"Комплектующие") &&
+                cells.Single(c=>((string)c.Attribute("r")!).StartsWith("C")).Value==(pdo?"м³":"пласт.") &&
+                cells.Single(c=>((string)c.Attribute("r")!).StartsWith("D")).Value==(pdo?"0.04":"2") &&
+                sheet.Root!.Value.Contains("Болт М8")==pdo,"EURO-лайт must only convert in the blanks workbook");
+        }
         using var window=TestWindow(1050,560);
         var panel=new ReportView(reports);
         T Field<T>(string name)=>(T)typeof(ReportView).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(panel)!;
         window.Controls.Add(panel);
         window.Show();
+        CheckSectionColors(window);
         panel.SwitchTo(ReportTab.Blanks);
+        var initialSize=window.ClientSize;
+        window.ClientSize=new Size(window.Dp(415),initialSize.Height);
+        var summary=Field<Label>("sectionSummary");
+        Check(summary.Visible && summary.Text=="Только металл","Missing compact section summary");
+        Check(Field<ComboBox>("picker").Parent!.Width >= panel.Dp(44) &&
+            Field<CommandButton>("before").Width == panel.Dp(34), "Clipped compact sheet selector");
+        panel.ApplySections(new BlankSections(standard:true));
+        Check(summary.Visible && summary.Text.Contains("стандартные") && summary.Parent!.ClientRectangle.Contains(summary.Bounds),
+            "Compact summary must show selected components even when the metal rows stay unchanged");
+        panel.ApplySections(BlankSections.Metal);
+        window.ClientSize=initialSize;
         var table=Field<DataGridView>("grid");
         Check(table.ColumnCount==7 && table.Rows.Count==2 && Field<ComboBox>("picker").Items.Count==2 &&
             Field<ReportDiagram>("drawing").Visible && Field<Label>("type").Text==BlankIcons.Caption(BlankKind.Plate) &&
             Field<BlankKind>("selectedKind")==BlankKind.Plate && Field<CommandButton>("sheets").Icon==Symbol.Sheets,
             "The BOM must open with a live left-hand preview and the standard plate symbol");
-        Field<CommandButton>("after").PerformClick();
+        var back=Field<CommandButton>("before");
+        var next=Field<CommandButton>("after");
+        Check(!back.Enabled && next.Enabled && back.Icon==Symbol.Back && next.Icon==Symbol.Arrow &&
+            Field<CommandButton>("list").CurrentTab,"BOM first sheet and mode");
+        back.PerformClick();
+        next.PerformClick();
+        next.PerformClick();
+        Check(back.Enabled && !next.Enabled && Field<ComboBox>("picker").SelectedIndex==1,"BOM last sheet");
         Field<CommandButton>("locate").PerformClick();
+        Check(Field<CommandButton>("sheets").CurrentTab && !Field<CommandButton>("list").CurrentTab,"BOM sheet mode");
         Check(Field<ComboBox>("picker").SelectedIndex==1 && table.Rows.Count==1,"Jump to a non-first sheet");
         int sheetIndex=-1,partIndex=-1;
         panel.EditLayout+=(plan,index,cut)=>{sheetIndex=index;partIndex=cut;};
@@ -163,18 +244,25 @@ internal static partial class Program
         mixed.Items.Add(new ProductionItem(billet));
         mixed.PlanStock(new ProductionOptions(),default);
         var wide=new ProductionReports(mixed,default);
+        Check(wide.Blanks.Count(BlankSections.Metal.Includes)==1 &&
+            !new BlankReportRow(new ProductionItem(new ComponentRow {Kind=ComponentKind.Part,Material="Лист 3;Резина"})).Metal,
+            "Default metal selection excludes nonmetal sheets and billets");
         using (var view=new ReportView(wide))
         {
             window.Controls.Add(view);
             view.BringToFront();
             view.SwitchTo(ReportTab.Blanks);
+            var list=Descendants(view).OfType<DataGridView>().Single();
+            Check(list.Rows.Count==1,"Only metal by default");
+            view.ApplySections(new BlankSections(allStock:true));
+            Check(list.Rows.Count==2,"Restore purchased billet in blank list");
             var warning=Descendants(view).OfType<Button>().Single(b=>b.Text==StockPlan.FormatNotice);
             Check(warning.Visible && wide.Sheets.Single().Group.Format=="1500 × 3000","Missing alternate sheet notice");
             view.SwitchTo(ReportTab.Pdo);
             Check(warning.Visible && wide.Groups[0].Quantity==1,"PDO should still order the specified sheet");
         }
         var books=new ExportResult();
-        wide.WriteExcel(folder,false,books,default);
+        wide.WriteExcel(folder,false,books,default,sections:new BlankSections(allStock:true));
         wide.WriteExcel(folder,true,books,default);
         Check(books.Files.Count==2 && books.Errors.Count==0,"Mixed-stock workbooks");
         for (int i=0;i<2;i++)

@@ -68,18 +68,21 @@ internal sealed partial class MainForm : Form
         tabs.TabPages.Add(drawingPage);
         var assemblyPage = new AssemblyPage(preferences.PreviewWidth, store.Folder, preferences.LayoutAutosave ?? true,
             preferences);
-        assemblyPage.ViewChanged += () =>
+        void SaveView(Action<Preferences> change)
         {
             if (!preferencesAvailable) return;
-            try { SavePreferences(assemblyPage.SaveView); }
+            try { SavePreferences(change); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                assemblyPage.ShowViewSaveError(ex.Message);
+            }
             catch (Exception ex) { ShowError(ex.Message); }
-        };
-        assemblyPage.LayoutAutosaveChanged += enabled => SavePreferences(p => p.LayoutAutosave = enabled);
+        }
+        assemblyPage.ViewChanged += () => SaveView(assemblyPage.SaveView);
+        assemblyPage.ProductionPreferencesChanged += SavePreferences;
         assemblyPage.PreviewWidthChanged += width =>
         {
-            if (!preferencesAvailable || preferences.PreviewWidth == width) return;
-            try { SavePreferences(p => p.PreviewWidth = width); }
-            catch (Exception ex) { ShowError(ex.Message); }
+            if (preferences.PreviewWidth != width) SaveView(p => p.PreviewWidth = width);
         };
         tabs.TabPages.Add(assemblyPage);
         var package = new AssemblyPackagePage(preferences.Designations,
@@ -122,16 +125,21 @@ internal sealed partial class MainForm : Form
         about.Click += (_, _) => ShowAbout();
         root.Controls.Add(about);
         root.Controls.Add(tabs);
-        root.Layout += (_, _) =>
+        void PlaceAbout()
         {
+            if (!tabs.IsHandleCreated || tabs.TabCount == 0) return;
             int header = tabs.DisplayRectangle.Top;
-            int available = root.DisplayRectangle.Width - tabs.ItemSize.Width * tabs.TabCount - this.Dp(14);
+            int lastTab = tabs.Left + tabs.GetTabRect(tabs.TabCount - 1).Right;
+            int available = root.DisplayRectangle.Right - lastTab - this.Dp(6);
             int aboutWidth = about.GetPreferredSize(Size.Empty).Width;
             if (aboutWidth > available) aboutWidth = this.Dp(36);
             int height = this.Dp(34);
             int top = root.Padding.Top + (header - height) / 2;
             about.SetBounds(root.DisplayRectangle.Right - aboutWidth, top, aboutWidth, height);
-        };
+        }
+        // The parent may lay out before the native tab control has fitted its new captions.
+        root.Layout += (_, _) => PlaceAbout();
+        tabs.TabsFitted += PlaceAbout;
         Controls.Add(root);
 
         active = preferences.LastPreset ?? new FilterPreset();
@@ -170,7 +178,8 @@ internal sealed partial class MainForm : Form
         var package = tabs.SelectedTab as AssemblyPackagePage;
         Func<AssemblyAnalysis>? analysis = page is { Busy:false } ? page.Analyze :
             package is { Busy:false } ? package.Analyze : null;
-        using var dialog = new AboutDialog(page!=null || package!=null, analysis, updateSession);
+        var context = package != null ? SupportPage.Package : page != null ? SupportPage.Technology : SupportPage.Drawing;
+        using var dialog = new AboutDialog(context, analysis, updateSession);
         if (dialog.ShowDialog(this) != DialogResult.OK || !updateSession.Ready) return;
         var assembly = (AssemblyPage)tabs.TabPages[1];
         if (assembly.Busy || assembly.Measuring || ((AssemblyPackagePage)tabs.TabPages[2]).Busy)
@@ -210,9 +219,9 @@ internal sealed partial class MainForm : Form
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 26));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        layout.Controls.Add(Caption(Glyph.Document, Icons, Muted), 0, 0);
+        layout.Controls.Add(DrawingCaption("", Body, Symbol.Drawing), 0, 0);
         layout.Controls.Add(drawingName, 1, 0);
-        var refresh = new CommandButton("Обновить", Glyph.Refresh) { Anchor = AnchorStyles.Right };
+        var refresh = new CommandButton("Обновить") { Anchor = AnchorStyles.Right, Icon = Symbol.Refresh, IconColor = Blue };
         refresh.Click += (_, _) => { if (RefreshCatalog()) RefreshDrawing(); };
         layout.Controls.Add(refresh, 2, 0);
         return layout;
@@ -225,13 +234,26 @@ internal sealed partial class MainForm : Form
         return surface;
     }
 
-    private static Control SectionHeader(string title, OptionCheck toggle, Font? font = null)
+    private static Label DrawingCaption(string text, Font font, Symbol icon)
+    {
+        var label = Caption(text, font);
+        if (icon == Symbol.None) return label;
+        label.Padding = new Padding(28, 0, 0, 0);
+        label.Paint += (_, e) =>
+        {
+            int side = label.Dp(font == Section ? 21 : 18);
+            WorkshopIcons.Draw(e.Graphics, icon, new Rectangle(0, (label.Height - side)/2, side, side), Blue);
+        };
+        return label;
+    }
+
+    private static Control SectionHeader(string title, OptionCheck toggle, Font? font = null, Symbol icon = Symbol.None)
     {
         var row = Grid(2, 1);
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         toggle.Width = 44;
-        row.Controls.Add(Caption(title, font ?? Section), 0, 0);
+        row.Controls.Add(DrawingCaption(title, font ?? Section, icon), 0, 0);
         row.Controls.Add(toggle, 1, 0);
         return row;
     }
@@ -240,7 +262,7 @@ internal sealed partial class MainForm : Form
     {
         var layout = Grid(1, 7);
         Rows(layout, 34, 24, 32, 28, 25, 32, 40);
-        layout.Controls.Add(Caption("Основная надпись", Section), 0, 0);
+        layout.Controls.Add(DrawingCaption("Основная надпись", Section, Symbol.Stamp), 0, 0);
         layout.Controls.Add(fillAuthor, 0, 1);
         layout.Controls.Add(new InputField(author, "Фамилия разработчика", "Выберите фамилию"), 0, 2);
         var identity = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -260,7 +282,8 @@ internal sealed partial class MainForm : Form
         var actions = Grid(2, 1);
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var profile = new CommandButton("Профиль организации…", style: CommandStyle.Quiet) { Anchor = AnchorStyles.Right };
+        var profile = new CommandButton("Профиль организации…", style: CommandStyle.Quiet)
+            { Anchor = AnchorStyles.Right, Icon = Symbol.Company, IconColor = Blue };
         profile.Click += (_, _) => ShowProfile();
         actions.Controls.Add(signatures, 0, 0);
         actions.Controls.Add(profile, 1, 0);
@@ -272,17 +295,11 @@ internal sealed partial class MainForm : Form
     {
         var layout = Grid(1, 8);
         Rows(layout, 38, 32, 24, 32, 30, 32, 34, 0);
-        layout.Controls.Add(SectionHeader("Общая шероховатость", fillRoughness), 0, 0);
+        layout.Controls.Add(SectionHeader("Общая шероховатость", fillRoughness, icon: Symbol.Roughness), 0, 0);
         layout.Controls.Add(SectionHeader("На основе типа изделия", autoRough, Body), 0, 1);
-        var fields = Grid(2, 2);
-        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
-        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
-        Rows(fields, 24, 32);
-        fields.Controls.Add(Caption("Параметр", Small, Muted), 0, 0);
-        fields.Controls.Add(Caption("Значение, мкм", Small, Muted), 1, 0);
-        var paramField = new InputField(parameter, "Параметр шероховатости") { Margin = new Padding(0, 0, 10, 0) };
-        fields.Controls.Add(paramField, 0, 1);
-        fields.Controls.Add(new InputField(value, "Значение шероховатости в микрометрах"), 1, 1);
+        var fields = RoughnessFields(
+            new InputField(parameter, "Параметр шероховатости"),
+            new InputField(value, "Значение шероховатости в микрометрах"));
         layout.Controls.Add(fields, 0, 2);
         layout.SetRowSpan(fields, 2);
         layout.Controls.Add(Caption("Способ получения поверхности", Small, Muted), 0, 4);
@@ -299,14 +316,29 @@ internal sealed partial class MainForm : Form
     {
         var layout = Grid(1, 8);
         Rows(layout, 38, 40, 28, 23, 34, 39, 30, 0);
-        layout.Controls.Add(SectionHeader("Технические требования", fillDemand), 0, 0);
-        var builder = new CommandButton("Конструктор ТТ", style: CommandStyle.Accent);
+        layout.Controls.Add(SectionHeader("Технические требования", fillDemand, icon: Symbol.Requirements), 0, 0);
+        var builder = new CommandButton("Конструктор ТТ", style: CommandStyle.Accent) { Icon = Symbol.Sliders };
         builder.Click += (_, _) => ChooseBuilder();
         var filter = templateFilters;
         filter.Click += (_, _) => ChooseFilter();
-        var filterCommands = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, WrapContents = false,
-            Padding = new Padding(0, 3, 0, 0) };
-        filterCommands.Controls.Add(builder); filterCommands.Controls.Add(filter); filterCommands.Controls.Add(rememberFilters);
+        var filterCommands = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        filterCommands.Controls.AddRange(new Control[] { builder, filter, rememberFilters });
+        var tips = new ToolTip();
+        filterCommands.Disposed += (_, _) => tips.Dispose();
+        tips.SetToolTip(rememberFilters, "Запомнить выбранные фильтры");
+        tips.SetToolTip(filter, "Выбрать шаблоны технических требований");
+        filterCommands.Layout += (_, _) =>
+        {
+            int left = 0, gap = filterCommands.Dp(4), compact = filterCommands.Dp(38);
+            foreach (var button in new[] { builder, filter, rememberFilters })
+            {
+                var size = button.GetPreferredSize(Size.Empty);
+                int reserve = button == filter && rememberFilters.Visible ? compact + gap : 0;
+                int width = left + size.Width + reserve > filterCommands.Width && button != builder ? compact : size.Width;
+                button.SetBounds(left, (filterCommands.Height - size.Height)/2, width, size.Height);
+                left += width + gap;
+            }
+        };
         rememberFilters.Click += (_, _) => RememberFilters();
         layout.Controls.Add(filterCommands, 0, 1);
         layout.Controls.Add(filterSummary, 0, 2);
@@ -314,7 +346,7 @@ internal sealed partial class MainForm : Form
         template.DisplayMember = nameof(DemandTemplate.Name);
         layout.Controls.Add(new InputField(template, ReadyTitle, "Выберите вариант"), 0, 4);
         layout.Controls.Add(technicalCharacteristic, 0, 5);
-        layout.Controls.Add(Caption("Предпросмотр", Strong), 0, 6);
+        layout.Controls.Add(DrawingCaption("Предпросмотр", Strong, Symbol.Preview), 0, 6);
         var preview = new SurfacePanel(Surface, 4) { Dock = DockStyle.Fill, Padding = new Padding(14, 12, 8, 10) };
         preview.Controls.Add(demandPreview);
         demandPreview.SizeChanged += (_, _) => FitPreviewScrollbar();
@@ -340,7 +372,7 @@ internal sealed partial class MainForm : Form
         status.AccessibleDescription = "Открыть полный текст и сводку. Ctrl+Shift+D";
         status.Click += (_, _) => ShowDiagnostics();
         row.Controls.Add(status, 0, 0);
-        var apply = new CommandButton("Применить к чертежу", Glyph.Apply, CommandStyle.Accent) { Anchor = AnchorStyles.Right };
+        var apply = new CommandButton("Применить к чертежу", style: CommandStyle.Accent) { Anchor = AnchorStyles.Right, Icon = Symbol.Drawing };
         apply.Click += (_, _) => Apply();
         row.Controls.Add(apply, 1, 0);
         return row;
@@ -404,7 +436,7 @@ internal sealed partial class MainForm : Form
         technicalCharacteristic.Enabled = selected != null && fillDemand.Checked;
         emptyPreview.Visible = selected == null || requiresFilters;
         emptyPreview.Text = template.Items.Count == 0
-            ? "Создайте набор в «Конструкторе ТТ» и нажмите «Запомнить…»."
+            ? "Создайте набор в «Конструкторе ТТ» и нажмите «Запомнить как…»."
             : "Выберите готовый вариант технических требований.";
         if (requiresFilters) emptyPreview.Text = "Выберите материал и применимые фильтры изделия.";
         if (builderSelection != null && selected == null) emptyPreview.Text = "Набор требует проверки. Откройте конструктор ТТ.";

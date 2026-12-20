@@ -27,7 +27,7 @@ internal sealed partial class IssueDialog
         if (pending != null || readingFiles) return;
         if (analysis.Worker == null || analysis.Scope is not { Rows.Count: > 0 })
         {
-            Notice("Откройте «Состав изделия», обновите состав и вызовите отчёт об ошибке из этой вкладки.", true);
+            Notice("Откройте вкладку «"+AssemblyPage.PageTitle+"», обновите состав и вызовите отчёт об ошибке из этой вкладки.", true);
             return;
         }
         using var dialog = new SupportSelectionDialog(analysis);
@@ -62,7 +62,7 @@ internal sealed class SupportTransferDialog : Form
     private readonly Label count = Caption("", Strong);
     private readonly Label warning = Caption("", Small, Muted);
     private readonly OperationMeter meter = new() { PercentOnly = true };
-    private readonly ListView list = new()
+    private readonly SquareListView list = new()
     {
         View = View.Details, CheckBoxes = true, FullRowSelect = true, Dock = DockStyle.Fill,
         BackColor = Input, ForeColor = Ink, ShowItemToolTips = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,

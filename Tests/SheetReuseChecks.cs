@@ -171,7 +171,13 @@ internal static partial class Program
         foreach (var width in new[]{729,950,1049,1050,1100,1200,1220,1400})
         {
             dialog.ClientSize=new System.Drawing.Size(dialog.LayoutPixels(width),dialog.LayoutPixels(550));
-            Check(gap.Parent!.Right<=gap.Parent.Parent!.ClientSize.Width && gap.Right<=gap.Parent.ClientSize.Width,
+            // The themed field clips the system spinner, keeping its edit and both custom arrows visible.
+            var viewport=gap.Parent!;
+            var field=viewport.Parent!;
+            var editor=gap.Controls.OfType<TextBoxBase>().Single();
+            Check(field is InputField && field.Parent!.ClientRectangle.Contains(field.Bounds) &&
+                field.ClientRectangle.Contains(viewport.Bounds) && gap.Left+editor.Right<=viewport.Width &&
+                field.Controls.OfType<Button>().Count(b=>b.Visible && field.ClientRectangle.Contains(b.Bounds))==2,
                 "Clipped sheet gap in preview at "+width);
             Check(status.Visible && status.Width>=dialog.LayoutPixels(175) && status.Bottom<=status.Parent!.Height &&
                 status.Parent.Controls.Cast<Control>().Where(c=>c!=status && c.Visible)

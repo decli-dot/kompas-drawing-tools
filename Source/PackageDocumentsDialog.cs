@@ -29,6 +29,11 @@ internal sealed class PackageDocumentsDialog : Form
             BackgroundColor = Surface, GridColor = Border, BorderStyle = BorderStyle.None, RowHeadersVisible = false,
             ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, MultiSelect = false,
             SelectionMode = DataGridViewSelectionMode.FullRowSelect };
+        list.EnableHeadersVisualStyles = false;
+        list.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+        {
+            BackColor = Subtle, ForeColor = Ink, SelectionBackColor = Subtle, SelectionForeColor = Ink, Font = Strong
+        };
         list.DefaultCellStyle = new DataGridViewCellStyle { BackColor = Surface, ForeColor = Ink,
             SelectionBackColor = SelectedRow, SelectionForeColor = SelectedInk };
         list.RowTemplate.Height = 32;
@@ -50,13 +55,14 @@ internal sealed class PackageDocumentsDialog : Form
         FixedLastColumn(bar,125);
         bar.Controls.Add(new InputField(model, "Модель для документа") { Margin = new Padding(0,6,8,0) });
         var add = new CommandButton("Добавить…", Glyph.Add);
-        var remove = new CommandButton("Исключить", Glyph.Delete);
+        var remove = new CommandButton("Исключить") { Icon = Symbol.Exclude };
         bar.Controls.Add(add);
         bar.Controls.Add(remove);
         layout.Controls.Add(bar);
-        var done = new CommandButton("Применить", style: CommandStyle.Accent)
-            { Anchor = AnchorStyles.Bottom | AnchorStyles.Right, DialogResult = DialogResult.OK };
-        layout.Controls.Add(done);
+        layout.Controls.Add(AdminWindows.Actions(out var done, out var cancel, "Применить"));
+        done.DialogResult = DialogResult.OK;
+        AcceptButton = done;
+        CancelButton = cancel;
         void SelectModel()
         {
             int n = list.CurrentRow?.Index ?? -1;

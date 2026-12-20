@@ -17,6 +17,7 @@ internal static partial class Program
         form.Controls.Add(tabs);
         var grid=PageField<AssemblyGrid>(page,"table");
         var meter=PageField<OperationMeter>(page,"activity");
+        var picker=PageField<AssemblySourcePicker>(page,"sourcePicker");
         var button=PageField<CommandButton>(page,"exportAll");
         form.Show();
         form.ClientSize=new Size(grid.HeaderPixels(490),grid.HeaderPixels(540));
@@ -35,7 +36,7 @@ internal static partial class Program
         try
         {
             Application.DoEvents();
-            Check(page.Busy && meter.Visible && meter.Running && meter.Percent==null && button.Enabled &&
+            Check(page.Busy && !picker.Enabled && meter.Visible && meter.Running && meter.Percent==null && button.Enabled &&
                 meter.Width>grid.HeaderPixels(210) && meter.Height>=grid.HeaderPixels(40),"Unknown-duration read on a narrow display");
             meter.Report("Развёртки",3,12);
             Check(meter.Percent==25 && meter.Counter=="3 / 12","Progress must count completed parts");
@@ -47,10 +48,12 @@ internal static partial class Program
         }
         finally { gate.Set(); }
         Wait();
-        Check(PageField<Label>(page,"status").Text.Contains("отменено"),"Cancellation status hidden by the meter");
+        Check(picker.Visible && picker.Enabled && PageField<Label>(page,"status").Text.Contains("отменено"),
+            "After cancellation offer a new source and keep the status visible");
         page.ReadComposition("Тест","Чтение…",_=>throw new UserInputException("Контрольная ошибка"));
         Wait();
-        Check(PageField<Label>(page,"status").Text=="Контрольная ошибка","Failure message must remain visible");
+        Check(picker.Visible && picker.Enabled && PageField<Label>(page,"status").Text=="Контрольная ошибка",
+            "After failure offer a new source and keep the error visible");
         var tree=new AssemblyComposition();
         tree.Add(new ComponentRow {Kind=ComponentKind.Product,Name="Пример"});
         page.ReadComposition("Тест","Чтение…",_=>tree);

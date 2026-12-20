@@ -74,7 +74,7 @@ internal sealed partial class KompasAssembly
     // cannot distinguish local parts, alternate embodiments or separate bodies.
     internal PreviewMesh ReadPreview(AssemblyComposition tree, ComponentRow item, CancellationToken token)
     {
-        using var doc = ActiveAssembly();
+        using var doc = ActiveAssembly(token, tree);
         var data = new PreviewMesh();
         WithCurrentPart(doc, tree, item, token, part =>
             ReadGeometry(part, item.Kind == ComponentKind.Body ? item : null, Matrix4x4.Identity, 0, data, token));
@@ -87,7 +87,7 @@ internal sealed partial class KompasAssembly
         CancellationToken token, Action<ComDispatch>? read)
     {
         const string changed = "Обновите состав для просмотра этой модели.";
-        if (doc.GetInt("Reference") != tree.Reference) throw new UserInputException(changed);
+        if (!tree.MatchesDocument(doc)) throw new UserInputException(changed);
         using var main = ReadAssemblyRoot(doc, token);
         void Locate(ComDispatch part, int depth)
         {

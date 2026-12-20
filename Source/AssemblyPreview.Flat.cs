@@ -90,8 +90,8 @@ internal sealed partial class AssemblyPreview
         locate.Visible = Flat && sheet?.HasLabel == true && Width >= Px(285);
         if (!available) return;
         int top = Area.Top - Px(35) - DimensionRowHeight;
-        showModel.Style = Flat ? CommandStyle.Standard : CommandStyle.Accent;
-        showSheet.Style = Flat ? CommandStyle.Accent : CommandStyle.Standard;
+        showModel.CurrentTab = !Flat;
+        showSheet.CurrentTab = Flat;
         int width = Math.Min(Width - Px(12), Px(399));
         int labelWidth = locate.Visible ? Px(94) : 0;
         int first = Math.Max(1, (width - labelWidth) * 42 / 100);

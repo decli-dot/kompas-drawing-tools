@@ -7,8 +7,9 @@ namespace KompasDrawingTools;
 internal enum Symbol
 {
     None, Assembly, Drawing, Details, List, Sheets, Pipe, Round, Bolt, Layers,
-    Check, Cut, Report, Excel, Arrow, Back, Folder, Download, Stop, Pen, Filter, Clock, Down,
-    Info, Cloud, Refresh, Restart, Warning, Person, Copy, Done, Bug, Windows, Link, Exclude
+    Search, Cut, Report, Excel, Arrow, Back, Folder, Download, Stop, Pen, Filter, Clock, Down,
+    Info, Cloud, Refresh, Restart, Warning, Person, Copy, Bug, Windows, Link, Exclude,
+    Stamp, Roughness, Requirements, Company, Bookmark, Sliders, Preview, Fit, OpenFolder
 }
 
 // All command and section symbols share the same 24-unit drawing grid. No
@@ -31,6 +32,10 @@ internal static class WorkshopIcons
             void Path(params Point[] vertices)=>g.DrawLines(pen,vertices);
             switch (symbol)
             {
+                case Symbol.Fit:
+                    Path(new(3,9),new(3,4),new(8,4)); Path(new(16,4),new(21,4),new(21,9));
+                    Path(new(3,15),new(3,20),new(8,20)); Path(new(16,20),new(21,20),new(21,15));
+                    g.DrawRectangle(pen,8,9,8,6); break;
                 case Symbol.Exclude:
                     Circle(12,12,8.5f); Line(8,12,16,12);
                     break;
@@ -68,9 +73,33 @@ internal static class WorkshopIcons
                 case Symbol.Layers:
                     Path(new(2,8),new(12,3),new(22,8),new(12,13),new(2,8));
                     Path(new(2,12),new(12,17),new(22,12)); Path(new(2,16),new(12,21),new(22,16));break;
-                case Symbol.Check:
-                    Path(new(12,2),new(20,5),new(20,12),new(18,17),new(12,22),new(6,17),new(4,12),new(4,5),new(12,2));
-                    Path(new(8,11),new(11,14),new(16,9));break;
+                case Symbol.Search:
+                    Circle(10,10,7); Line(15,15,21,21); break;
+                case Symbol.Stamp:
+                    g.DrawRectangle(pen,2,4,20,16);
+                    Line(2,11,22,11); Line(2,15,22,15); Line(9,11,9,20); Line(16,11,16,20);
+                    Line(5,8,12,8); break;
+                case Symbol.Roughness:
+                    Path(new(2,12),new(5,8),new(8,14),new(11,4),new(14,16),new(17,9),new(20,13),new(22,10));
+                    Line(2,20,22,20); break;
+                case Symbol.Requirements:
+                    using (var sheet=InterfaceStyle.Rounded(new RectangleF(4,3,16,18),2)) g.DrawPath(pen,sheet);
+                    foreach (int y in new[] {7,12,17}) { Line(7,y,8,y); Line(11,y,17,y); }
+                    break;
+                case Symbol.Company:
+                    Path(new(4,21),new(4,3),new(15,3),new(15,21)); Path(new(15,9),new(20,9),new(20,21));
+                    Line(2,21,22,21); Line(8,21,8,17); Line(11,21,11,17);
+                    for (int y=7; y<=13; y+=3) { Line(7,y,8,y); Line(11,y,12,y); }
+                    break;
+                case Symbol.Bookmark:
+                    Path(new(5,3),new(19,3),new(19,21),new(12,16),new(5,21),new(5,3)); break;
+                case Symbol.Sliders:
+                    Line(3,6,6,6); Circle(8,6,2); Line(10,6,21,6);
+                    Line(3,12,14,12); Circle(16,12,2); Line(18,12,21,12);
+                    Line(3,18,7,18); Circle(9,18,2); Line(11,18,21,18); break;
+                case Symbol.Preview:
+                    g.DrawBezier(pen,2,12,7,3,17,3,22,12);
+                    g.DrawBezier(pen,2,12,7,21,17,21,22,12); Circle(12,12,3); break;
                 case Symbol.Cut:
                     Circle(6,6,3); Circle(6,18,3); Line(8,8,20,20); Line(8,16,20,4);break;
                 case Symbol.Report:
@@ -84,6 +113,9 @@ internal static class WorkshopIcons
                 case Symbol.Arrow:
                     int tip=symbol==Symbol.Arrow?20:4;
                     Line(4,12,20,12);Path(new(12,4),new(tip,12),new(12,20));break;
+                case Symbol.OpenFolder:
+                    Path(new(13,8),new(11,8),new(9,5),new(2,5),new(2,20),new(21,20),new(21,14));
+                    Line(2,11,10,11); Line(13,13,21,5); Path(new(15,5),new(21,5),new(21,11)); break;
                 case Symbol.Folder:
                     Path(new(2,5),new(9,5),new(12,8),new(22,8),new(22,20),new(2,20),new(2,5));Line(2,11,22,11);break;
                 case Symbol.Download:
@@ -119,8 +151,6 @@ internal static class WorkshopIcons
                 case Symbol.Copy:
                     using (var sheet=InterfaceStyle.Rounded(new RectangleF(8,8,13,13),2)) g.DrawPath(pen,sheet);
                     Path(new(5,16),new(3,16),new(3,3),new(16,3),new(16,5)); break;
-                case Symbol.Done:
-                    Path(new(4,12),new(10,18),new(20,6)); break;
                 case Symbol.Bug:
                     g.DrawArc(pen,8,4,8,8,180,180); Line(9,5,7,2); Line(15,5,17,2);
                     using (var bug=InterfaceStyle.Rounded(new RectangleF(6,8,12,13),5)) g.DrawPath(pen,bug);

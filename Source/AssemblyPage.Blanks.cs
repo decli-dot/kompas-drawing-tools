@@ -27,12 +27,18 @@ internal sealed partial class AssemblyPage
         var info=Caption("Отметьте нужные операции. Фаски труб исключаются в копии для IGES. «Макс. толщина» убирает ступени. На фланцах припуски по диаметрам +2 и −2 мм. При проходе менее 40 мм меняется только внутренний диаметр.",Body);
         info.Margin=new Padding(16,4,16,4);
         grid.Controls.Add(info,0,0);
-        var list=new ListView { Dock=DockStyle.Fill, View=View.Details, CheckBoxes=true, FullRowSelect=true,
+        var list=new SquareListView { Dock=DockStyle.Fill, View=View.Details, CheckBoxes=true, FullRowSelect=true,
             HideSelection=false, ShowItemToolTips=true, HeaderStyle=ColumnHeaderStyle.Nonclickable,
             AccessibleName="Подготовка деталей", BackColor=Input, ForeColor=Ink, Margin=new Padding(16,0,16,0) };
-        list.Columns.Add("Деталь",280);
-        list.Columns.Add("Способ",180);
-        list.Columns.Add("Заготовка",412);
+        list.Columns.Add("Деталь");
+        list.Columns.Add("Способ");
+        list.Columns.Add("Заготовка");
+        list.SizeChanged+=(_,_)=>{
+            int width=Math.Max(1,list.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-3);
+            list.Columns[0].Width=width/3;
+            list.Columns[1].Width=width/4;
+            list.Columns[2].Width=width-list.Columns[0].Width-list.Columns[1].Width;
+        };
         string Column(ComponentRow r) => r.Flange!=null ? "allowance" : r.Blank==null ? "chamfers" :
             r.Blank.Stepped ? "maximum" : "sheetChamfers";
         foreach (var r in rows)
@@ -48,12 +54,13 @@ internal sealed partial class AssemblyPage
         grid.Controls.Add(hint,0,2);
         var apply=new CommandButton("Применить",style:CommandStyle.Accent){DialogResult=DialogResult.OK};
         var cancel=new CommandButton("Отмена"){DialogResult=DialogResult.Cancel};
+        dialog.AcceptButton=apply;
         dialog.CancelButton=cancel;
         var all=new CommandButton("Выбрать все");
         var none=new CommandButton("Снять все");
         all.Click+=(_,_)=>{ foreach(ListViewItem line in list.Items) line.Checked=true; };
         none.Click+=(_,_)=>{ foreach(ListViewItem line in list.Items) line.Checked=false; };
-        grid.Controls.Add(AboutDialog.Actions(apply,cancel,none,all),0,3);
+        grid.Controls.Add(AboutDialog.Actions(all,none,apply,cancel),0,3);
         if (dialog.ShowDialog(this)!=DialogResult.OK) return;
         table.EndEdit();
         for (int i=0;i<rows.Length;i++) SetCheck(rows[i],Column(rows[i]),list.Items[i].Checked);

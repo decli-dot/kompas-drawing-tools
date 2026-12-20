@@ -188,12 +188,12 @@ internal static partial class Program
         using (var form = new MainForm(storage, store))
         {
             Show(form);
-            using (var about = new AboutDialog(false))
+            using (var about = new AboutDialog(SupportPage.Drawing))
             {
                 Show(about);
                 Capture(about, "about");
             }
-            using (var report = new IssueDialog(true, _ => throw new InvalidOperationException("No mail client"),
+            using (var report = new IssueDialog(SupportPage.Technology, _ => throw new InvalidOperationException("No mail client"),
                 (_, _, _, _) => System.Threading.Tasks.Task.FromResult(ReportStatus.Unconfirmed)))
             {
                 Show(report);
@@ -251,10 +251,24 @@ internal static partial class Program
             }
             organization.Text = storage.Load().Company;
             var wideSize = form.ClientSize;
+            Rectangle? at650 = null;
+            foreach (int width in new[] { 457, 600, 650, 651, 770, 1050, 770, 651, 650, 600, 457 })
+            {
+                form.ClientSize = new Size(form.Dp(width), form.Dp(650));
+                Application.DoEvents();
+                CheckStrip();
+                var last = tabs.GetTabRect(tabs.TabCount - 1);
+                var point = new Point(tabs.Left + last.Right - 3, tabs.Top + last.Top + last.Height / 2);
+                Check(tabs.Parent!.GetChildAtPoint(point) == tabs, "Right edge of the final tab intercepted at " + width);
+                if (width != 650) continue;
+                var bounds = Descendants(form).OfType<CommandButton>().Single(b => b.Name == "about").Bounds;
+                Check(at650 == null || at650 == bounds, "About position depends on resize direction");
+                at650 = bounds;
+            }
             form.ClientSize = new Size(form.Dp(460), form.Dp(575));
             Capture(form, "main-narrow");
             CheckStrip();
-            Check(tabs.TabPages[0].AccessibleName == "Заполнение чертежа" && tabs.TabPages[1].AccessibleName == "Состав изделия",
+            Check(tabs.TabPages[0].AccessibleName == "Заполнение чертежа" && tabs.TabPages[1].AccessibleName == "Технологическая проработка",
                 "Keep accessible names at minimum width");
             var workspace = Descendants(drawing).OfType<DrawingWorkspace>().Single();
             var before = apply.PointToScreen(Point.Empty);
@@ -265,7 +279,7 @@ internal static partial class Program
             form.ClientSize = wideSize;
             Application.DoEvents();
             CheckStrip();
-            Check(tabs.TabPages[0].Text == "Заполнение чертежа" && tabs.TabPages[1].Text == "Состав изделия",
+            Check(tabs.TabPages[0].Text == "Заполнение чертежа" && tabs.TabPages[1].Text == "Технологическая проработка",
                 "Restore full titles after resizing");
             form.Close();
         }

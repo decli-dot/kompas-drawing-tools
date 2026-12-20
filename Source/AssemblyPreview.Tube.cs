@@ -45,9 +45,9 @@ internal sealed partial class AssemblyPreview
         int first = (width - extra) * 55 / 100;
         int h = this.Dp(30), gap = this.Dp(2);
         showModel.Font = afterTube.Font = diffTube.Font = Width < this.Dp(300) ? Small : Body;
-        showModel.Style = TubeMode == 0 ? CommandStyle.Accent : CommandStyle.Standard;
-        afterTube.Style = TubeMode == 1 ? CommandStyle.Accent : CommandStyle.Standard;
-        diffTube.Style = TubeMode == 2 ? CommandStyle.Accent : CommandStyle.Standard;
+        showModel.CurrentTab = TubeMode == 0;
+        afterTube.CurrentTab = TubeMode == 1;
+        diffTube.CurrentTab = TubeMode == 2;
         diffTube.Text = Width < this.Dp(218) ? "Сравн." : "Изменения";
         showModel.SetBounds(x, top, first - gap, h);
         afterTube.SetBounds(x + first, top, width - extra - first, h);

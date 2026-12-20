@@ -33,7 +33,7 @@ internal sealed class BuilderFilterEditor : Form
         grid.Controls.Add(names, 0, 0);
 
         var kind = Choice();
-        kind.Items.AddRange(new[] { "Список", "Флажок «Да / Нет»", "Положительное число", "Список с множественным выбором" });
+        kind.Items.AddRange(new[] { "Список", "Переключатель «Да / Нет»", "Положительное число", "Список с множественным выбором" });
         kind.SelectedIndex = field.Toggle ? 1 : field.Numeric ? 2 : field.Multiple ? 3 : 0;
         var required = new OptionCheck("Обязательный выбор") { Checked = field.Required };
         var repeat = new OptionCheck("Разрешить несколько групп") { Checked = field.Repeat };
@@ -143,11 +143,11 @@ internal sealed class BuilderFilterEditor : Form
             groupRequired.Visible = !list && !number;
             groupHint.Visible = list || number;
             values.Visible = remove.Visible = list;
-            valueLabel.Text = list ? "Варианты выбора" : number ? "Ввод положительного числа" : "Значения флажка · Да и Нет";
+            valueLabel.Text = list ? "Варианты выбора" : number ? "Ввод положительного числа" : "Значения переключателя · Да и Нет";
             hint.Text = kind.SelectedIndex == 3 ? "Для отдельной строки на каждый выбор вставьте этот фильтр в правило «Строка перечисления»." :
                 list ? "При пустом втором столбце в ТТ попадёт текст из первого." :
                 number ? "Знак ± и единицы измерения укажите в тексте правила." :
-                "При создании правила доступны оба состояния флажка.";
+                "При создании правила доступны оба состояния переключателя.";
         }
         kind.SelectedIndexChanged += (_, _) => UpdateType();
         UpdateType();

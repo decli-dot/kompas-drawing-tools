@@ -50,6 +50,11 @@ internal sealed partial class KompasDrawing : IDisposable
     internal static KompasDrawing Connect()
     {
         using ComDispatch application = ConnectApplication();
+        return Connect(application);
+    }
+
+    internal static KompasDrawing Connect(ComDispatch application)
+    {
         ComDispatch document = application.GetObject("ActiveDocument") ??
             throw new UserInputException("Открой в КОМПАСе чертёж, который нужно заполнить.");
 
@@ -66,15 +71,20 @@ internal sealed partial class KompasDrawing : IDisposable
         }
     }
 
-    internal static ComDispatch ConnectApplication()
-    {
-        ComDispatch? application = ComDispatch.FromRunningObject("KOMPAS.Application.7");
-        if (application != null)
-            return application;
+    internal static ComDispatch ConnectApplication() => RunningEditor() ??
+        throw new UserInputException("Откройте окно КОМПАС-3D v23 и нужный документ. Запускайте обе программы с одинаковыми правами.");
 
+    internal static ComDispatch? VisibleEditor(ComDispatch? app) =>
+        app != null && app.GetBool("Visible") ? app.Retain() : null;
+
+    internal static ComDispatch? RunningEditor()
+    {
+        using var application = ComDispatch.FromRunningObject("KOMPAS.Application.7");
+        var editor = VisibleEditor(application);
+        if (editor != null) return editor;
         using ComDispatch? api5 = ComDispatch.FromRunningObject("KOMPAS.Application.5");
-        return api5?.Call("ksGetApplication7") as ComDispatch ??
-            throw new UserInputException("Откройте КОМПАС‑3D v23 и нужный документ. Запускайте обе программы от одного пользователя с одинаковыми правами.");
+        using var associated = api5?.Call("ksGetApplication7") as ComDispatch;
+        return VisibleEditor(associated);
     }
 
     internal DrawingResult Apply(DrawingOptions options, Action? verify = null)
@@ -410,9 +420,9 @@ internal sealed partial class KompasDrawing : IDisposable
         var available = ReadDemandArea(out _);
         // Changing sheet size can translate a manual frame with the title block.
         var onCurrentSheet = available.WithHeight(previous.Rectangle.Height);
-        if (!previous.Rectangle.MatchesFirstPage(bounds) && !onCurrentSheet.MatchesFirstPage(bounds)) return;
         using var text = demand.RequireObject("Text");
         int rows = text.GetInt("Count");
+        if (!previous.CanRefit(onCurrentSheet, bounds, rows)) return;
         if (previous.Rows == rows && onCurrentSheet.Matches(bounds) && onCurrentSheet.Top <= available.Top)
         {
             previous.Rectangle = onCurrentSheet;

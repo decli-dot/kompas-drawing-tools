@@ -72,6 +72,9 @@ internal sealed class ComponentRow
 {
     internal string SectionName = "", Variant = "";
     internal bool NoDrawing, NameFromFile, Rectangle, SourceChanged;
+    internal AssemblyChangeApproval? ChangeApproval;
+    internal bool ChangeApproved => SourceChanged && ChangeApproval is { Granted: true } approval &&
+        approval.Files.Contains(FileName);
     // The KOMPAS format field (NoDrawing) does not identify the generating operation.
     internal bool CreatedByEasySteel;
     internal PlateBlank? Plate;
@@ -89,7 +92,7 @@ internal sealed class ComponentRow
     internal string PurchaseIssue => NameFromFile && Name.StartsWith("PLib_", StringComparison.OrdinalIgnoreCase)
         ? "Нет наименования, показано имя файла. Уточните стандарт и типоразмер"
         : Purchased && Kind == ComponentKind.Body && Spec.Pipe ? "Профиль в разделе «" + SectionTitle + "». Уточните способ поставки" : "";
-    internal bool MissingLink;
+    internal bool MissingLink, PartiallyLoaded;
     internal bool ReportProblem => Problem.Length!=0 && (MissingLink || !Purchased && Section!=SpecificationSection.Materials);
     internal string Dimensions = "", PreviewProblem = "";
     internal string[] SheetIssues = Array.Empty<string>();
@@ -150,6 +153,15 @@ internal sealed class ComponentRow
     internal string? ModelNumber;
     internal string ExportMarking => ModelNumber ?? ExportFiles.WithoutCode(Marking);
     private string material = "";
+    // Active workpieces replace the finished part's stock and mass together.
+    internal void ApplyBillets(IReadOnlyList<string> names, double? totalKg)
+    {
+        if (names.Count == 0) return;
+        Plate = null;
+        Material = ProductMaterial.BilletMaterial(string.Join(" + ", names));
+        Amount = new MaterialAmount(totalKg, null);
+    }
+
     internal string Material
     {
         get => material;
@@ -201,6 +213,7 @@ internal sealed class ComponentRow
     {
         get
         {
+            if (ChangeApproved) return "Изменения разрешено игнорировать. Сверьте геометрию с сохранённым файлом";
             if (SourceChanged) return "При чтении были несохранённые изменения. Проверьте модель и обновите состав";
             if (SupplyKind == BlankKind.Hose && !Amount.Metres.HasValue)
                 return "Не определена длина рукава или шланга. Проверьте свойство «Длина профиля».";
@@ -323,6 +336,11 @@ internal sealed partial class AssemblyComposition
     private readonly Dictionary<string, ComponentRow> byKey = new(StringComparer.OrdinalIgnoreCase);
     internal readonly List<ComponentRow> Rows = new();
     internal ComponentRow Product => Rows[0];
+    // A standalone M3D is both the source document and a real position.
+    // An A3D product is only the container for its component positions.
+    internal bool StandalonePart => Rows.Count != 0 && Product.Kind == ComponentKind.Part;
+    internal int PositionCount => StandalonePart ? Rows.Count : Math.Max(0, Rows.Count - 1);
+    internal IEnumerable<ComponentRow> Positions => Rows.Skip(StandalonePart ? 0 : 1);
     internal int Excluded;
     internal int Reference;
 
@@ -343,7 +361,7 @@ internal sealed partial class AssemblyComposition
 
     internal ComponentNode Root { get; private set; } = null!;
     private readonly Dictionary<(ComponentNode?, ComponentRow), ComponentNode> nodes = new();
-    internal IEnumerable<ComponentNode> UniqueComponents => nodes.Values.Where(n => n.Parent != null)
+    internal IEnumerable<ComponentNode> UniqueComponents => nodes.Values.Where(n => n.Parent != null || StandalonePart)
         .GroupBy(n => n.Item).Select(group => group.First());
 
     internal ComponentNode Add(ComponentRow row, ComponentNode? parent = null)
@@ -397,8 +415,8 @@ internal sealed partial class AssemblyComposition
             owner.Problem="Ошибка в модели · "+owner.InvalidOperation+". Проверить → Перестроить сборку";
         foreach (var node in UniqueComponents)
         {
-            var owner=node.Parent!.Item;
-            if (node.Item.Kind==ComponentKind.Body && node.Item.Problem=="Ошибка в модели" && owner.CanRebuild)
+            if (node.Parent?.Item is { CanRebuild: true } owner &&
+                node.Item.Kind==ComponentKind.Body && node.Item.Problem=="Ошибка в модели")
                 node.Item.Problem="Ошибка родительской сборки "+owner.ExportMarking+" · "+owner.InvalidOperation+
                     ". Выгрузка приостановлена до перестроения";
         }
@@ -428,6 +446,8 @@ internal sealed partial class AssemblyComposition
 
     internal void CheckCurrent(AssemblyComposition current)
     {
+        if (IgnoringAssemblyChanges && !Complete.changes.Files.SetEquals(current.Complete.changes.Files))
+            throw new AssemblySourceException("Изменился перечень файлов с несохранёнными правками. Обновите состав.");
         if (Complete!=this)
         {
             try { Complete.CheckCurrent(current); }
@@ -494,7 +514,7 @@ internal sealed class ExportResult
     internal string Dimensions = "";
     internal readonly List<string> Files = new(), Errors = new(), Notes = new(), Warnings = new();
     internal string Summary => string.Join(" · ", Files.Select(Path.GetExtension)
-        .Select(e => ExportFiles.Label(e) + " ✓").Concat(Warnings).Concat(Errors));
+        .Select(e => ExportFiles.Label(e) + " готов").Concat(Warnings).Concat(Errors));
     internal string Details => string.Join(Environment.NewLine, Files.Concat(Notes).Concat(Warnings).Concat(Errors));
 }
 

@@ -212,20 +212,10 @@ internal sealed class DesignationDialog : Form
             UpdatePreview();
         };
         ShowOwners();
-        var footer = Grid(3, 1);
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
-        FixedLastColumn(footer, 176);
-        footer.Controls.Add(issue);
-        var cancel = new CommandButton("Отмена") { DialogResult = DialogResult.Cancel };
-        var apply = new CommandButton("Применить шаблон", style: CommandStyle.Accent);
-        foreach (var b in new[] { cancel, apply })
-        {
-            b.Dock = DockStyle.Fill;
-            b.Margin = new Padding(6, 12, 0, 0);
-            footer.Controls.Add(b);
-        }
+        var footer = AdminWindows.Actions(out var apply, out var cancel, "Применить шаблон");
+        footer.Controls.Add(issue, 0, 0);
         root.Controls.Add(footer, 0, 2);
+        AcceptButton = apply;
         CancelButton = cancel;
         apply.Click += (_, _) => Commit(false, false);
         remove.Click += (_, _) =>
@@ -268,7 +258,7 @@ internal sealed class DesignationDialog : Form
         {
             string form = DesignationTemplate.Formats[n];
             variants[n].Text = new DesignationTemplate { Mask = form }.Format(Prefix, "1111", 3);
-            variants[n].Highlight = form == Draft.Mask;
+            variants[n].CurrentTab = form == Draft.Mask;
             variants[n].Invalidate();
         }
         try { Draft.Validate(); }
@@ -304,10 +294,10 @@ internal sealed class DesignationDialog : Form
         Rows(layout, 34, 0);
         dialog.Controls.Add(layout);
         layout.Controls.Add(new InputField(text, "Название шаблона"));
-        var ok = new CommandButton("Готово", style: CommandStyle.Accent)
-            { Anchor = AnchorStyles.Bottom | AnchorStyles.Right, DialogResult = DialogResult.OK };
-        layout.Controls.Add(ok);
+        layout.Controls.Add(AdminWindows.Actions(out var ok, out var cancel, "Готово"));
+        ok.DialogResult = DialogResult.OK;
         dialog.AcceptButton = ok;
+        dialog.CancelButton = cancel;
         dialog.Shown += (_, _) => { text.Focus(); text.SelectAll(); };
         return dialog.ShowDialog(this) == DialogResult.OK ? text.Text.Trim() : null;
     }

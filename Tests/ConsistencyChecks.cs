@@ -9,7 +9,7 @@ internal static partial class Program
 {
     // Explicit integration run only. Touch a fresh A4 copy, never the input
     // drawing or a document the user has switched to during verification.
-    private static void CheckDrawingConsistencyCopy(string source)
+    private static void CheckDrawingConsistencyCopy(string source, ComDispatch? owner = null)
     {
         if (!File.Exists(source) || !string.Equals(Path.GetExtension(source), ".cdw", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Supply an A4 .cdw sample.");
@@ -18,9 +18,7 @@ internal static partial class Program
         File.Copy(source, file);
         new FileInfo(file).IsReadOnly = false;
         Console.WriteLine("Test copy: " + file);
-        using var v5 = ComDispatch.FromRunningObject("KOMPAS.Application.5");
-        using var app = ComDispatch.FromRunningObject("KOMPAS.Application.7") ??
-            v5?.Call("ksGetApplication7") as ComDispatch ?? throw new InvalidOperationException("No KOMPAS instance.");
+        using var app = owner?.Retain() ?? KompasDrawing.ConnectApplication();
         using var documents = app.RequireObject("Documents");
         using var previous = app.GetObject("ActiveDocument");
         var library = app.GetTypeLibrary();
@@ -36,7 +34,7 @@ internal static partial class Program
             try
             {
                 VerifyTarget();
-                using var drawing = KompasDrawing.Connect();
+                using var drawing = KompasDrawing.Connect(app);
                 Check(drawing.PathName == file, "Active drawing changed");
                 run(doc, drawing);
                 if (save) { VerifyTarget(); doc.Call("Save"); }
@@ -257,6 +255,15 @@ internal static partial class Program
             !TechnicalDemandLayout.SameBounds(bounds, live.Rectangle.Coordinates) &&
             !TechnicalDemandLayout.SameBounds(bounds, new double[] { 25, 70, 200, 85, 25, 70, 200, 85 }),
             "Check restored frame tolerance and page count");
+        var aligned = new SheetRectangle(235, 70, 410, 85);
+        var detached = new double[] { 35, -262, 190, -20 };
+        Check(a.CanRefit(aligned, bounds, 2) && a.CanRefit(aligned, aligned.Coordinates, 3) &&
+            a.CanRefit(aligned, new double[] { 235, 70, 410, 85, 0, -244.5, 175, 0 }, 3) &&
+            a.CanRefit(aligned, detached, 3), "Recognize translated, paginated and detached frames");
+        Check(!a.CanRefit(aligned, detached, 2) && !a.CanRefit(aligned, detached, 1) &&
+            !a.CanRefit(aligned, new double[] { 35, -262, 190, -21 }, 3) &&
+            !a.CanRefit(aligned, new double[] { 35, -262, 190, -20, 25, 70, 200, 85 }, 3) &&
+            !a.CanRefit(aligned, new double[] { 210, 80, 385, 135 }, 3), "Preserve manual placements");
         Console.WriteLine("PASS: stop on first failed COM block, stamp acknowledgement, rollback failures, bounds and Save As snapshots.");
     }
 }

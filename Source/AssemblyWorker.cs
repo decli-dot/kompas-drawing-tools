@@ -12,7 +12,7 @@ internal sealed class AssemblyWorker : IDisposable
 {
     private readonly BlockingCollection<Action> commands = new();
     private Thread? thread;
-    private KompasAssembly? session;
+    private KompasAssembly? session, saved;
     private bool disposed;
 
     // Posting and shutdown are serialized by the WinForms thread.
@@ -49,17 +49,61 @@ internal sealed class AssemblyWorker : IDisposable
         }
         finally
         {
-            session?.Dispose();
-            commands.Dispose();
+            try { saved?.Dispose(); }
+            finally
+            {
+                session?.Dispose();
+                commands.Dispose();
+            }
         }
     }
 
-    internal KompasAssembly Connect(bool launch = false, bool refresh = false)
+    internal AssemblyComposition ReadSaved(string file,CancellationToken token)
     {
         if (Thread.CurrentThread != thread) throw new InvalidOperationException("Неверный поток КОМПАСа.");
-        // Never switch instances during a measurement or an export.
-        if (session != null && (refresh || launch) && !session.Connected())
+        var next=KompasAssembly.OpenSaved(file,token);
+        var previous=saved;
+        saved=next.Session;
+        previous?.Dispose();
+        return next.Data;
+    }
+
+    internal void LeaveSaved()
+    {
+        if (Thread.CurrentThread != thread) throw new InvalidOperationException("Неверный поток КОМПАСа.");
+        var previous=saved;
+        saved=null;
+        previous?.Dispose();
+    }
+
+    // File-only jobs sometimes need an invisible editor. Do not keep it in
+    // the worker after the job, including a failed or cancelled open.
+    internal T WithEditor<T>(Func<KompasAssembly,T> action)
+    {
+        if (Thread.CurrentThread != thread) throw new InvalidOperationException("Неверный поток КОМПАСа.");
+        try { return action(ConnectToEditor(launch:true, refresh:true)); }
+        finally
         {
+            if (session?.Temporary == true)
+            {
+                var temporary = session;
+                session = null;
+                temporary.Dispose();
+            }
+        }
+    }
+
+    internal KompasAssembly Connect(bool refresh = false) => ConnectToEditor(false,refresh);
+
+    private KompasAssembly ConnectToEditor(bool launch, bool refresh)
+    {
+        if (Thread.CurrentThread != thread) throw new InvalidOperationException("Неверный поток КОМПАСа.");
+        if (saved!=null) return saved;
+        // Never switch instances during a measurement or an export.
+        if (session != null && !session.Connected())
+        {
+            if (!refresh)
+                throw new AssemblyUnavailableException("Окно КОМПАСа недоступно. Откройте сборку и обновите состав.");
             SessionDiagnostics.Note("COM · прежнее соединение потеряно, повторное подключение");
             session.Dispose();
             session = null;
@@ -79,7 +123,13 @@ internal sealed class AssemblyWorker : IDisposable
         disposed = true;
         // Never join here. A pending operation may be invoking the UI thread.
         if (thread == null) commands.Dispose();
-        else commands.CompleteAdding();
+        else
+        {
+            // WinForms can exit before a background STA reaches its finally.
+            // Let the STA drain the queue and close its own session off the UI.
+            thread.IsBackground = false;
+            commands.CompleteAdding();
+        }
     }
 }
 

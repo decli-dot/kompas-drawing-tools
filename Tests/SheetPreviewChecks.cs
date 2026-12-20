@@ -123,10 +123,14 @@ internal static partial class Program
                         list.ClearSelected();
                     }
                     var next=controls.OfType<Button>().Single(b=>b.AccessibleName=="Следующий лист");
+                    var previous=controls.OfType<CommandButton>().Single(b=>b.AccessibleName=="Предыдущий лист");
+                    Check(previous.Icon==Symbol.Back && ((CommandButton)next).Icon==Symbol.Arrow &&
+                        controls.OfType<CommandButton>().Any(b=>b.Text=="Вписать лист"),"Sheet commands");
                     int hits=0;
                     foreach (var (number,group,board) in plan.SheetLayouts())
                     {
                         if (number>1) next.PerformClick();
+                        Check(previous.Enabled==(number>1) && next.Enabled==(number<plan.Sheets),"Sheet navigation boundaries");
                         Check(sheets.SelectedIndex==number-1 && list.SelectedIndex==-1 &&
                             list.Items.Count==board.Parts.Count && controls.Any(c=>c.Text==group.Name),"Sheet navigation");
                         Check(viewer.Labels.Count==board.Parts.Count &&

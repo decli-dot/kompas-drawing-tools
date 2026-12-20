@@ -40,11 +40,16 @@ internal sealed partial class IssueDialog
         grid.Controls.Add(preview,0,1);
         Note(2,data.Models.Count==0 ? "Нет отдельных сохранённых M3D с замечаниями. Файлы можно добавить вручную." :
             $"Проблемные детали · {data.Models.Count}. Отметьте файлы для передачи автору через FormSubmit.");
-        var list=new ListView { View=View.Details, FullRowSelect=true, CheckBoxes=true,
+        var list=new SquareListView { View=View.Details, FullRowSelect=true, CheckBoxes=true,
             AccessibleName="Детали с замечаниями", Dock=DockStyle.Fill, BackColor=Input, ForeColor=Ink,
             ShowItemToolTips=true, Margin=new Padding(16,0,16,0), HeaderStyle=ColumnHeaderStyle.Nonclickable };
-        list.Columns.Add("Позиция в отчёте",310);
-        list.Columns.Add("Файл целиком",510);
+        list.Columns.Add("Позиция в отчёте");
+        list.Columns.Add("Файл целиком");
+        list.SizeChanged+=(_,_)=>{
+            int width=Math.Max(1,list.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-3);
+            list.Columns[0].Width=width*2/5;
+            list.Columns[1].Width=width-list.Columns[0].Width;
+        };
         foreach (var file in data.Models)
             list.Items.Add(new ListViewItem(new[]{file.Label,Path.GetFileName(file.Path)}) { ToolTipText=file.Path });
         grid.Controls.Add(list,0,3);

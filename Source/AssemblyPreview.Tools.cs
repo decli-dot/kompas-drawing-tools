@@ -11,7 +11,7 @@ internal sealed partial class AssemblyPreview
 {
     private readonly CommandButton ruler = new("Линейка");
     private readonly CommandButton viewTools = new("Вид ▾");
-    private readonly ContextMenuStrip tools = new();
+    private readonly ContextMenuStrip tools = new() { Renderer = new ChoiceMenuRenderer() };
     internal enum Instrument { None, Measure, Base }
     private Instrument tool;
     private bool overall = true, bends = true, holes;
@@ -81,11 +81,11 @@ internal sealed partial class AssemblyPreview
         viewTools.Visible = ruler.Visible = Flat;
         if (!Flat) return;
         bool stack = Width < Px(342);
-        int w = Math.Min(Width - Px(4), Px(172));
         int buttons = Math.Min(Width - Px(8), Px(153));
+        int w = Math.Min(Width - (stack ? Px(4) : buttons + Px(12)), Px(192));
         int x = (Width - (stack ? w : w + buttons + Px(8))) / 2;
         int y = Area.Top - DimensionRowHeight - Px(2);
-        showDimensions.Font = this.UiFont(Width < Px(185) ? Small : Body);
+        showDimensions.Font = this.UiFont(w < Px(185) ? Small : Body);
         showDimensions.SetBounds(x, y, w, Px(28));
         x = stack ? (Width - buttons) / 2 : x + w + Px(8);
         if (stack) y += Px(31);
@@ -112,7 +112,7 @@ internal sealed partial class AssemblyPreview
     private void SetTool(Instrument next)
     {
         tool = next;
-        ruler.Style = next == Instrument.Measure ? CommandStyle.Accent : CommandStyle.Standard;
+        ruler.CurrentTab = next == Instrument.Measure;
         sheet?.ClearMeasure();
         Cursor = next == Instrument.None ? Cursors.Hand : Cursors.Cross;
         Invalidate();

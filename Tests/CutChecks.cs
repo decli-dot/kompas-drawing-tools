@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Windows.Forms;
 using KompasDrawingTools;
 
 internal static partial class Program
@@ -42,6 +43,20 @@ internal static partial class Program
             var options = book.Filters.Single(f => f.Id == id).Values;
             Check(options.Count == length && options.First().Name == first && options.Last().Name == last &&
                 options.Select(v => v.Name).SequenceEqual(Roughness.Values(parameter)), "Wrong range for " + parameter);
+            using (var dialog = new BuilderDialog(book, CutPreset(parameter, first)) { Opacity = 0, ShowInTaskbar = false })
+            {
+                dialog.Show();
+                var inputs = Descendants(dialog).OfType<InputField>().ToArray();
+                InputField Find(string caption) => inputs.Single(f => Descendants(f).Any(c => c.AccessibleName == caption));
+                var left = Find("Параметр шероховатости БЧ");
+                var right = Find("Значение " + parameter + ", мкм · ГОСТ 2789-73");
+                Check(left.Parent is TableLayoutPanel row && right.Parent == row &&
+                    row.GetControlFromPosition(0, 0)?.Text == "Параметр" &&
+                    row.GetControlFromPosition(1, 0)?.Text == "Значение, мкм" &&
+                    left.Top == right.Top && right.Left - left.Right == dialog.Dp(10) &&
+                    left.Width < right.Width && left.Height == right.Height && Math.Abs(left.Height - dialog.Dp(32)) <= 1,
+                    "Cut roughness must use the drawing form's two-column layout for " + parameter);
+            }
             foreach (var option in options)
             {
                 var result = Make(CutPreset(parameter, option.Id));

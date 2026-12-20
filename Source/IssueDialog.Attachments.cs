@@ -14,7 +14,7 @@ internal sealed partial class IssueDialog
     private ReportAttachment[] files = Array.Empty<ReportAttachment>();
     private bool readingFiles;
     private readonly CommandButton attach = new("Прикрепить файлы…", "\uE723");
-    private readonly CommandButton remove = new("Убрать", style: CommandStyle.Quiet);
+    private readonly CommandButton remove = new("Убрать", style: CommandStyle.Quiet) { Icon = Symbol.Exclude };
     private readonly Label total = Caption("До 10 МБ", Small, Muted);
     private readonly Label empty = Caption("Перетащите файлы сюда", Small, Muted);
     private readonly ListView fileList = new()

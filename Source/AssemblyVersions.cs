@@ -43,7 +43,7 @@ internal sealed class AssemblyVersion
         IReadOnlyDictionary<ComponentRow,ExportOptions> options)
     {
         var snapshot = new AssemblyVersion { Product = ExportFiles.Stem(tree.Product), Created = DateTime.Now.ToString("dd.MM.yyyy HH:mm:ss") };
-        foreach (var row in tree.Rows.Skip(1))
+        foreach (var row in tree.Positions)
         {
             options.TryGetValue(row, out var flags);
             // Embedded components may use a virtual name with <...> rather

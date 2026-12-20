@@ -11,6 +11,7 @@ internal sealed class ProductionOptions
 {
     internal SheetEdits[] Corrections = Array.Empty<SheetEdits>();
     internal SheetFormat[] Formats = Array.Empty<SheetFormat>();
+    internal BlankSections Sections = BlankSections.Metal;
     internal bool Workbook, BlankReport, Cards, Report, A3, DetailedWorkbook;
     internal bool Pdo => Workbook && !Subset && !DetailedWorkbook;
     internal bool FullWorkbook, Subset, Volume, UseCutouts, SheetDxf;
@@ -25,8 +26,9 @@ internal sealed class ProductionOptions
         return result;
     }
     internal bool Versions = true;
+    internal ExportNaming Naming = ExportNaming.Default;
     internal int[] Levels = { 0, 0, 0 };
-    internal static readonly string[] Names = { "Нет", "Формат", "Марка материала", "Размер проката" };
+    internal static readonly string[] Names = { "Нет", "Формат", "Марка материала", "Размер проката", "Толщина, мм" };
 
     internal string Folder(string root, ComponentRow row)
     {
@@ -37,6 +39,7 @@ internal sealed class ProductionOptions
                 1 => row.CanDxf ? "DXF" : "IGES",
                 2 => row.Spec.Grade.Length == 0 ? "Без марки" : row.Spec.Grade,
                 3 => row.Spec.Stock,
+                4 => ExportNaming.Thickness(row) is { Length: >0 } size ? size+" мм" : "Без толщины",
                 _ => ""
             };
             if (value.Length != 0) root = Path.Combine(root, ExportFiles.SafeName(value));
@@ -172,14 +175,15 @@ internal sealed class ProductionBatch
     {
         if (options.BlankReport)
         {
-            var report = BlankReportRow.Build(Items,token);
-            if (report.Count == 0) Output.Errors.Add("В составе изделия нет деталей для отчёта по заготовкам.");
+            var report = BlankReportRow.Build(Items,token).Where(options.Sections.Includes).ToList();
+            var components=options.Sections.Components(Items.Select(i=>i.Row),options.Volume);
+            if (report.Count == 0 && components.Count == 0) Output.Errors.Add("В выбранных разделах нет позиций для отчёта.");
             else
             {
                 int missing = report.Count(r=>!r.MassKg.HasValue);
                 Output.StockSummary = $"Заготовки · позиций {report.Count} · штук {report.Sum(r=>r.Quantity)} · без расчёта массы {missing}";
                 ExportFiles.Write(Output,ProductionOptions.Next(target,"Отчёт по заготовкам",".xlsx"),
-                    file=>StockWorkbook.WriteBlankReport(file,Product,report,token),beforePublish);
+                    file=>StockWorkbook.WriteBlankReport(file,Product,report,token,components:components),beforePublish);
             }
         }
         if (options.Workbook || options.SheetDxf || options.Report || summary) PlanStock(options,token);
@@ -331,12 +335,12 @@ internal sealed partial class KompasAssembly
                     // A checked batch may be used to write cards later.
                     bool solid = (check || cards) && row.HasBends && !row.FromSolid;
                     i.SetLayout(PreviewSheet(data,row,i.LayoutOptions,solid,useCache:verified,
-                        currentModel:model,exported:saved));
+                        currentModel:model,exported:saved,token:token));
                 }
                 if (check && row.RoundPart)
                 {
                     var section = verified ? data.Geometry.Section(row,pair.Value) : null;
-                    i.Issues.AddRange(section ?? PreviewTube(data, row, pair.Value).Warnings);
+                    i.Issues.AddRange(section ?? PreviewTube(data, row, pair.Value, token).Warnings);
                 }
                 if (blankReport && (row.Spec.Pipe && !row.Spec.RoundPipe ||
                     row.Spec.Sheet && !row.Sheet && !row.BaseDxf && row.ModelThickness!=null))

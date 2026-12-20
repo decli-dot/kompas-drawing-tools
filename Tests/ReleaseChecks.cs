@@ -102,12 +102,49 @@ internal static partial class Program
 
     private static void CheckPreferenceRecovery(string dir)
     {
+        int calls = 0;
+        PreferencesStore.RetryReplacement(attempt =>
+        {
+            calls++;
+            if (attempt == 0) throw new IOException("ERROR_UNABLE_TO_REMOVE_REPLACED", unchecked((int)0x80070497));
+        });
+        Check(calls == 2, "Windows error 1175 must retry a settings replacement");
+        calls = 0;
+        try
+        {
+            PreferencesStore.RetryReplacement(_ =>
+            {
+                calls++;
+                throw new IOException("Disk full", unchecked((int)0x80070070));
+            });
+        }
+        catch (IOException ex) when ((ex.HResult & 0xffff) == 112) { }
+        Check(calls == 1, "A permanent error must not be retried");
+
         var store = new PreferencesStore(Path.Combine(dir, "sync.json"));
         var first = store.Load();
         var stale = store.Load();
         first.Company = "Saved";
         store.Save(first);
         Reject(() => store.Save(stale));
+        var edit = store.Load();
+        edit.Company = "After lock";
+        using (File.OpenRead(store.FilePath))
+        {
+            bool failed = false;
+            try { store.Save(edit); }
+            catch (IOException ex) when (ex.InnerException is IOException) { failed = true; }
+            Check(failed && store.Load().Company == "Saved" && !File.Exists(store.FilePath + ".tmp"),
+                "Persistent lock must preserve the last complete preferences and remove only the temporary file");
+        }
+        using (var reader = File.OpenRead(store.FilePath))
+        {
+            var unlock = new System.Threading.Thread(() => { System.Threading.Thread.Sleep(60); reader.Dispose(); });
+            unlock.Start();
+            try { store.Save(edit); }
+            finally { unlock.Join(); }
+        }
+        Check(store.Load().Company == "After lock", "Temporary reader should not prevent saving preferences");
         var a = store.Load();
         var b = store.Load();
         a.Company = "New";

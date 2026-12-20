@@ -38,6 +38,14 @@ internal sealed class DemandFrame
     internal SheetRectangle Rectangle { get; set; }
     internal int Rows { get; set; }
     internal DemandFrame Copy() => new DemandFrame(Rectangle, Rows);
+
+    // KOMPAS 23.0.19 can replace the whole frame with this page after
+    // IText.AddBefore + Update. Never generalize this to other off-sheet pages.
+    private static readonly SheetRectangle DetachedPage = new SheetRectangle(35, -262, 190, -20);
+
+    internal bool CanRefit(SheetRectangle aligned, double[] bounds, int rows) =>
+        Rectangle.MatchesFirstPage(bounds) || aligned.MatchesFirstPage(bounds) ||
+        (rows > Rows && DetachedPage.Matches(bounds));
 }
 
 internal static class TechnicalDemandLayout

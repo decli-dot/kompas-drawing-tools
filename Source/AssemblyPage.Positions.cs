@@ -127,7 +127,7 @@ internal sealed partial class AssemblyPage
                     e.Value = (e.CellStyle.ForeColor == Error ? "!  " : "⚠  ") + SummaryOf(item,text);
                 else if (verified.Contains(item))
                 {
-                    e.Value = "✓";
+                    e.Value = "Проверено";
                     e.CellStyle.ForeColor = e.CellStyle.SelectionForeColor = Positive;
                 }
                 break;
@@ -216,7 +216,7 @@ internal sealed partial class AssemblyPage
             table.CurrentRow?.Cells["result"].Style.ForeColor == Error ? Error : Warning;
         hints.SetToolTip(detail,detail.Text);
         positionInfo.Enabled = node != null;
-        openModel.Enabled = !Busy && node != null;
+        openModel.Enabled = !Busy && !FromDisk && node != null;
         openModel.Text = node?.ModelOwner.Item.MissingLink == true ? "Восстановить связи…" : "Открыть в КОМПАСе";
         hints.SetToolTip(openModel,node == null ? "" : node.ModelOwner.Item.MissingLink ?
             KompasAssembly.MissingModel : node.OpenModelCaption+" · Ctrl+Enter");

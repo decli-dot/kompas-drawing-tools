@@ -35,7 +35,7 @@ internal sealed partial class SheetLayoutPreview
         Rows(panel,36,0);
         panel.Controls.Add(Caption("Зазор, мм",Body),0,0);
         gap.Value=(decimal)ActivePlan.Gap;
-        panel.Controls.Add(gap,1,0);
+        panel.Controls.Add(new InputField(gap,gap.AccessibleName) { Margin = new Padding(0,0,0,3) },1,0);
         panel.Controls.Add(applyGap,0,1);
         panel.SetColumnSpan(applyGap,2);
         var tip=new ToolTip();

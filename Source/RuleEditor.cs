@@ -88,7 +88,7 @@ internal sealed class RuleEditor : Form
             select.SelectedIndex = -1;
         }
         var include = new CommandButton("Добавить") { Anchor = AnchorStyles.Left };
-        var exclude = new CommandButton("Исключить", style: CommandStyle.Quiet) { Anchor = AnchorStyles.Left };
+        var exclude = new CommandButton("Исключить", style: CommandStyle.Quiet) { Icon = Symbol.Exclude, Anchor = AnchorStyles.Left };
         var remove = new CommandButton("Убрать", Glyph.Delete, CommandStyle.Quiet) { Anchor = AnchorStyles.Left };
         include.Click += (_, _) => Insert(false);
         exclude.Click += (_, _) => Insert(true);

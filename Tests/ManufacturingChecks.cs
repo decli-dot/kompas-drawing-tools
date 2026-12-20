@@ -109,6 +109,32 @@ internal static partial class Program
             StockPlan.Material(tube).Contains("40х40") && ExportFiles.Stem(tube).Contains("40х40") &&
             new BlankReportRow(new ProductionItem(tube)).Material.Contains("40х40") &&
             ProductionItem.ModelIssues(tube).Any(s=>s.Contains("40х20")),"One verified profile across all outputs");
+        var square=new ComponentRow { Kind=ComponentKind.Part, Sheet=true, ModelThickness=3,
+            Material="Труба 30х30х3;Ст3", Quantity=2 };
+        var solid=new ComponentRow { Kind=ComponentKind.Body, Material="Труба 40х20х3;Ст3" };
+        double? Axial(double x,double y,double z,bool single=true) =>
+            KompasAssembly.TubeProfile(square,solid,single,(x,y,z)).AxialMillimeters(x,y,z);
+        Check(Axial(30,30,425.5)==425.5 && Axial(30,18,30)==18 && square.ConfirmedProfile==null &&
+            square.ProfileIssue=="","A matching part section must determine the length despite conflicting body stock");
+        Check(Axial(30,30,425.5,false)==null && Axial(32,38,425.5)==null,
+            "Do not borrow the part profile for independent bodies or guess an unmatched axis");
+        solid.Material="Труба";
+        Check(Axial(425.5,30,30)==425.5,"An incomplete body material must not hide a matching part profile");
+        solid.Material="Труба 40х20х3;Ст3";
+        Check(Axial(40,20,210)==210 && square.ConfirmedProfile==solid.Material && square.ProfileIssue!="",
+            "Keep the verified body profile when the part section does not fit");
+        var sheetPart=new ComponentRow {Kind=ComponentKind.Part,Material="Лист 3;Ст3",Sheet=true};
+        KompasAssembly.RequireSingleSheet(sheetPart,1);
+        bool RejectPart(int count)
+        {
+            try { KompasAssembly.RequireSingleSheet(sheetPart,count); return false; }
+            catch (UserInputException) { return true; }
+        }
+        Check(RejectPart(0) && RejectPart(2),"An individual DXF requires exactly one body");
+        sheetPart.ApplyBillets(new[]{"Основание"},null);
+        Check(RejectPart(1),"Do not cut an active billet as sheet stock");
+        sheetPart.Material="Труба 20х2";
+        Check(RejectPart(1),"No DXF for an individual pipe");
         CheckSavedSources();
         string scratch = Directory.CreateDirectory(Path.Combine(folder,"Повторная выгрузка")).FullName;
         try { CheckFileCollisions(scratch); }
@@ -139,6 +165,21 @@ internal static partial class Program
             catch (AssemblySourceException e) { return e.Message; }
             throw new Exception("Unsaved source was accepted");
         }
+        var single=new AssemblyComposition();
+        single.Add(new ComponentRow { Kind=ComponentKind.Part, FileName=part, FileTime=DateTime.UtcNow });
+        single.RecordSources(Files(part),true,true,false,false);
+        Check(single.CanIgnoreAssemblyChanges && Blocked(single,true,part).Contains("детали") &&
+            single.SourceChoiceText().Contains("part.m3d") && single.SourceChoiceText().Contains("сохранённая геометрия"),
+            "Single-part export requires a decision when the source has unsaved changes");
+        single.SetIgnoreAssemblyChanges(true);
+        single.RequireSavedSources(true,Files(part));
+        single.RecordSources(Files(part),true,true,false,false);
+        Check(!single.IgnoringAssemblyChanges,"Refreshing a standalone part must clear prior consent");
+        single.Product.FileName="";
+        single.Product.FileTime=default;
+        single.RecordSources(Files(),true,true,false,false);
+        Check(!single.CanIgnoreAssemblyChanges && Blocked(single,true).Contains("сохраните деталь"),
+            "An unsaved standalone M3D has no source for conversion");
         var clean=Read(false,false,false,@"C:\other\part.m3d");
         clean.RequireSavedSources(false,Files(@"C:\other\part.m3d"));
         Check(Blocked(clean,true).Contains("main.a3d") && Blocked(clean,false,part.ToUpperInvariant()).Contains("part.m3d"),
@@ -148,14 +189,104 @@ internal static partial class Program
             Blocked(Read(true,false,false),false).Contains("До чтения") &&
             Blocked(Read(false,true,false),false).Contains("во время чтения"),
             "Changed on open, before inspection or during inspection requires a new snapshot");
+        Check(clean.SourceNotice.Length==0 && clean.SourceDetails.Length==0 && clean.ReadOnlyAtInspection,
+            "Read-only access by itself must not require a rebuild");
+        var prior=Read(true,true,false);
+        Check(dirty.SourceDetails.Contains("при открытии") && dirty.SourceDetails.Contains("только для чтения") &&
+            dirty.SourceDetails.Contains("копию всего комплекта") && dirty.SourceDetails.Contains("файлы подсборок") &&
+            dirty.SourceDetails.Contains("перестройте головную сборку") && dirty.SourceDetails.Contains("Открыть документ") &&
+            prior.SourceDetails.StartsWith("До чтения") && !prior.SourceDetails.Contains("изменения в сборке при открытии"),
+            "Separate a recalculation on open from an already changed read-only editor");
+        try { dirty.ConfirmDiskRead(); throw new Exception("Changed disk assembly accepted"); }
+        catch (AssemblySourceException ex)
+        {
+            Check(!dirty.FromDisk && ex.Message.Contains(dirty.SourceDetails),
+                "A repeat disk read must keep the block and explain the recovery steps");
+        }
+        var writable=Read(false,false,false);
+        writable.RecordSources(Files(),true,true,false,false);
+        Check(Blocked(writable,false).Contains("сохраните или отмените") && !writable.SourceDetails.Contains("перестройте"),
+            "An edited document needs a decision about pending changes");
+        writable.RecordSources(Files(),true,true,true,false);
+        Check(writable.SourceDetails.Contains("перестройте") && !writable.ReadOnlyAtInspection,
+            "An assembly opened for writing can also be recalculated on open");
+        writable.RecordSources(Files(),false,false,true,true);
+        writable.RequireSavedSources(false,Files());
+        Check(!writable.Product.SourceChanged && writable.SourceDetails.Length==0 && writable.SourceNotice.Length==0,
+            "A new clean inspection must not show stale advice");
+        Console.WriteLine("PASS: recalculation on open, recovery guidance and unchanged saved-source guard.");
         var branchDirty=Read(false,false,false,sub);
         var filtered=branchDirty.ExceptBranches(new[]{branchDirty.Rows[1].Key});
         Check(branchDirty.Rows[1].SourceChanged && Blocked(filtered,false).Contains("inner.a3d"),
             "Hiding a branch cannot reset the source guard");
+        bool RejectDisk(AssemblyComposition snapshot)
+        {
+            try { snapshot.ConfirmDiskRead(); return false; }
+            catch (AssemblySourceException) { return !snapshot.FromDisk; }
+        }
+        Check(filtered.SavedVersionNotice().Contains("inner.a3d") && RejectDisk(dirty) && RejectDisk(branchDirty) &&
+            RejectDisk(clean),"Saved session refuses changes and unavailable files, including hidden branches");
+        foreach(var item in clean.Rows) item.FileTime=DateTime.UtcNow;
+        clean.ConfirmDiskRead();
+        Check(clean.FromDisk && Blocked(clean,true).Contains("main.a3d") && Blocked(clean,false,part).Contains("part.m3d"),
+            "Saved mode still checks the live state of its own session");
         var stale=Blocked(Read(false,false,false,part),false);
         Check(stale.Contains("part.m3d") && stale.Contains("При чтении") && stale.Contains("Обновить состав"),
             "Closing an edited part without refreshing cannot validate an old snapshot");
         Console.WriteLine("PASS: saved-source guard for assemblies, filtered branches and parts.");
+
+        var allowed=Read(true,true,true,root.ToUpperInvariant());
+        var selection=allowed.ExceptBranches(new[]{allowed.Rows[1].Key});
+        Check(allowed.CanIgnoreAssemblyChanges && !clean.CanIgnoreAssemblyChanges &&
+            branchDirty.CanIgnoreAssemblyChanges && Read(true,true,false,part).CanIgnoreAssemblyChanges,
+            "A live reading can include changed assemblies and parts. Disk mode stays strict");
+        selection.SetIgnoreAssemblyChanges(true);
+        selection.RequireSavedSources(true,Files(root.ToUpperInvariant()));
+        Check(allowed.IgnoringAssemblyChanges && allowed.Product.SourceChanged && allowed.SourceNotice.Length>0 &&
+            RejectDisk(allowed) && Blocked(selection,true,sub).Contains("inner.a3d") &&
+            Blocked(selection,true,root,part).Contains("part.m3d") && Blocked(selection,false).Contains("Обновите"),
+            "Consent does not clear diagnostics or bypass changed dependencies, even in omitted branches");
+        Check(!Read(true,true,true,root).IgnoringAssemblyChanges,"Consent must not follow another read of the same file");
+        allowed.SetIgnoreAssemblyChanges(false);
+        Check(Blocked(selection,true,root)==allowed.SourceNotice,"Removing consent must restore the block immediately");
+        allowed.SetIgnoreAssemblyChanges(true);
+        allowed.RecordSources(Files(root),true,true,false,false);
+        Check(!allowed.IgnoringAssemblyChanges && Blocked(allowed,true,root)==allowed.SourceNotice,
+            "A new inspection resets consent");
+        Console.WriteLine("PASS: explicit assembly change override, refresh, filtered components and saved-mode isolation.");
+
+        filtered.SetIgnoreAssemblyChanges(true);
+        filtered.RequireSavedSources(false,Files(sub));
+        Check(branchDirty.Rows[1].ChangeApproved && !branchDirty.Product.ChangeApproved &&
+            Blocked(filtered,false,sub,part).Contains("part.m3d") && Blocked(filtered,false).Contains("inner.a3d") &&
+            Blocked(filtered,true,sub).Contains("Обновите") && RejectDisk(branchDirty),
+            "Only the listed subassembly is approved, including when its branch is hidden");
+        var partDirty=Read(false,false,false,part.ToUpperInvariant());
+        var tube=partDirty.Rows[2];
+        tube.Material="Труба 33,7х3";
+        tube.TubeLengthMm=400;
+        tube.Amount=new MaterialAmount(.001,.0001,7900);
+        var stock=tube.ForBranch(1);
+        BlankReportRow Line()=>new(new ProductionItem(stock));
+        Check(Blocked(partDirty,false,part).Contains("part.m3d") && Line().LengthMm==null,
+            "A changed detail must first be approved, including its stock row");
+        partDirty.SetIgnoreAssemblyChanges(true);
+        partDirty.RequireSavedSources(false,Files(part,@"C:\test\elsewhere.m3d"));
+        Check(stock.ChangeApproved && Line().LengthMm==400 && Line().MassKg>0,
+            "Approved part measurements must reach the blank report");
+        partDirty.SetIgnoreAssemblyChanges(false);
+        Check(!stock.ChangeApproved && Line().LengthMm==null,"Revocation must reach existing stock rows");
+        var mixed=Read(true,true,false,root,sub,part,@"C:\test\other.m3d");
+        string warning=mixed.SourceChoiceText();
+        Check(warning.Contains("main.a3d") && warning.Contains("inner.a3d") && warning.Contains("part.m3d") &&
+            !warning.Contains("other.m3d") && warning.Contains("геометрия с диска"),"Warn about affected files only");
+        mixed.SetIgnoreAssemblyChanges(true);
+        mixed.RequireSavedSources(true,Files(root,sub,part));
+        Check(mixed.Rows.All(r=>r.ChangeApproved) && Blocked(mixed,true,root,part).Contains("inner.a3d"),
+            "Every affected model needs a matching current state");
+        try { mixed.CheckCurrent(Read(true,true,false,root,sub)); throw new Exception("Accepted a different set of files"); }
+        catch (AssemblySourceException) { }
+        Console.WriteLine("PASS: targeted consent for subassemblies and parts, stock report, cancellation and new edits.");
     }
 
     private static void CheckFileCollisions(string dir)
@@ -164,6 +295,25 @@ internal static partial class Program
         ExportChoice Choice()=>new(part,false,true,ExportOptions.DebugFragment);
         var a=Choice();var b=Choice();
         ExportTargets Targets(bool copy)=>new(new[]{a,b},dir,null,copy);
+        var naming=new ProductionOptions {Levels=new[]{1,2,4},Naming=new ExportNaming("{обозначение} - {наименование} - {количество} шт",0)};
+        var tube=new ComponentRow {Kind=ComponentKind.Part,Material="Труба 30х30х2,5;Ст3"};
+        Check(naming.Folder(dir,tube)==Path.Combine(dir,"IGES","Ст3","2,5 мм") &&
+            naming.Folder(dir,part)==Path.Combine(dir,"DXF","Ст3","2 мм") &&
+            naming.Naming.Stem(part)=="А.007 - Полка - "+part.Quantity+" шт","Sheet and wall thickness, name fields");
+        tube.Material="Труба 57х3,5;Ст3";
+        Check(ExportNaming.Thickness(tube)=="3,5","Round tube wall");
+        foreach(var pattern in new[]{@"..\{марка}","{файл}","{марка}{","constant"})
+        {
+            bool rejected=false;
+            try { _=new ExportNaming(pattern,0); } catch(UserInputException){rejected=true;}
+            Check(rejected,"Invalid file pattern "+pattern);
+        }
+        naming.Naming=new ExportNaming("{наименование} {количество} шт",16);
+        part.Name=new string('Я',42);
+        var shortNames=new ExportTargets(new[]{a,b},dir,naming,false);
+        Check(Path.GetFileName(shortNames[a].Stem).Length==16 && Path.GetFileName(shortNames[b].Stem).Length==16 &&
+            shortNames[b].Stem.EndsWith(" (1)") && shortNames[a].Stem!=shortNames[b].Stem,"Reserve names after shortening");
+        part.Name="Полка";
         var stem=Targets(false)[a].Stem;
         File.WriteAllText(stem+".dxf","first"); File.WriteAllText(stem+".frw","second");
         var overwrite=Targets(false);
@@ -198,6 +348,23 @@ internal static partial class Program
         catch (AssemblySourceException) { }
         Check(File.ReadAllText(stem+".dxf")=="first" && File.ReadAllText(stem+".frw")=="second" &&
             Directory.GetFiles(dir).Length==2,"A change during conversion preserves both original files and cleans staging");
+        var host = new AssemblyReadinessHost { File = Path.Combine(dir,"main.a3d") };
+        using var doc = ComDispatch.FromRuntimeObject(host);
+        var assembly = new AssemblyComposition { Reference = host.Document };
+        assembly.Add(new ComponentRow { Kind=ComponentKind.Product, FileName=host.File });
+        KompasAssembly.RequireAssemblyMode(doc,doc,output:assembly);
+        try
+        {
+            Write(overwrite[a],verify:()=>
+            {
+                host.Editing=true;
+                KompasAssembly.RequireAssemblyMode(doc,doc,output:assembly);
+            });
+            throw new Exception("A component edit started during conversion was ignored");
+        }
+        catch (AssemblySourceException ex) when (ex.Message.Contains("редактирование компонента")) { }
+        Check(File.ReadAllText(stem+".dxf")=="first" && File.ReadAllText(stem+".frw")=="second" &&
+            Directory.GetFiles(dir).Length==2,"An edit during conversion must stop publication and leave no temporary files");
         var blockedReport=new ExportResult();
         try
         {

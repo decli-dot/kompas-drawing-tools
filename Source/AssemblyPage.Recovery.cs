@@ -10,7 +10,7 @@ internal sealed partial class AssemblyPage
 {
     private readonly string? recoveryRoot;
     private readonly HashSet<string> offeredRecovery=new(StringComparer.OrdinalIgnoreCase);
-    internal event Action<bool>? LayoutAutosaveChanged;
+    internal event Action<Action<Preferences>>? ProductionPreferencesChanged;
 
     internal bool ConfirmLayoutChanges(string action)
     {
@@ -59,15 +59,34 @@ internal sealed partial class AssemblyPage
     {
         bool previous=production.LayoutAutosave;
         var layout=(production.SheetGap,production.Kerf,production.UseCutouts);
+        var naming=production.Naming;
         ProductionDialog.Settings(this,production);
-        if (layout!=(production.SheetGap,production.Kerf,production.UseCutouts)) InvalidateReports();
-        if (previous==production.LayoutAutosave) return;
-        try { LayoutAutosaveChanged?.Invoke(production.LayoutAutosave); }
-        catch (Exception ex)
+        bool renamed = naming.Pattern != production.Naming.Pattern || naming.Limit != production.Naming.Limit;
+        if (renamed || previous != production.LayoutAutosave)
         {
-            production.LayoutAutosave=previous;
-            ContentDialog.Inform(this,"Настройка автосохранения не изменена",ex.Message);
+            try
+            {
+                ProductionPreferencesChanged?.Invoke(p =>
+                {
+                    if (previous != production.LayoutAutosave) p.LayoutAutosave = production.LayoutAutosave;
+                    if (!renamed) return;
+                    p.ExportNamePattern = production.Naming.Pattern.Length == 0 ? null : production.Naming.Pattern;
+                    p.ExportNameLimit = production.Naming.Limit;
+                });
+            }
+            catch (Exception ex)
+            {
+                production.LayoutAutosave = previous;
+                production.Naming = naming;
+                ContentDialog.Inform(this,"Не удалось сохранить параметры имён или автосохранения",ex.Message);
+            }
         }
+        if (naming!=production.Naming)
+        {
+            RefreshChecks();
+            if (!InReports) ShowDetail(false);
+        }
+        if (layout!=(production.SheetGap,production.Kerf,production.UseCutouts)) InvalidateReports();
     }
 
     internal string? RecoveryFolder(ComponentRow product)
@@ -77,18 +96,26 @@ internal sealed partial class AssemblyPage
         return Path.Combine(recoveryRoot,"Recovery",id);
     }
 
-    private void OfferSetup(AssemblyComposition data)
+    private void OfferSetup(AssemblyComposition data, bool offerSource = true)
     {
         if (!IsHandleCreated) return;
-        // Wait for the read to release its operation. A recovered project
-        // carries its own formats and must get the first chance to supply them.
+        // Wait for the read to release its operation. Resolve the source before
+        // prompting about layouts or sheet sizes for a possibly different tree.
         Post(()=>
         {
             if (composition!=data || Busy || closeAfter || !Visible) return;
+            if (offerSource && data.Complete is { CanIgnoreAssemblyChanges: true, IgnoringAssemblyChanges: false } source)
+            {
+                ChooseAssemblySource(source);
+                if (composition!=data || Busy || closeAfter || !Visible) return;
+            }
             if (production.LayoutAutosave && RecoveryFolder(data.Product) is string folder &&
                 Directory.Exists(folder) && offeredRecovery.Add(folder))
                 RestoreLayout(folder,true);
             if (composition!=data || Busy || closeAfter || !Visible) return;
+            // A standalone document may be opened just for review. Leave
+            // stock size selection in the cutting menu for that workflow.
+            if (data.StandalonePart) return;
             var missing=SheetFormat.Missing(data.Rows,production.Formats);
             if (missing.Length==0) return;
             using var dialog=ProductionDialog.Formats(missing,production,prompt:true);

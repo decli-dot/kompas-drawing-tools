@@ -267,9 +267,11 @@ internal static partial class Program
         var audit = new SupportAudit(new[] {model});
         const string features = "Wireframe3D\\Wireframe3D.rtw\tКаркас 3D\0Трехмерный каркас:2\0";
         const string stock = "Труба\u000140х40х2 ГОСТ 8639-82\u000108Х18Н10";
-        string path = Path.Combine(dir, "alias.a3d");
+        int sample = 0;
         void Verify(string content)
         {
+            // A Windows reader may still have the previous sample open.
+            string path = Path.Combine(dir, $"alias-{++sample}.a3d");
             using (var zip = new ZipArchive(File.Create(path), ZipArchiveMode.Create))
             {
                 zip.CreateEntry("MetaProductInfo");

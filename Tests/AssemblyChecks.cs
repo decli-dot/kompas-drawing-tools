@@ -353,6 +353,8 @@ internal static partial class Program
         Check(!dimensions.Visible && flatButton.Visible, "Dimension control outside flat view");
         flatButton.PerformClick();
         Check(dimensions.Visible && dimensions.Checked, "Dimensions must be visible by default");
+        Check(dimensions.Width >= dimensions.Dp(40) + TextRenderer.MeasureText(dimensions.Text, dimensions.Font,
+            Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width, "Truncated dimension switch");
         dimensions.Checked = false;
         grid.CurrentCell = grid.Rows[0].Cells["name"];
         Check(!dimensions.Visible, "Dimension control on assembly");
@@ -699,6 +701,9 @@ internal static partial class Program
             image.Save(Path.Combine(output, name + ".png"));
         }
         tabs.SelectedTab = page;
+        Application.DoEvents();
+        Check(!page.Busy && grid.Rows.Count == 0, "Opening the tab must not read the active assembly");
+        PageField<AssemblySourcePicker>(page,"sourcePicker").Active.PerformClick();
         Wait();
         var preview = Descendants(page).OfType<AssemblyPreview>().Single();
         void Preview(bool live)
@@ -789,7 +794,7 @@ internal static partial class Program
             PreviewInput(preview.Handle, 0x20a, new IntPtr(240 << 16), new IntPtr((mouse.Y << 16) | (mouse.X & 0xffff)));
             Drag(preview, 30, 16, true);
             Capture("wall-after", 1600, 885);
-            Command("Вписать").PerformClick();
+            Command(preview.Flat ? "Вписать лист" : "Вписать модель").PerformClick();
             Capture("wall-fit", 1600, 885);
             PreviewInput(grip.Handle, 0x203, new IntPtr(1), new IntPtr(0));
             PreviewInput(grip.Handle, 0x202, IntPtr.Zero, IntPtr.Zero);

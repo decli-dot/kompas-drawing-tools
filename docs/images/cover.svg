@@ -40,7 +40,7 @@
     <text x="58" y="88" fill="#f4fbff" font-weight="600" font-size="47">Инструменты для</text>
     <text x="55" y="160" fill="#fff" font-size="67" font-weight="700">КОМПАС-3D <tspan fill="#75e4df">v23</tspan></text>
     <path d="M60 195H111" stroke="#75e4df" stroke-width="4"/>
-    <text x="58" y="239" fill="#d1e6f2" font-size="26">Чертежи · Состав изделия · Раскрой</text>
+    <text x="58" y="239" fill="#d1e6f2" font-size="26">Чертежи · Технологическая проработка · Раскрой</text>
   </g>
   <g fill="none" stroke="#89d5e2" stroke-width="1.4" stroke-linejoin="round">
     <path d="M682 158 813 81 1224 165 1093 242Z" stroke-dasharray="6 6" opacity=".55"/>

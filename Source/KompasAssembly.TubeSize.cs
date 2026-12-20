@@ -66,7 +66,7 @@ internal sealed partial class KompasAssembly
         string? key = null;
         try
         {
-            using var doc = ActiveAssembly();
+            using var doc = ActiveAssembly(token, data);
             WithCurrentPart(doc, data, row, token, part =>
             {
                 using var feature = As(part, "IFeature7");

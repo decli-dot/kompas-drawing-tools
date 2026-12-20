@@ -40,7 +40,8 @@ internal sealed class DrawingWorkspace : Panel
             content.Size = new Size(width, height);
             if (wide)
             {
-                int left = (int)Math.Round((width - gap) * .41);
+                // Keep both stamp commands visible when the signature count is shown.
+                int left = Math.Max(this.Dp(392), (int)Math.Round((width - gap) * .41));
                 stamp.SetBounds(0, 0, left, stampHeight);
                 roughness.SetBounds(0, stampHeight + gap, left, height - stampHeight - gap);
                 demands.SetBounds(left + gap, 0, width - left - gap, height);

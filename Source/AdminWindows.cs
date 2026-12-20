@@ -10,7 +10,7 @@ namespace KompasDrawingTools;
 
 internal static class AdminWindows
 {
-    internal static Control Actions(out CommandButton accept, out CommandButton cancel, string caption)
+    internal static TableLayoutPanel Actions(out CommandButton accept, out CommandButton cancel, string caption)
     {
         var row = Grid(3, 1);
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));

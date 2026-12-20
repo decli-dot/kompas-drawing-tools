@@ -26,6 +26,33 @@ internal static class SupportMail
             (body == null ? "" : "&body=" + Uri.EscapeDataString(body));
     }
 
+    internal static CommandButton CopyAddress(Action<string>? write = null)
+    {
+        const string label = "Копировать адрес";
+        var button = new CommandButton(label) { Icon = Symbol.Copy, IconColor = Blue, Name = "copyAddress" };
+        var feedback = new System.Windows.Forms.Timer { Interval = 2200 };
+        void ShowResult(string text)
+        {
+            button.Icon = text == label ? Symbol.Copy : Symbol.None;
+            button.Text = text;
+            button.Invalidate();
+        }
+        feedback.Tick += (_, _) => { feedback.Stop(); ShowResult(label); };
+        button.Disposed += (_, _) => feedback.Dispose();
+        button.Click += (_, _) =>
+        {
+            feedback.Stop();
+            try
+            {
+                (write ?? Clipboard.SetText)(Address);
+                ShowResult("Скопировано");
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { ShowResult("Повторите попытку"); }
+            feedback.Start();
+        };
+        return button;
+    }
+
     internal static bool Copy(IWin32Window owner, string text)
     {
         try { Clipboard.SetText(text); return true; }
@@ -37,9 +64,11 @@ internal static class SupportMail
     }
 }
 
+internal enum SupportPage { Drawing, Technology, Package }
+
 internal sealed class AboutDialog : Form
 {
-    internal AboutDialog(bool assembly, Func<AssemblyAnalysis>? analysis=null, UpdateSession? updates=null)
+    internal AboutDialog(SupportPage context, Func<AssemblyAnalysis>? analysis=null, UpdateSession? updates=null)
     {
         bool owner = System.IO.File.Exists(SupportOwner.LocalKey);
         Configure(this, "О программе", new Size(612, owner ? 422 : 376), new Size(510, 354));
@@ -71,7 +100,7 @@ internal sealed class AboutDialog : Form
         };
         report.Click += (_, _) =>
         {
-            using var dialog = new IssueDialog(assembly, analysis: analysis);
+            using var dialog = new IssueDialog(context, analysis: analysis);
             dialog.ShowDialog(this);
         };
         var history = new CommandButton("Мои обращения", style: CommandStyle.Quiet)
@@ -89,7 +118,7 @@ internal sealed class AboutDialog : Form
         Disposed += (_, _) => store.Changed -= ShowCount;
         history.Click += (_, _) =>
         {
-            using var dialog = new TicketDialog(assembly, analysis, updates);
+            using var dialog = new TicketDialog(context, analysis, updates);
             if (dialog.ShowDialog(this) == DialogResult.OK && updates.Ready) DialogResult = DialogResult.OK;
         };
         var close = new CommandButton("Закрыть")
@@ -124,26 +153,10 @@ internal sealed class AboutDialog : Form
 
     private Control ContactPanel()
     {
-        var copy = new CommandButton("Копировать адрес")
-        {
-            Icon = Symbol.Copy, IconColor = Blue, Name = "copyAddress"
-        };
-        var card = new InfoCard(copy, 10);
+        var card = new InfoCard(SupportMail.CopyAddress(), 10);
         card.SetIcon(Symbol.Person, Violet);
         card.Heading.Text = "Автор  ·  " + SupportMail.Author;
         card.Detail.Text = SupportMail.Address;
-        var feedback = new System.Windows.Forms.Timer { Interval = 2200 };
-        void Copied(bool done)
-        {
-            feedback.Stop();
-            copy.Icon = done ? Symbol.Done : Symbol.Copy;
-            copy.IconColor = done ? Positive : Blue;
-            copy.Text = done ? "Скопировано" : "Копировать адрес";
-            if (done) feedback.Start();
-        }
-        feedback.Tick += (_, _) => Copied(false);
-        copy.Disposed += (_, _) => feedback.Dispose();
-        copy.Click += (_, _) => { if (SupportMail.Copy(this, SupportMail.Address)) Copied(true); };
         return card.Panel;
     }
 
@@ -158,7 +171,7 @@ internal sealed class AboutDialog : Form
         {
             bool ready = updates.Ready, busy = updates.Busy, error = updates.Error;
             bool verified = ready || updates.UpToDate;
-            var icon = error ? Symbol.Warning : verified ? Symbol.Check : updates.Local ? Symbol.Folder :
+            var icon = error ? Symbol.Warning : ready ? Symbol.Download : updates.Local ? Symbol.Folder :
                 updates.Percent >= 0 ? Symbol.Download : busy ? Symbol.Refresh : Symbol.Cloud;
             card.SetIcon(icon, error ? Error : verified ? Positive : Blue);
             card.Heading.Text = ready ? "Готова версия " + updates.Available!.ToString(3) :
@@ -251,8 +264,11 @@ internal sealed class AboutDialog : Form
     {
         var strip = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill,
             BackColor = Subtle, Padding = new Padding(12, 15, 20, 10), Margin = Padding.Empty, WrapContents = false };
-        foreach (var button in buttons)
+        // Place buttons right to left, but keep the visual order and tab order of the arguments.
+        for (int index = buttons.Length - 1; index >= 0; index--)
         {
+            var button = buttons[index];
+            button.TabIndex = index;
             button.Margin = new Padding(8, 0, 0, 0);
             strip.Controls.Add(button);
         }
@@ -283,7 +299,7 @@ internal sealed partial class IssueDialog : Form
     private ReportAttachment[]? sentFiles;
     internal string? TicketHash => ticket?.Hash;
 
-    internal IssueDialog(bool assembly, Action<string>? compose = null,
+    internal IssueDialog(SupportPage context, Action<string>? compose = null,
         Func<string, string, ReportAttachment[], CancellationToken, Task<ReportStatus>>? deliver = null,
         Func<AssemblyAnalysis>? analysis=null, bool showAnalysis=false, SupportTicket? parentTicket=null)
     {
@@ -305,9 +321,7 @@ internal sealed partial class IssueDialog : Form
         root.Controls.Add(body, 0, 0);
         void Wide(Control c, int row) { body.Controls.Add(c, 0, row); body.SetColumnSpan(c, 2); }
         body.Controls.Add(Caption("Кому    " + SupportMail.Address, Strong), 0, 0);
-        var address = new CommandButton("Копировать адрес", style: CommandStyle.Quiet);
-        address.Click += (_, _) => { if (SupportMail.Copy(this, SupportMail.Address)) Notice("Адрес скопирован."); };
-        body.Controls.Add(address, 1, 0);
+        body.Controls.Add(SupportMail.CopyAddress(), 1, 0);
         var names = Grid(2, 1);
         var fields = Grid(2, 1);
         foreach (var pair in new[] { names, fields })
@@ -318,16 +332,24 @@ internal sealed partial class IssueDialog : Form
         names.Controls.Add(Caption("Раздел программы", Body), 0, 0);
         names.Controls.Add(Caption("Кратко о проблеме", Body), 1, 0);
         Wide(names, 1);
-        area.Items.AddRange(new object[] { "Заполнение чертежа", "Состав изделия", "Конструктор ТТ",
+        area.Items.AddRange(new object[] { "Заполнение чертежа", AssemblyPage.PageTitle, "Конструктор ТТ",
             "Предпросмотр", "Раскрой", "Выгрузка DXF и IGES", "Отчёты", "Сборка и КД", "Другое" });
-        area.SelectedIndex = assembly ? 1 : 0;
+        var section = context switch
+        {
+            SupportPage.Technology => AssemblyPage.PageTitle,
+            SupportPage.Package => "Сборка и КД",
+            _ => "Заполнение чертежа"
+        };
+        // A supplement must keep even a section name used in an earlier version.
+        if (!string.IsNullOrWhiteSpace(parentTicket?.Area)) section = parentTicket!.Area;
+        if (!area.Items.Contains(section)) area.Items.Add(section);
+        area.SelectedItem = section;
         fields.Controls.Add(new InputField(area, "Раздел программы") { Margin = new Padding(0,0,10,0) }, 0, 0);
         fields.Controls.Add(new InputField(subject, "Кратко о проблеме", "Можно оставить пустым"), 1, 0);
         Wide(fields, 2);
         if (parentTicket != null)
         {
             Text = "Дополнить обращение · " + parentTicket.Caption;
-            area.SelectedItem = parentTicket.Area;
             subject.Text = parentTicket.Subject;
             send.Text = "Дополнить";
         }

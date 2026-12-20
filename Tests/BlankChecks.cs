@@ -113,7 +113,7 @@ internal static partial class Program
     private static void CheckAnalysisDialog(AssemblyAnalysis analysis)
     {
         ReportAttachment[]? sent=null;
-        using var form=new IssueDialog(true,deliver:(_,_,files,_)=>{
+        using var form=new IssueDialog(SupportPage.Technology,deliver:(_,_,files,_)=>{
             sent=files; return Task.FromResult(ReportStatus.Accepted);
         },analysis:()=>analysis){Opacity=0,ShowInTaskbar=false};
         form.Show();

@@ -20,7 +20,11 @@ internal static class BendRules
         @"\b(?:паронит|резин|МБС|ТМКЩ|ПОН[- ]|ПВХ|ПНД|ПВД|ПЭТ|фторопласт|текстолит|стеклотекстолит|пластик|полиэтилен|поликарбонат|полипропилен|полиамид|полиуретан|капролон|оргстекл|фанер|силикон|картон|PTFE|PVC|EPDM|NBR)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    internal static bool MetalSheet(ComponentRow row) => row.Spec.Sheet && !row.Spec.MeasuredSheet && !NonMetal.IsMatch(row.Material);
+    internal static bool MetalStock(ComponentRow row) =>
+        (row.Spec.Sheet && !row.Spec.MeasuredSheet || row.Spec.Pipe || row.Spec.RoundBar) &&
+        !NonMetal.IsMatch(row.ConfirmedProfile ?? row.Material);
+
+    internal static bool MetalSheet(ComponentRow row) => row.Spec.Sheet && MetalStock(row);
 
     private const double Epsilon = 1e-6; // Numerical noise in CAD coordinates, not a machining tolerance.
     private static string Mm(double value) => value.ToString("0.######", CultureInfo.GetCultureInfo("ru-RU"));

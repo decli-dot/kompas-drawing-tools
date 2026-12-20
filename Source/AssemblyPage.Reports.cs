@@ -65,12 +65,13 @@ internal sealed partial class AssemblyPage
         if (!Busy) reportHint.SetStep(-1);
         if (InReports && reports==null && !Busy) reportHint.Text="Для обновления данных нажмите «Пересчитать».";
         recalculate.Enabled=available;
-        toExcel.Enabled=available && reports!=null && (reportTab==ReportTab.Pdo || reports.Blanks.Count>0);
+        toExcel.Enabled=available && reports!=null && (reportTab==ReportTab.Pdo || reports.Blanks.Any(production.Sections.Includes) ||
+            reports.Plan.Supplies.Any(r=>production.Sections.Includes(r.Section)));
         CaptionButton(recalculate,width<this.Dp(545)?"":"Пересчитать");
         CaptionButton(toExcel,width<this.Dp(460)?"":"В Excel");
         toExcel.AccessibleName=reportTab==ReportTab.Pdo?"Экспорт ПДО в Excel":"Экспорт заготовок в Excel";
         hints.SetToolTip(toExcel,reportTab==ReportTab.Pdo ? "Всё изделие · потребность и комплектация" :
-            "Всё изделие · ведомость без фильтров, листы и хлысты");
+            "Выбранные разделы ведомости без фильтров столбцов и полный раскрой");
     }
 
     private void SwitchReport(ReportTab next)
@@ -146,7 +147,8 @@ internal sealed partial class AssemblyPage
         var value=reports!;
         if (reportView==null)
         {
-            reportView=new ReportView(value);
+            reportView=new ReportView(value,production);
+            reportView.SectionsChanged+=()=>UpdateReportTabs(ClientSize.Width);
             reportView.SetFormats+=ConfigureFormats;
             reportView.EditLayout+=(plan,index,cut)=>
             {
@@ -170,6 +172,7 @@ internal sealed partial class AssemblyPage
         var value=reports;
         if (Busy || !InReports || data==null || value==null || Target(data) is not string folderName) return;
         bool pdo=reportTab==ReportTab.Pdo;
+        var sections=production.Sections;
         Run("Сверка состава перед выгрузкой Excel…",token=>
         {
             var session=preview.Worker.Connect();
@@ -179,7 +182,7 @@ internal sealed partial class AssemblyPage
             token.ThrowIfCancellationRequested();
             Post(()=>Message(pdo?"Запись отчёта ПДО…":"Запись ведомости и раскроя…"));
             var result=new ExportResult { StockSummary=value.Plan.Summary, StockDetails=value.Plan.Details };
-            value.WriteExcel(folderName,pdo,result,token,()=>session.CheckOutputSources(data,token));
+            value.WriteExcel(folderName,pdo,result,token,()=>session.CheckOutputSources(data,token),sections);
             return result;
         },result=>{log.Clear(); ClearIssues(); CompleteFiles(result);});
     }

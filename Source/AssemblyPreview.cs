@@ -15,7 +15,8 @@ internal sealed partial class AssemblyPreview : Control
     private readonly System.Windows.Forms.Timer delay = new() { Interval = 130 };
     private readonly System.Windows.Forms.Timer settle = new() { Interval = 125 };
     private readonly CommandButton expand = new("Расширить", style: CommandStyle.Quiet);
-    private readonly CommandButton fit = new("Вписать", style: CommandStyle.Quiet);
+    private readonly CommandButton fit = new("Вписать модель", style: CommandStyle.Quiet) { CompactGlyph = "" };
+    private readonly ToolTip fitHint = new();
     // A hidden drawing can momentarily be KOMPAS's ActiveDocument.
     // Serialize CAD operations and give the selected row the next slot.
     internal readonly AssemblyWorker Worker = new();
@@ -252,10 +253,10 @@ internal sealed partial class AssemblyPreview : Control
                 var session = Worker.Connect();
                 if (unfold)
                     picture = new SheetPicture(session.PreviewSheet(snapshot, row, flags, interactive: true,
-                        currentModel: currentModel), row);
+                        currentModel: currentModel, token: token), row);
                 else if (tube != 0)
                 {
-                    tubeResult = session.PreviewTube(snapshot, row, flags);
+                    tubeResult = session.PreviewTube(snapshot, row, flags, token);
                     data = tube == 2 ? tubeResult.Changes : tubeResult.Solid;
                 }
                 else data = session.ReadPreview(snapshot, row, token);
@@ -358,11 +359,21 @@ internal sealed partial class AssemblyPreview : Control
     private void LocateButtons()
     {
         LocateSheetButtons();
-        int half = Math.Max(1, Width / 2 - Px(2));
-        expand.Font = fit.Font = this.UiFont(Width < Px(190) ? Small : Body);
-        int y = Height - Px(37);
-        expand.SetBounds(Width / 2, y, half, Px(34));
-        fit.SetBounds(Px(2), y, half, Px(34));
+        string caption = Flat ? "Вписать лист" : "Вписать модель";
+        if (fit.AccessibleName != caption)
+        {
+            fit.Text = fit.AccessibleName = caption;
+            fitHint.SetToolTip(fit,caption);
+        }
+        expand.Font = fit.Font = this.UiFont(Width < Px(245) ? Small : Body);
+        int y = Height - Px(37), available = Math.Max(2, Width - Px(4));
+        int requested = TextRenderer.MeasureText(caption,fit.Font,Size.Empty,TextFormatFlags.NoPadding).Width + Px(18);
+        int reserve = expand.GetPreferredSize(Size.Empty).Width;
+        bool compact = requested + reserve > available;
+        fit.Icon = compact ? Symbol.Fit : Symbol.None;
+        int left = Math.Min(available-1, compact ? Math.Min(Px(40),available/2) : Math.Max(requested,available/2));
+        fit.SetBounds(Px(2), y, left, Px(34));
+        expand.SetBounds(fit.Right, y, available - left, Px(34));
         bool notice = Flat && sheet?.CurrentIssue != null && noticeHeight > 0;
         if (notice != ShowsBendNotice)
         {
@@ -501,6 +512,7 @@ internal sealed partial class AssemblyPreview : Control
         {
             Cancel();
             Worker.Dispose();
+            fitHint.Dispose();
             delay.Dispose();
             settle.Dispose();
             frame?.Dispose();

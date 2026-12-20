@@ -7,9 +7,10 @@ namespace KompasDrawingTools;
 
 internal sealed class ContentDialog : Form
 {
-    internal ContentDialog(string title, string message, string? action, string? alternative = null, string? closeText = null)
+    internal ContentDialog(string title, string message, string? action, string? alternative = null,
+        string? closeText = null, int? dialogWidth = null)
     {
-        int width = alternative == null ? 465 : 530;
+        int width = dialogWidth ?? (alternative == null ? 465 : 530);
         var measured = TextRenderer.MeasureText(message, Body, new Size(this.Dp(width - 60), int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
         int bodyHeight = Math.Max(38, Math.Min(240, (int)Math.Ceiling(measured.Height * 96d / this.Dp(96)) + 12));
@@ -45,6 +46,8 @@ internal sealed class ContentDialog : Form
         var footer = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty,
             BackColor = Subtle, ColumnCount = action == null ? 1 : alternative == null ? 2 : 3,
             RowCount = 1, Padding = new Padding(20, 12, 20, 12) };
+        // An implicit AutoSize row can keep the button's pre-scaled height at high DPI.
+        footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         grid.Controls.Add(footer, 0, 2);
         var close = new CommandButton(closeText ?? (action == null ? "Закрыть" : "Отмена"),
             style: action == null ? CommandStyle.Accent : CommandStyle.Standard)

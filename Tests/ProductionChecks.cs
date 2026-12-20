@@ -12,8 +12,32 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckExportSettings()
+    {
+        using var owner=TestWindow(700,650);
+        owner.Show();
+        using var timer=new System.Windows.Forms.Timer { Interval=20 };
+        bool accessible=false;
+        timer.Tick+=(_,_)=>
+        {
+            var dialog=Application.OpenForms.OfType<Form>().FirstOrDefault(f=>f.Text=="Настройки выгрузки");
+            if (dialog==null) return;
+            timer.Stop();
+            var button=dialog.Controls.OfType<CommandButton>().FirstOrDefault(b=>b.Text=="Имена файлов…");
+            accessible=dialog.AcceptButton is Button apply && dialog.CancelButton is Button cancel &&
+                apply.Right<=cancel.Left && button!=null && button.Visible && button.Enabled && dialog.ClientRectangle.Contains(button.Bounds) &&
+                !dialog.Controls.Cast<Control>().Any(c=>c!=button && c.Visible && c.Bounds.IntersectsWith(button.Bounds));
+            dialog.DialogResult=DialogResult.Cancel;
+        };
+        timer.Start();
+        ProductionDialog.Settings(owner,new ProductionOptions());
+        Check(accessible,"The file naming button must be fully visible and clear of the folder captions");
+        Console.WriteLine("PASS: file naming button in export settings.");
+    }
+
     private static void CheckProductionModel(string folder)
     {
+        CheckExportSettings();
         CheckStockPlan(folder);
         CheckFabrication(folder);
         CheckBlankReport(folder);

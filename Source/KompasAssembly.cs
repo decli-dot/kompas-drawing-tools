@@ -18,6 +18,10 @@ internal sealed partial class KompasAssembly : IDisposable
     private readonly Dictionary<string, (Guid Id, Dictionary<string, int> Members)> ids = new();
 
     private ComDispatch? legacy;
+    private PrivateKompas? owner;
+    private bool disposed;
+    internal bool Temporary => owner != null;
+    internal bool PrivateProcessExited => owner?.Exited == true;
 
     // The API5 object must belong to the same KOMPAS process as its API7 documents.
     // Integration tests can supply a dedicated, empty instance.
@@ -43,29 +47,21 @@ internal sealed partial class KompasAssembly : IDisposable
         return legacy;
     }
 
-    internal KompasAssembly(bool launch = false)
+    internal KompasAssembly(bool launch = false, bool isolated = false)
     {
-        try { application = KompasDrawing.ConnectApplication(); }
-        catch (UserInputException)
+        var editor = isolated ? null : KompasDrawing.RunningEditor();
+        if (editor != null) application = editor;
+        else
         {
-            if (!launch)
-                throw new AssemblyUnavailableException("Нет связи с КОМПАСом. Выберите файл через «Открыть сборку…» или запустите обе программы с одинаковыми правами.");
-            // Start with API5 so IGES and bend labels also use this instance
-            // when KOMPAS is not advertised by GetActiveObject.
-            var type = Type.GetTypeFromProgID("KOMPAS.Application.5") ??
-                throw new UserInputException("КОМПАС-3D не зарегистрирован на этом компьютере.");
-            var instance = Activator.CreateInstance(type)!;
-            try
-            {
-                using var api = ComDispatch.FromRuntimeObject(instance);
-                application = api.Call("ksGetApplication7") as ComDispatch ??
-                    throw new UserInputException("Недоступен API 7 КОМПАСа.");
-                legacy = api.Retain();
-            }
-            finally { Marshal.ReleaseComObject(instance); }
+            if (!launch && !isolated)
+                throw new AssemblyUnavailableException("Нет открытого окна КОМПАСа. Откройте документ в КОМПАСе или выберите файл на диске.");
+            owner = PrivateKompas.Start();
+            application = owner.Application.Retain();
+            legacy = owner.Legacy.Retain();
         }
         try
         {
+            if (isolated) application.Set("HideMessage", 2);
             library = application.GetTypeLibrary();
             // In an existing interactive session API5 may already be registered.
             // Capture it while available, but only if both handles match.
@@ -75,33 +71,52 @@ internal sealed partial class KompasAssembly : IDisposable
                 catch (Exception ex) when (ex is COMException or UserInputException) { }
             }
         }
-        catch { legacy?.Dispose(); application.Dispose(); throw; }
+        catch { legacy?.Dispose(); application.Dispose(); owner?.Dispose(); throw; }
     }
 
     internal bool Connected()
     {
-        try { application.GetBool("Visible"); return true; }
+        try { return owner != null ? owner.StillPrivate : application.GetBool("Visible"); }
         catch (COMException ex) when (AssemblyUnavailableException.Disconnected(ex)) { return false; }
     }
 
-    internal AssemblyComposition OpenAssembly(string file, CancellationToken token, bool readOnly = true, bool forPackage = false)
+    internal AssemblyComposition OpenAssembly(string file, CancellationToken token, bool readOnly = true, bool forPackage = false) =>
+        OpenDocument(file, token, readOnly, forPackage, allowPart: false);
+
+    internal static int ModelType(string path, bool allowPart)
+    {
+        if (path.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase)) return AssemblyType;
+        if (allowPart && path.EndsWith(".m3d", StringComparison.OrdinalIgnoreCase)) return PartType;
+        throw new UserInputException(allowPart ? "Выберите сборку (.a3d) или деталь (.m3d) КОМПАСа." :
+            "Выберите файл сборки КОМПАСа (.a3d).");
+    }
+
+    internal AssemblyComposition OpenDocument(string file, CancellationToken token, bool readOnly = true,
+        bool forPackage = false, bool allowPart = true)
     {
         string path = Path.GetFullPath(file);
-        if (!path.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
-            throw new UserInputException("Выберите файл сборки КОМПАСа (.a3d).");
+        int expected = ModelType(path, allowPart && !forPackage);
+        if (!File.Exists(path)) throw new UserInputException("Не найден файл модели КОМПАСа.");
         token.ThrowIfCancellationRequested();
-        application.Set("Visible", true);
+        if (savedSource!=null) throw new UserInputException("Сначала вернитесь к открытому в КОМПАСе документу.");
+        if (owner != null)
+        {
+            application.Set("Visible", true);
+            if (!application.GetBool("Visible")) throw new AssemblyUnavailableException("Не удалось показать окно КОМПАСа.");
+            owner.HandOver();
+            owner = null;
+        }
         using var docs = application.RequireObject("Documents");
         using var existing = docs.GetObject("Item", path);
         bool reuse = existing != null && existing.GetBool("Visible");
-        SessionDiagnostics.Note($"Открытие A3D · документ найден {existing != null} · видим {reuse} · запрошен ReadOnly={readOnly}");
+        SessionDiagnostics.Note($"Открытие модели · документ найден {existing != null} · видим {reuse} · запрошен ReadOnly={readOnly}");
         using var doc = reuse ? existing!.Retain() : OpenModelFile(docs, path, readOnly, token);
-        if (doc.GetInt("DocumentType") != AssemblyType || !doc.GetBool("Visible") ||
+        if (doc.GetInt("DocumentType") != expected || !doc.GetBool("Visible") ||
             !path.Equals(doc.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("КОМПАС вернул другой документ.");
         if (!doc.GetBool("Active")) doc.Set("Active", true);
-        if (!doc.GetBool("Active")) throw new UserInputException("Не удалось активировать сборку в КОМПАСе.");
-        var data = Read(token, null, !reuse, forPackage);
+        if (!doc.GetBool("Active")) throw new UserInputException("Не удалось активировать документ в КОМПАСе.");
+        var data = ReadDocument(doc, token, justOpened: !reuse, forPackage: forPackage);
         if (data.Reference != doc.GetInt("Reference")) throw new UserInputException("Активный документ изменился.");
         return data;
     }
@@ -113,28 +128,27 @@ internal sealed partial class KompasAssembly : IDisposable
         return item.QueryInterface(type.Id, type.Members);
     }
 
-    private ComDispatch ActiveAssembly()
+    // An explicit refresh follows the user's active tab. Other operations
+    // with a previous snapshot are tied to its document, even after a retry.
+    internal AssemblyComposition Read(CancellationToken token, AssemblyComposition? previous = null, bool refresh = false)
     {
-        var doc = application.GetObject("ActiveDocument");
-        try
-        {
-            if (doc == null || doc.GetInt("DocumentType") != AssemblyType)
-                throw new AssemblyUnavailableException("Сделайте сборку (.a3d) активной в КОМПАСе и нажмите «Обновить состав».");
-            return doc;
-        }
-        catch { doc?.Dispose(); throw; }
+        using var doc = ActiveAssembly(token, refresh ? null : previous, allowPart: true);
+        return ReadDocument(doc, token, previous);
     }
 
-    internal AssemblyComposition Read(CancellationToken token, AssemblyComposition? previous = null) =>
-        Read(token, previous, false);
-
-    internal AssemblyComposition ReadPackage(CancellationToken token) => Read(token, null, false, forPackage: true);
-
-    private AssemblyComposition Read(CancellationToken token, AssemblyComposition? previous, bool justOpened, bool forPackage = false)
+    internal AssemblyComposition ReadPackage(CancellationToken token)
     {
-        using var doc = ActiveAssembly();
+        using var doc = ActiveAssembly(token);
+        return ReadDocument(doc, token, forPackage: true);
+    }
+
+    private AssemblyComposition ReadDocument(ComDispatch doc, CancellationToken token, AssemblyComposition? previous = null,
+        bool justOpened = false, bool forPackage = false)
+    {
+        token.ThrowIfCancellationRequested();
         bool dirtyAtStart = doc.GetBool("Changed");
-        SessionDiagnostics.Note($"Чтение A3D · запуск {justOpened} · Changed={dirtyAtStart} · ReadOnly={doc.GetBool("ReadOnly")} · комплект КД {forPackage}");
+        bool standalone = doc.GetInt("DocumentType") == PartType;
+        SessionDiagnostics.Note($"Чтение {(standalone ? "M3D" : "A3D")} · запуск {justOpened} · Changed={dirtyAtStart} · ReadOnly={doc.GetBool("ReadOnly")} · комплект КД {forPackage}");
         using var docs = application.RequireObject("Documents");
         var modified = ModifiedFiles(docs, token);
         SessionDiagnostics.Note($"Документов {docs.GetInt("Count")} · с изменениями {modified.Count}");
@@ -148,11 +162,13 @@ internal sealed partial class KompasAssembly : IDisposable
         using var length = optional.Length;
         using var billet = optional.Billet;
         composition.Inspections.Clean = !dirtyAtStart && !doc.GetBool("Changed") && modified.Count == 0;
-        var reuse = previous?.Reference == composition.Reference ? previous.Complete.Inspections : null;
+        var reuse = previous != null && previous.MatchesDocument(doc) ? previous.Complete.Inspections : null;
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        Visit(top, null, composition, new[] { material, section, format }, length, billet, Array.Empty<int>(), token, reuse, forPackage);
+        Visit(top, null, composition, new[] { material, section, format }, length, billet, Array.Empty<int>(), token,
+            reuse, forPackage, standalone ? doc.Get<string>("PathName") : null);
         SessionDiagnostics.Note($"Обход дерева · {timer.ElapsedMilliseconds} мс · позиций {composition.Rows.Count} · исключено {composition.Excluded} · повторное использование {composition.Inspections.Hits}");
-        if (!doc.GetBool("Active")) throw new UserInputException("Активная сборка сменилась. Обновите состав.");
+        if (!doc.GetBool("Active") || !composition.MatchesDocument(doc))
+            throw new AssemblyUnavailableException("Активный документ сменился. Обновите состав.");
         // Warn as soon as the tree is displayed. The exporter still checks the
         // live source again just before each file is written.
         modified.UnionWith(ModifiedFiles(docs, token));
@@ -161,6 +177,12 @@ internal sealed partial class KompasAssembly : IDisposable
         if (!composition.Inspections.Clean && composition.Inspections.Hits != 0)
             throw new UserInputException("Во время сверки модель изменилась. Обновите состав.");
         composition.RecordSources(modified,dirtyAtStart,dirtyAtEnd,justOpened,doc.GetBool("ReadOnly"));
+        if (savedSource!=null)
+        {
+            if (application.GetBool("Visible") || !doc.IsSameObject(savedSource))
+                throw new AssemblySourceException("Отдельный сеанс КОМПАСа изменился. Заново прочитайте сохранённую сборку.");
+            composition.ConfirmDiskRead();
+        }
         composition.ExplainMissingLinks();
         return composition;
     }
@@ -239,6 +261,17 @@ internal sealed partial class KompasAssembly : IDisposable
         return (length,billet);
     }
 
+    private void ReadPartStock(ComDispatch part, ComponentRow row, ComDispatch? billet, CancellationToken token)
+    {
+        if (row.Material.Length == 0)
+        {
+            try { row.Material = part.Get<string>("Material"); }
+            catch (COMException) { }
+        }
+        if (!row.MissingLink && part.GetInt("LoadState")==0)
+            ReadBillet(part,row,billet,token);
+    }
+
     private void ReadBillet(ComDispatch part, ComponentRow row, ComDispatch? property, CancellationToken token)
     {
         // A billet is a child of the M3D. Its own material belongs to the
@@ -260,17 +293,24 @@ internal sealed partial class KompasAssembly : IDisposable
                 Path.GetFileNameWithoutExtension(source.Get<string>("FileName")));
             mass+=ReadAmount(source).Kg;
         }
-        if (names.Count!=0)
-        {
-            row.Material=ProductMaterial.BilletMaterial(string.Join(" + ",names));
-            row.Amount=new MaterialAmount(mass,null);
-        }
-        else if (property!=null && row.Material.Length==0)
+        row.ApplyBillets(names,mass);
+        if (names.Count==0 && property!=null && row.Material.Length==0)
         {
             using var keeper=As(part,"IPropertyKeeper");
             string value=ReadProperty(keeper,property);
             if (value.Length!=0) row.Material=ProductMaterial.BilletMaterial(value);
         }
+    }
+
+    internal static ProductMaterial TubeProfile(ComponentRow row,ComponentRow body,bool singleSolidPart,
+        (double X,double Y,double Z)? bounds)
+    {
+        if (!body.Spec.Pipe) return row.Spec;
+        if (!singleSolidPart || !row.Spec.Pipe || row.Spec.RoundPipe || body.Spec.RoundPipe) return body.Spec;
+
+        // Keep the part's section unless the bounds support only the body's profile.
+        StockChecks.ConfirmProfile(row,body,bounds);
+        return row.Spec;
     }
 
     private static void SetTubeLength(ComponentRow row, double? mm)
@@ -339,7 +379,7 @@ internal sealed partial class KompasAssembly : IDisposable
 
     private void Visit(ComDispatch sourcePart, ComponentNode? parent, AssemblyComposition composition,
         ComDispatch[] fields, ComDispatch? length, ComDispatch? billet, int[] path, CancellationToken token,
-        ComponentInspections? previous, bool forPackage)
+        ComponentInspections? previous, bool forPackage, string? standalonePath = null)
     {
         token.ThrowIfCancellationRequested();
         if (parent?.Depth >= 100) throw new UserInputException("Слишком много уровней вложенности сборок. Проверьте ссылки.");
@@ -353,11 +393,13 @@ internal sealed partial class KompasAssembly : IDisposable
 
         using var versions = As(part, "IEmbodimentsManager");
         bool detail = part.GetBool("Detail");
+        if (parent == null && detail != (standalonePath != null))
+            throw new AssemblyUnavailableException("Тип модели не совпадает с документом. Завершите редактирование и обновите состав.");
         bool local = parent != null && part.GetBool("IsLocal");
-        string source = part.Get<string>("FileName");
+        string source = standalonePath ?? part.Get<string>("FileName");
         var row = new ComponentRow
         {
-            Kind = parent == null ? ComponentKind.Product : detail ? ComponentKind.Part : ComponentKind.Assembly,
+            Kind = detail ? ComponentKind.Part : parent == null ? ComponentKind.Product : ComponentKind.Assembly,
             FileName = local ? parent!.Item.FileName + "|" + source : source,
             Name = part.Get<string>("Name").Trim(),
             PartPath = path, PartReference = part.GetInt("Reference"),
@@ -373,14 +415,19 @@ internal sealed partial class KompasAssembly : IDisposable
             row.Name = Path.GetFileNameWithoutExtension(source);
             row.NameFromFile = true;
         }
-        if (local) row.Problem = "Локальный компонент";
+        if (standalonePath != null && !File.Exists(source)) row.Problem = "Сохраните деталь в КОМПАСе и обновите состав";
+        else if (local) row.Problem = "Локальный компонент";
         else if (parent != null && !File.Exists(source))
         {
             row.MissingLink=true;
             row.Problem="Нет файла модели";
         }
-        else if (part.GetInt("LoadState") != 0) row.Problem = "Загрузите полностью";
-        else if (!feature.GetBool("Valid"))
+        else if (part.GetInt("LoadState") != 0)
+        {
+            row.PartiallyLoaded=true;
+            row.Problem = "Загрузите полностью";
+        }
+        else if (!feature.GetBool("Valid") || standalonePath != null && feature.GetInt("ObjectError") != 0)
         {
             row.Problem="Ошибка в модели";
             if (!detail) row.InvalidOperation=InvalidOperation(feature,token);
@@ -396,7 +443,7 @@ internal sealed partial class KompasAssembly : IDisposable
             composition.Add(row, parent);
             return;
         }
-        if (parent != null && (row.Purchased || row.Section == SpecificationSection.Materials))
+        if ((parent != null || standalonePath != null) && (row.Purchased || row.Section == SpecificationSection.Materials))
         {
             if (row.SupplyKind == BlankKind.Hose) ReadHoseLength(part,row,length);
             // The specification lists a purchased component as one item.
@@ -407,13 +454,7 @@ internal sealed partial class KompasAssembly : IDisposable
         string? identity = null;
         if (detail)
         {
-            if (row.Material.Length == 0)
-            {
-                try { row.Material = part.Get<string>("Material"); }
-                catch (COMException) { }
-            }
-            if ((row.Material.Length==0 || row.Spec.Billet) && !row.MissingLink && part.GetInt("LoadState")==0)
-                ReadBillet(part,row,billet,token);
+            ReadPartStock(part,row,billet,token);
             if (row.Spec.Billet)
             {
                 // Keep a single procurement position, even when the resulting
@@ -421,7 +462,7 @@ internal sealed partial class KompasAssembly : IDisposable
                 composition.Add(row,parent);
                 return;
             }
-            if (row.Problem=="" && row.Spec.CheckBody)
+            if (parent != null && row.Problem=="" && row.Spec.CheckBody)
             {
                 // IPart7 exposes cuts local to this instance separately from
                 // its own operations. Do not scan the whole subtree here.
@@ -449,8 +490,8 @@ internal sealed partial class KompasAssembly : IDisposable
             {
                 var bounds=row.Spec.Pipe || row.Spec.RoundBar ? TubeBounds(part) : null;
                 double? size=bounds is { } dims ? row.Spec.AxialMillimeters(dims.X,dims.Y,dims.Z) : null;
-                WithStockPart(row,(saved,savedFeature)=>
-                    ReadStockGeometry(saved,savedFeature,row,bodies,true,fields,length,token));
+                WithStockPart(composition,row,token,(saved,savedFeature)=>
+                    ReadStockGeometry(saved,savedFeature,row,bodies,true,fields,length,token),readingStock:true);
                 row.StockIssue=StockChecks.SourceDifference(row,assembled.M3,size);
                 foreach (var body in bodies)
                 {
@@ -510,11 +551,12 @@ internal sealed partial class KompasAssembly : IDisposable
         return "";
     }
 
-    private void WithStockPart(ComponentRow row,Action<ComDispatch,ComDispatch> inspect)
+    private void WithStockPart(AssemblyComposition data,ComponentRow row,CancellationToken token,
+        Action<ComDispatch,ComDispatch> inspect,bool readingStock=false)
     {
-        using var original=ActiveAssembly();
+        using var original=ActiveAssembly(token,data);
         using var docs=application.RequireObject("Documents");
-        WithComponentModel(docs,original,row,(_,_,part,feature,_,_)=>inspect(part,feature));
+        WithComponentModel(docs,original,row,(_,_,part,feature,_,_)=>inspect(part,feature),readingStock);
     }
 
     private void ReadStockGeometry(ComDispatch part,ComDispatch feature,ComponentRow row,List<ComponentRow> bodies,
@@ -553,11 +595,10 @@ internal sealed partial class KompasAssembly : IDisposable
                     bodyRow.Amount = ReadAmount(body);
                 if (bodyRow.Spec.Pipe || detail && row.Spec.Pipe)
                 {
-                    var spec=bodyRow.Spec.Pipe ? bodyRow.Spec : row.Spec;
                     var target=detail && !multiple ? row : bodyRow;
                     var bounds=BodyBounds(body);
+                    var spec=TubeProfile(row,bodyRow,target==row,bounds);
                     double? measured=bounds is { } b ? spec.AxialMillimeters(b.X,b.Y,b.Z) : null;
-                    if (target==row) StockChecks.ConfirmProfile(row,bodyRow,bounds);
                     bool named=target.NoDrawing && (StockChecks.CaptionLength(target.BodyName) ??
                         StockChecks.CaptionLength(target.Name))!=null;
                     if (named && measured==null) measured=ObliqueTubeLength(body,spec);
@@ -723,8 +764,15 @@ internal sealed partial class KompasAssembly : IDisposable
 
     public void Dispose()
     {
-        legacy?.Dispose();
-        Marshal.ReleaseComObject(library);
-        application.Dispose();
+        if (disposed) return;
+        disposed = true;
+        try
+        {
+            if (savedSource != null) CloseSavedSource();
+            legacy?.Dispose();
+            Marshal.ReleaseComObject(library);
+            application.Dispose();
+        }
+        finally { owner?.Dispose(); }
     }
 }

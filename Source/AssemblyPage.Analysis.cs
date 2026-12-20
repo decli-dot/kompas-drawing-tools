@@ -27,7 +27,7 @@ internal sealed partial class AssemblyPage
 
     private void ShowAnalysisReport()
     {
-        using var dialog=new IssueDialog(true,analysis:Analyze,showAnalysis:true);
+        using var dialog=new IssueDialog(SupportPage.Technology,analysis:Analyze,showAnalysis:true);
         dialog.ShowDialog(this);
     }
 }

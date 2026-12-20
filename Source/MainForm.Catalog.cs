@@ -12,10 +12,12 @@ internal sealed partial class MainForm
     private CatalogData catalog = new CatalogData();
     private FilterPreset active = new FilterPreset();
     private BuilderPreset? builderSelection;
-    private readonly CommandButton templateFilters = new CommandButton("Шаблоны…", style: CommandStyle.Quiet) { Anchor = AnchorStyles.Left };
+    private readonly CommandButton templateFilters = new("Шаблоны…", style: CommandStyle.Quiet)
+        { Icon = Symbol.Layers, IconColor = Blue, CompactGlyph = "", AccessibleName = "Шаблоны технических требований" };
     private readonly Label filterSummary = Caption("Все шаблоны", Small, Muted);
-    private readonly CommandButton rememberFilters = new CommandButton("Запомнить", style: CommandStyle.Quiet);
-    private readonly CommandButton signatures = new CommandButton("Подписи…");
+    private readonly CommandButton rememberFilters = new("Запомнить", style: CommandStyle.Quiet)
+        { Icon = Symbol.Bookmark, IconColor = Blue, CompactGlyph = "", AccessibleName = "Запомнить фильтры" };
+    private readonly CommandButton signatures = new("Подписи…") { Icon = Symbol.Pen, IconColor = Blue };
     private readonly OptionCheck autoRough = new OptionCheck("Общая шероховатость на основе типа изделия", toggle: true);
     private string?[] signers = new string?[4];
     private string manualParameter = "Ra", manualValue = "6,3";

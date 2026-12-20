@@ -49,7 +49,9 @@ internal sealed partial class SheetLayoutPreview
         body.SetColumnSpan(strip,2);
         var tips=new ToolTip();
         Disposed+=(_,_)=>{ tips.Dispose(); destinations.Dispose(); };
-        tips.SetToolTip(manual,"Левая кнопка — перенос. Ctrl + стрелки — 1 мм, Ctrl + Shift + стрелки — 0,1 мм. Снятие галочки сохраняет правки.");
+        tips.SetToolTip(manual,"Левая кнопка — перенос. Ctrl + стрелки — 1 мм, Ctrl + Shift + стрелки — 0,1 мм. При отключении ручной правки изменения сохраняются.");
+        tips.SetToolTip(previous,previous.AccessibleName);
+        tips.SetToolTip(next,next.AccessibleName);
         tips.SetToolTip(clockwise,"Повернуть по часовой стрелке (Shift + R)");
         tips.SetToolTip(counter,"Повернуть против часовой стрелки (R)");
         tips.SetToolTip(undo,"Отменить последнее действие (Ctrl + Z)");
@@ -74,7 +76,8 @@ internal sealed partial class SheetLayoutPreview
         var help=Caption("ЛКМ — перенос     ·     ПКМ — поворот     ·     Ctrl + щелчок — выбор",Small,Muted);
         mode.Dock=step.Dock=help.Dock=DockStyle.None;
         mode.AccessibleName="Состояние раскроя";
-        var tools=new Control[]{step,degrees,clockwise,counter,undo,redo,reset,allow,transfer};
+        var angleField=new InputField(degrees,degrees.AccessibleName) { Dock=DockStyle.None };
+        var tools=new Control[]{step,angleField,clockwise,counter,undo,redo,reset,allow,transfer};
         strip.Controls.AddRange(tools);
         strip.Controls.AddRange(new Control[]{manual,mode,openProject,saveProject,saveCurrent,save,help});
         void Arrange()
@@ -89,7 +92,7 @@ internal sealed partial class SheetLayoutPreview
             int one=saveCurrent.GetPreferredSize(Size.Empty).Width;
             int space=strip.Width-start-D(16+24+4)-one-dxf;
             bool ownRow=space<D(80);
-            bool compact=space<D(178+162+180);
+            bool compact=space<D(178+198+180);
             int h=manual.Checked ? 94 : 50;
             int fileTop=ownRow ? D(h) : D(8);
             int fileHeight=Math.Max(D(34),save.Font.Height+D(4));
@@ -103,7 +106,7 @@ internal sealed partial class SheetLayoutPreview
             FileButton(save,dxf);
             FileButton(saveCurrent,one);
             FileButton(saveProject,D(compact ? 40 : 178));
-            FileButton(openProject,D(compact ? 40 : 162));
+            FileButton(openProject,D(compact ? 40 : 198));
             int statusStart=ownRow ? D(16) : start;
             bool below=right-statusStart-D(4)<D(180);
             int bottom=Math.Max(D(h),fileTop+fileHeight+D(8));
@@ -119,8 +122,7 @@ internal sealed partial class SheetLayoutPreview
                 x+=D(w+space);
             }
             Place(step,48,0);
-            Place(degrees,78);
-            degrees.Top=y+(D(34)-degrees.Height)/2;
+            Place(angleField,88);
             Place(clockwise,76);
             Place(counter,76,18);
             Place(undo,95);
@@ -179,8 +181,7 @@ internal sealed partial class SheetLayoutPreview
         openProject.Enabled=saveProject.Enabled=!Transferring;
         manual.ForeColor=edits.Changed ? Accent : Ink;
         manual.Enabled=allow.Enabled=parts.Enabled=sheets.Enabled=degrees.Enabled=!Transferring;
-        previous.Enabled=!Transferring && sheets.SelectedIndex>0;
-        next.Enabled=!Transferring && sheets.SelectedIndex+1<edits.Count;
+        CommandButton.UpdateArrows(previous,next,sheets.SelectedIndex,edits.Count,!Transferring);
         clockwise.Enabled=counter.Enabled=!Transferring && parts.SelectedIndices.Count==1;
         undo.Enabled=!Transferring && edits.CanUndo;
         redo.Enabled=!Transferring && edits.CanRedo;

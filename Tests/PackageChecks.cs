@@ -129,6 +129,30 @@ internal static partial class Program
         var replacements = new AssemblyPackage(PackageMode.Replace, edit, docs, "", 0, PdfMode.Separate);
         Check(replacements.Replacements.Count == 2 && replacements.Files.Single().Target.EndsWith("К.25 - Кронштейн.m3d"),
             "All parents of replacement");
+        Check(replacements.Review().Contains("Вхождений к замене во всей сборке · 3"),
+            "Replacement must count both occurrences in the first branch and one in the second");
+        var one = new DesignationPlan(data, template, true);
+        one.Items.Single(i => i.Name == "Вал").Manual = "В.12";
+        Check(new AssemblyPackage(PackageMode.Replace, one, docs, "", 0, PdfMode.Separate).Review()
+            .Contains("Вхождений к замене во всей сборке · 1"), "Single occurrence in replacement preview");
+        using (var window = TestWindow(409, 495))
+        using (var tabs = new TabControl { Dock = DockStyle.Fill })
+        {
+            var page = new AssemblyPackagePage(null, _ => { });
+            tabs.TabPages.Add(page);
+            window.Controls.Add(tabs);
+            window.Show();
+            page.SetAssembly(data, dir);
+            Descendants(page).OfType<ComboBox>().Single(c => c.AccessibleName == "Операция").SelectedIndex = 1;
+            Application.DoEvents();
+            var hint = page.Controls.OfType<Label>().Single(c => c.Text.StartsWith("Правки действуют на все вхождения"));
+            var status = page.Controls.OfType<Label>().Single(c => c.Text.StartsWith("Измените"));
+            var tree = Descendants(page).OfType<DesignationTree>().Single();
+            bool Fits(Label label) => label.Visible && label.Height >= TextRenderer.MeasureText(label.Text,
+                label.Font, new Size(label.Width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            Check(Fits(hint) && Fits(status) && hint.Bottom <= tree.Top && tree.Bottom <= status.Top,
+                "Narrow replacement view must show the full scope and instruction before editing");
+        }
         var input = Path.Combine(dir, "single-page.pdf");
         ShopPdf.Report(input, new ProductionBatch(data.Product));
         Check(DocumentAlbum.Write(new[] { input, input }, Path.Combine(dir, "album.pdf"), CancellationToken.None) == 2,

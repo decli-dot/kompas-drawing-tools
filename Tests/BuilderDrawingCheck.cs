@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using KompasDrawingTools;
 
@@ -8,20 +9,18 @@ internal static partial class Program
 {
     // Produce clean examples when the geometry of an existing drawing would
     // overlap the test paragraphs. The ordinary copy/reopen checks run below.
-    private static void CheckBlankDrawing(string scenario)
+    private static void CheckBlankDrawing(string scenario, ComDispatch? owner = null)
     {
         Check(scenario is "threads" or "inspection" or "fasteners" or "fasteners-g" or "cut-ra" or "cut-rz", "Unknown blank drawing check");
         int format = scenario is "threads" or "fasteners" or "cut-ra" ? 4 : 3;
-        CheckBuilderDrawing(CreateSheetCopy(format, format == 4), scenario);
+        CheckBuilderDrawing(CreateSheetCopy(format, format == 4, owner), scenario, owner);
     }
 
-    private static string CreateSheetCopy(int format, bool portrait)
+    private static string CreateSheetCopy(int format, bool portrait, ComDispatch? owner = null)
     {
         var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "Kdt-" + Guid.NewGuid().ToString("N")));
         string file = Path.Combine(directory.FullName, "A" + format + ".cdw");
-        using var v5 = ComDispatch.FromRunningObject("KOMPAS.Application.5");
-        using var app = ComDispatch.FromRunningObject("KOMPAS.Application.7") ??
-            v5?.Call("ksGetApplication7") as ComDispatch ?? throw new InvalidOperationException("No running KOMPAS instance.");
+        using var app = owner?.Retain() ?? KompasDrawing.ConnectApplication();
         using var docs = app.RequireObject("Documents");
         using var previous = app.GetObject("ActiveDocument");
         using var doc = (ComDispatch?)docs.Call("Add", 1, false) ?? throw new InvalidOperationException("Cannot create a drawing.");
@@ -44,7 +43,7 @@ internal static partial class Program
         return file;
     }
 
-    private static void CheckSheetMatrix()
+    private static void CheckSheetMatrix(ComDispatch? owner = null)
     {
         int[] shortSide = { 841, 594, 420, 297, 210 };
         int[] longSide = { 1189, 841, 594, 420, 297 };
@@ -58,25 +57,27 @@ internal static partial class Program
         for (int format = 4; format >= 0; format--)
         foreach (bool portrait in new[] { true, false })
         {
-            var file = CreateSheetCopy(format, portrait);
+            var file = CreateSheetCopy(format, portrait, owner);
             int width = (portrait ? shortSide : longSide)[format];
             double lastTop = 70;
             foreach (var template in new[] { shortText, longText })
             {
                 Console.WriteLine($"A{format}-{(portrait ? "P" : "L")} {template.Name}");
-                VerifyDrawingCopy(file, template, false, false, bounds =>
+                VerifyDrawingCopy(file, template, false, false, (bounds, rows) =>
                 {
                     Check(SheetRectangle.Close(bounds[0], width - 185) && SheetRectangle.Close(bounds[2], width - 10)
                         && bounds[3] > lastTop, "Unexpected horizontal placement or height");
+                    if (template == longText)
+                        Check(rows > template.Contents.Length, "Expected a multiline paragraph on this sheet");
                     lastTop = bounds[3];
-                });
+                }, owner);
             }
         }
         Console.WriteLine("PASS: 20 saved and reopened drawings, A4 to A0, both orientations, short and wrapped text.");
     }
 
     // Optional integration check. Never open the supplied original for writing.
-    private static void CheckBuilderDrawing(string source, string? scenario = null)
+    private static void CheckBuilderDrawing(string source, string? scenario = null, ComDispatch? owner = null)
     {
         if (!File.Exists(source) || !Path.GetExtension(source).Equals(".cdw", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Pass a saved CDW to copy.");
@@ -94,7 +95,7 @@ internal static partial class Program
                 var selected = ReadDrawingOptions(reopened).Template ??
                     throw new InvalidOperationException("Select a ready variant before exporting settings.");
                 Console.WriteLine("Imported variant: " + ReadyList(reopened).Text);
-                VerifyDrawingCopy(source, selected, true, true);
+                VerifyDrawingCopy(source, selected, true, true, owner: owner);
             }
             finally { File.Delete(storage.FilePath); dir.Delete(); }
             return;
@@ -119,7 +120,7 @@ internal static partial class Program
                 Check(result.Ready && result.Template!.Contents[2].Text.EndsWith("[[" + parameter + " " + value + "]]."),
                     "Wrong cut roughness in point 3");
                 Console.WriteLine("Case: " + key + suffix);
-                VerifyDrawingCopy(source, result.Template!, true, true);
+                VerifyDrawingCopy(source, result.Template!, true, true, owner: owner);
             }
             return;
         }
@@ -134,7 +135,7 @@ internal static partial class Program
                     paragraphs[paragraphs.Length - 2].DisplayText == number + " " + Alignment &&
                     paragraphs.Last().DisplayText == (number + 1) + " Маркировать Ч.", "Wrong fastener list " + name);
                 Console.WriteLine("Case: " + name);
-                VerifyDrawingCopy(source, result.Template!, false, true);
+                VerifyDrawingCopy(source, result.Template!, false, true, owner: owner);
             }
             if (scenario == "fasteners")
             {
@@ -172,7 +173,7 @@ internal static partial class Program
                         result.Template.Contents[1].Text.Contains(system == "water" ? "LOCTITE 577" : "ФУМ-2") &&
                         result.Template.Preview.EndsWith("4 Маркировать Ч."), "Unexpected torque rows");
                     Console.WriteLine("Case: " + system + "-" + count);
-                    VerifyDrawingCopy(source, result.Template!, false, true);
+                    VerifyDrawingCopy(source, result.Template!, false, true, owner: owner);
                 }
             }
             else
@@ -194,7 +195,7 @@ internal static partial class Program
                         (level == "" ? !result.Template.Preview.Contains("5817") : result.Template.Preview.Contains("– " + level + " по ГОСТ ISO 5817-2025.")),
                         "Unexpected quality or inspection");
                     Console.WriteLine("Case: " + (category == "" ? "vik" : "cat-" + category));
-                    VerifyDrawingCopy(source, result.Template!, false, true);
+                    VerifyDrawingCopy(source, result.Template!, false, true, owner: owner);
                 }
             }
             return;
@@ -220,7 +221,7 @@ internal static partial class Program
                 Check(result.Ready && result.Template!.Contents.Count(e => e.Text.Contains("кроме указанных особо")) ==
                     (exceptions ? 1 : 0), "Unexpected welding rule in " + welding.Name);
                 Console.WriteLine("Case: " + welding.Name);
-                VerifyDrawingCopy(source, result.Template!, false, true);
+                VerifyDrawingCopy(source, result.Template!, false, true, owner: owner);
             }
             return;
         }
@@ -277,15 +278,32 @@ internal static partial class Program
             Check(rowsToCheck[4].Text.Contains("Способ сварки – ЗН.") && rowsToCheck[4].Text.EndsWith("100 % Ar.") &&
                 rowsToCheck[6].Text == InspectionText, "Expected argon and VIK");
 
-        VerifyDrawingCopy(source, expected.Template!, part || scenario == "fits" || scenario == "classes", false);
+        VerifyDrawingCopy(source, expected.Template!, part || scenario == "fits" || scenario == "classes", false, owner: owner);
+    }
+
+    private static void WithTestDrawing(ComDispatch docs, string file, Action<ComDispatch> inspect)
+    {
+        using var doc = (ComDispatch?)docs.Call("Open", file, true, false) ??
+            throw new InvalidOperationException("Could not open the test CDW.");
+        try
+        {
+            Check(doc.Get<string>("PathName") == file && doc.GetBool("Active"), "Refusing to touch a different file");
+            inspect(doc);
+        }
+        finally { if (doc.Get<string>("PathName") == file) doc.Call("Close", 0); }
+    }
+
+    private static KompasDrawing FromTestCopy(ComDispatch doc)
+    {
+        object source = doc.RuntimeObject;
+        try { return KompasDrawing.FromEventSource(source); }
+        finally { Marshal.ReleaseComObject(source); }
     }
 
     private static void VerifyDrawingCopy(string source, DemandTemplate expected, bool showDimensions, bool export,
-        Action<double[]>? verifyFrame = null)
+        Action<double[], int>? verifyFrame = null, ComDispatch? owner = null)
     {
-        using var v5 = ComDispatch.FromRunningObject("KOMPAS.Application.5");
-        using var app = ComDispatch.FromRunningObject("KOMPAS.Application.7") ??
-            v5?.Call("ksGetApplication7") as ComDispatch ?? throw new InvalidOperationException("No running KOMPAS instance.");
+        using var app = owner?.Retain() ?? KompasDrawing.ConnectApplication();
         using var docs = app.RequireObject("Documents");
         using var before = app.GetObject("ActiveDocument");
         string directory = Path.Combine(Path.GetTempPath(), "Kdt-" + Guid.NewGuid().ToString("N"));
@@ -295,33 +313,34 @@ internal static partial class Program
         File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
         Console.WriteLine("Test copy: " + file);
 
-        void WithCopy(Action<ComDispatch> inspect)
-        {
-            using var doc = (ComDispatch?)docs.Call("Open", file, true, false) ??
-                throw new InvalidOperationException("Could not open the test CDW.");
-            Check(doc.Get<string>("PathName") == file && doc.GetBool("Active"), "Refusing to touch a different file");
-            try { inspect(doc); }
-            finally { if (doc.Get<string>("PathName") == file) doc.Call("Close", 0); }
-        }
-
+        double[]? beforeSave = null;
         try
         {
-            WithCopy(doc =>
+            WithTestDrawing(docs, file, doc =>
             {
-                using var drawing = KompasDrawing.Connect();
+                using var drawing = owner == null ? KompasDrawing.Connect(app) : FromTestCopy(doc);
                 Check(drawing.PathName == file, "A different drawing is active");
                 var report = drawing.Apply(new DrawingOptions { Template = expected });
                 Check(report.Errors.Count == 0 && report.DemandFrame != null, string.Join(" ", report.Errors));
+                beforeSave = report.DemandFrame!.Rectangle.Coordinates;
+                Console.WriteLine("Verified before save L/B/R/T: " + string.Join(" / ", beforeSave));
                 Check(doc.Get<string>("PathName") == file && doc.GetBool("Active"), "Save target changed");
                 doc.Call("Save");
             });
-            WithCopy(doc =>
+            WithTestDrawing(docs, file, doc =>
             {
-                using var drawing = doc.QueryInterface(ComDispatch.FindInterface(app.GetTypeLibrary(), "IDrawingDocument"));
+                var library = app.GetTypeLibrary();
+                Guid drawingId, fontId;
+                try
+                {
+                    drawingId = ComDispatch.FindInterface(library, "IDrawingDocument");
+                    fontId = ComDispatch.FindInterface(library, "ITextFont");
+                }
+                finally { Marshal.ReleaseComObject(library); }
+                using var drawing = doc.QueryInterface(drawingId);
                 using var tt = drawing.RequireObject("TechnicalDemand");
                 using var text = tt.RequireObject("Text");
                 var paragraphs = expected.GetParagraphs().ToArray();
-                var fontId = ComDispatch.FindInterface(app.GetTypeLibrary(), "ITextFont");
                 var body = new StringBuilder();
                 var indices = new StringBuilder();
                 int symbols = 0;
@@ -371,8 +390,9 @@ internal static partial class Program
                 }
                 Check(paragraph + 1 == paragraphs.Length && body.ToString() == paragraphs[paragraph].Text, "Paragraph count/text");
                 var bounds = TechnicalDemandLayout.ReadBounds(tt);
+                Check(TechnicalDemandLayout.SameBounds(beforeSave!, bounds), "Frame changed on reopen");
                 Check(bounds.Length == 4 && SheetRectangle.Close(bounds[1], 70) && SheetRectangle.Close(bounds[2] - bounds[0], 175), "Frame");
-                verifyFrame?.Invoke(bounds);
+                verifyFrame?.Invoke(bounds, rows);
                 string digits = new string(paragraphs.SelectMany(p => p.Text).Where(c => c >= '₀' && c <= '₉')
                     .Select(c => (char)('0' + c - '₀')).ToArray());
                 Check(indices.ToString() == digits, "Native subscript missing or different");

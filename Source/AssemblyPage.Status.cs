@@ -129,7 +129,7 @@ internal sealed partial class AssemblyPage
         // Keep successful files and regular dimensions out of the diagnostics column.
         string details = result?.Details ?? "";
         row.Cells["select"].ToolTipText = details.Length != 0 ? details :
-            item.CanDxf || item.CanIges ? ExportFiles.Stem(item) + (item.CanDxf ? ".dxf" : ".igs") : item.BlankHint;
+            item.CanDxf || item.CanIges ? production.Naming.Stem(item) + (item.CanDxf ? ".dxf" : ".igs") : item.BlankHint;
         if (sizeError != null) row.Cells["size"].ToolTipText = sizeError;
         else if (item.Flange != null) row.Cells["size"].ToolTipText = item.Flange.Summary(Checked(item,"allowance"));
         else if (item.Blank != null && item.PrepareBlank) row.Cells["size"].ToolTipText = item.Blank.Description;
@@ -141,30 +141,39 @@ internal sealed partial class AssemblyPage
         if (table.CurrentRow?.Tag is ComponentNode current && current.Item == item) ShowDetail(false);
     }
 
+    private bool ReviewOnly => composition is { StandalonePart: true, PositionCount: 1 } part &&
+        !part.Product.CanDxf && !part.Product.CanIges;
+
     private void UpdateActions()
     {
         int total = composition?.Rows.Count(r => r.CanDxf || r.CanIges) ?? 0;
         bool hasSelection = selected.Count > 0;
         export.Icon=Symbol.Download;
         exportAll.Icon=Busy?Symbol.Stop:Symbol.Download;
-        exportMenu.Icon=InReports?Symbol.Folder:Symbol.Down;
-        exportMenu.Style=InReports?CommandStyle.Standard:CommandStyle.Accent;
+        bool folderMenu = InReports || ReviewOnly;
+        exportMenu.Icon=folderMenu?Symbol.Folder:Symbol.Down;
+        exportMenu.Style=folderMenu?CommandStyle.Standard:CommandStyle.Accent;
         exportMenu.IconColor=Blue;
         export.Style = hasSelection ? CommandStyle.Accent : CommandStyle.Standard;
         exportAll.Style = hasSelection && !Busy ? CommandStyle.Standard : CommandStyle.Accent;
         string label = Width < this.Dp(495) ? "Выбранное" : "Выгрузить выбранное";
         export.Text = hasSelection ? $"{label} ({selected.Count})" : label;
-        exportAll.Text = Busy ? "Остановить" : total == 0 ? "Выгрузить всё" : $"Выгрузить всё ({total})";
+        bool single = composition is { StandalonePart: true, PositionCount: 1 };
+        exportAll.Text = Busy ? "Остановить" :
+            single && total == 1 ? (composition!.Product.CanDxf ? "Выгрузить DXF" : "Выгрузить IGES") :
+            total == 0 ? "Выгрузить всё" : $"Выгрузить всё ({total})";
         export.Size = export.GetPreferredSize(Size.Empty);
         exportAll.Size = exportAll.GetPreferredSize(Size.Empty);
         export.Enabled = !Busy && hasSelection;
-        markMenu.Visible = !Busy && !InReports;
-        export.Visible = hasSelection && !Busy && !InReports;
-        exportAll.Visible = !hasSelection && !InReports || Busy;
-        CaptionButton(exportMenu,InReports?"Папка ▾":"");
+        markMenu.Visible = composition != null && !Busy && !folderMenu;
+        export.Visible = hasSelection && !Busy && !folderMenu;
+        exportAll.Visible = Busy || composition != null && !hasSelection && !folderMenu;
+        CaptionButton(exportMenu,folderMenu ? "Папка и настройки ▾" : "");
+        exportMenu.AccessibleName = folderMenu ? "Папка и настройки" : "Варианты выгрузки и папки";
         exportMenu.Enabled = !Busy && composition != null;
-        exportMenu.Visible = !Busy;
+        exportMenu.Visible = composition != null && !Busy;
         report.Visible = !Busy && log.Count != 0 && Width >= this.Dp(580);
+        exportMenu.Parent?.PerformLayout();
         UpdateIssueCount();
     }
 
@@ -173,16 +182,18 @@ internal sealed partial class AssemblyPage
         int count = rowsByItem.Count(p => p.Value.Any(HasIssue));
         string label = Width < this.Dp(600) ? "Замечания" : "С замечаниями";
         onlyIssues.Text = count > 0 ? label + " (" + count + ")" : label;
-        onlyIssues.Size = new Size(TextRenderer.MeasureText(onlyIssues.Text,this.UiFont(Small)).Width+this.Dp(31),this.Dp(32));
+        onlyIssues.Size = new Size(TextRenderer.MeasureText(onlyIssues.Text,this.UiFont(Small)).Width+this.Dp(43),this.Dp(32));
     }
 
     private void ShowSelection()
     {
         UpdateActions();
         if (Busy || composition == null) return;
+        if (ReviewOnly) { Message("Для этой детали нет DXF или IGES."); return; }
         bool some = selected.Count != 0;
         var items = some ? selected.ToList() : composition.Rows.Where(r => r.CanDxf || r.CanIges).ToList();
-        var text = new List<string> { some ? $"Выбрано {items.Count}" : $"Вся сборка · {items.Count}" };
+        var text = new List<string> { some ? $"Выбрано {items.Count}" :
+            composition.StandalonePart ? "Деталь · 1 шт." : $"Вся сборка · {items.Count}" };
         int hidden = filtering ? selected.Except(FoundItems()).Count() : 0;
         if (hidden > 0) text.Add(SpecificGroup ? $"вне списка {hidden}" : $"скрыто поиском {hidden}");
         if (items.Any(r => r.CanDxf)) text.Add($"DXF {items.Count(r => r.CanDxf)}");

@@ -20,15 +20,15 @@ internal sealed class ExportTargets
         foreach (var choice in choices.Where(c=>c.Selected))
         {
             var folder=settings?.Folder(root,choice.Row) ?? root;
-            var stem=Path.GetFullPath(Path.Combine(folder,ExportFiles.Stem(choice.Row)));
+            var naming=settings?.Naming ?? ExportNaming.Default;
             var exts=new List<string>();
             if (choice.Iges) exts.Add(".igs");
             if (choice.Dxf) exts.Add(".dxf");
             if (choice.Dxf && choice.Options.HasFlag(ExportOptions.DebugFragment)) exts.Add(".frw");
-            var path=stem;
+            var path=naming.PathStem(folder,choice.Row,"");
             for (int i=1;reserved.Contains(path) || keepBoth &&
                 (File.Exists(path+".dxf") || File.Exists(path+".frw") || File.Exists(path+".igs"));i++)
-                path=stem+" ("+i+")";
+                path=naming.PathStem(folder,choice.Row," ("+i+")");
             reserved.Add(path);
             var dest=new Target(path,exts,!keepBoth);
             destinations.Add(choice,dest);

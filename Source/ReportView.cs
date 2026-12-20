@@ -18,6 +18,8 @@ internal sealed class ReportView : UserControl
     private readonly ListBox groups=new() { Dock=DockStyle.Fill, BorderStyle=BorderStyle.None,
         BackColor=Surface,ForeColor=Ink,IntegralHeight=false,DrawMode=DrawMode.OwnerDrawFixed,AccessibleName="Разделы ПДО" };
     private readonly Label heading=Caption("",Strong);
+    private readonly Label sectionSummary=Caption("",Small,Muted);
+    private readonly TableLayoutPanel header=Grid(1,2);
     private readonly Label position=Caption("",Strong);
     private readonly Label type=Caption("",Small,Blue);
     private readonly Panel badge=new() { Dock=DockStyle.Fill,Margin=Padding.Empty };
@@ -27,17 +29,30 @@ internal sealed class ReportView : UserControl
     private readonly Label summary=Caption("",Small);
     private readonly Label empty=Caption("",Body,Muted);
     private readonly ComboBox picker=Choice();
-    private readonly CommandButton before=new("‹"), after=new("›");
+    private readonly CommandButton before=CommandButton.SheetArrow(false,"Предыдущий лист или хлыст");
+    private readonly CommandButton after=CommandButton.SheetArrow(true,"Следующий лист или хлыст");
     private readonly CommandButton locate=new("Показать в раскрое");
     private readonly CommandButton reset=new("Сбросить фильтры",style:CommandStyle.Quiet);
     private readonly CommandButton formatWarning=new(StockPlan.FormatNotice,style:CommandStyle.Quiet)
         { Icon=Symbol.Sheets, IconColor=Warning };
     private readonly CommandButton list=new("Ведомость"), sheets=new("Раскрой листов"), tubes=new("Раскрой труб");
     private readonly CommandButton edit=new("Редактор раскроя…",style:CommandStyle.Quiet);
-    private readonly TableLayoutPanel toolbar=Grid(5,1),footer=Grid(3,1),navigation=Grid(3,1);
-    private readonly ContextMenuStrip filter=new() { Font=Body };
+    private readonly CommandButton sections=new("Разделы…",style:CommandStyle.Quiet);
+    private readonly TableLayoutPanel toolbar=Grid(6,1),footer=Grid(3,1),navigation=Grid(3,1);
+    private readonly ContextMenuStrip filter=new() { Font=Body, Renderer = new ChoiceMenuRenderer() };
     private readonly ToolTip tips=new();
-    private readonly Dictionary<BlankReportRow,int> numbers;
+    private readonly Dictionary<BlankReportRow,int> numbers=new();
+    private readonly ProductionOptions settings;
+    internal event Action? SectionsChanged;
+    internal void ApplySections(BlankSections selection)
+    {
+        settings.Sections=selection;
+        numbers.Clear();
+        foreach (var row in data.Blanks.Where(selection.Includes)) numbers.Add(row,numbers.Count+1);
+        material=operation=null;
+        if (grid.Columns.Count>0) ShowPage(page);
+        SectionsChanged?.Invoke();
+    }
     private string[] sectionTotals;
     private string? material,operation;
     private BlankReportRow? current;
@@ -47,10 +62,11 @@ internal sealed class ReportView : UserControl
     internal event Action<StockPlan,int,int>? EditLayout;
     internal event Action? SetFormats;
 
-    internal ReportView(ProductionReports reports)
+    internal ReportView(ProductionReports reports,ProductionOptions? options=null)
     {
         data=reports;
-        numbers=data.Blanks.Select((r,i)=>(r,i)).ToDictionary(p=>p.r,p=>p.i+1);
+        settings=options ?? new ProductionOptions();
+        ApplySections(settings.Sections);
         sectionTotals=data.Groups.Select(Summary).ToArray();
         board=data.Sheets.FirstOrDefault();
         bar=data.Tubes.FirstOrDefault();
@@ -80,9 +96,18 @@ internal sealed class ReportView : UserControl
                 if (buttons[i] is ButtonBase b) b.Anchor=AnchorStyles.Left;
             }
         }
-        FillBar(toolbar,3,list,sheets,tubes,heading,edit);
-        root.Controls.Add(toolbar,0,0);
-        root.SetColumnSpan(toolbar,2);
+        FillBar(toolbar,3,list,sheets,tubes,heading,edit,sections);
+        tips.SetToolTip(sections,"Состав ведомости и предпросмотр комплектующих для Excel");
+        sections.Click+=(_,_)=>
+        {
+            var selected=ProductionDialog.ChooseSections(this,settings.Sections,data.Plan.Supplies,data.Plan.Volume);
+            if (selected!=null) ApplySections(selected);
+        };
+        Rows(header,0,1);
+        header.Controls.Add(toolbar,0,0);
+        header.Controls.Add(sectionSummary,0,1);
+        root.Controls.Add(header,0,0);
+        root.SetColumnSpan(header,2);
         FillBar(footer,0,summary,formatWarning,reset);
         formatWarning.Click+=(_,_)=>ContentDialog.Inform(this,"Проверка формата листа",
             string.Join("\r\n\r\n",data.Plan.FormatWarnings.Select(n=>n.Note)));
@@ -95,9 +120,11 @@ internal sealed class ReportView : UserControl
         Rows(side,58,40,0,84,43);
         side.BackColor=Surface;
         var choose=new InputField(picker,"Лист или хлыст");
-        before.AccessibleName="Предыдущий лист или хлыст";
-        after.AccessibleName="Следующий лист или хлыст";
+        tips.SetToolTip(before,before.AccessibleName);
+        tips.SetToolTip(after,after.AccessibleName);
         FillBar(navigation,1,before,choose,after);
+        // A symbol-only button needs one square, even in the minimum-width sidebar.
+        before.AutoSize=after.AutoSize=false;
         Rows(identity,23,0);
         identity.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,40));
         identity.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -211,7 +238,13 @@ internal sealed class ReportView : UserControl
         int pad=this.Dp(tiny ? 5:10);
         root.Padding=new Padding(pad,0,pad,0);
         bool pdo=page==Page.Pdo,shortView=Height<this.Dp(335);
-        root.RowStyles[0].Height=this.Dp(shortView?40:54);
+        bool separate = page == Page.List && (Width < this.Dp(970) || material != null || operation != null);
+        int noteHeight = separate ? this.Dp(24) : 0;
+        header.RowStyles[1].Height = noteHeight;
+        sectionSummary.Visible = separate;
+        sectionSummary.Font = this.UiFont(Small);
+        sectionSummary.Margin = new Padding(pad,0,0,0);
+        root.RowStyles[0].Height=this.Dp(shortView?40:54) + noteHeight;
         root.RowStyles[2].Height=this.Dp(shortView?31:39);
         int max=this.Dp(page is Page.Sheets or Page.Tubes ? 650 : 355);
         double ratio=page==Page.List || pdo ? .28 : .46;
@@ -231,7 +264,7 @@ internal sealed class ReportView : UserControl
         side.RowStyles[4].Height=this.Dp(39);
         position.Font=this.UiFont(small?Small:Strong);
         locate.Font=picker.Font=this.UiFont(small?Small:Body);
-        before.Size=after.Size=new Size(this.Dp(30),this.Dp(32));
+        before.Size=after.Size=new Size(this.Dp(34),this.Dp(34));
         locate.Margin=new Padding(0,this.Dp(5),0,0);
         var cells=grid.DefaultCellStyle;
         cells.Padding=grid.ColumnHeadersDefaultCellStyle.Padding=new Padding(this.Dp(5),this.Dp(6),this.Dp(5),this.Dp(6));
@@ -243,11 +276,11 @@ internal sealed class ReportView : UserControl
         tubes.Icon=narrow?Symbol.None:Symbol.Pipe;
         sheets.Icon=narrow?Symbol.None:Symbol.Sheets;
         edit.Icon=tiny?Symbol.None:Symbol.Pen;
-        list.Text=tiny?"Ведомость":$"Ведомость  {data.Blanks.Count}";
+        list.Text=tiny?"Ведомость":$"Ведомость  {numbers.Count}";
         sheets.Text=(small?"Листы":"Раскрой листов")+"  "+data.Sheets.Count;
         tubes.Text=(small?"Трубы":"Раскрой труб")+"  "+data.Tubes.Count;
         edit.Text=board==null ? tiny?"Формат…":"Габариты листа…" : tiny?"Правка…":"Редактор раскроя…";
-        foreach (var b in new[]{list,sheets,tubes,edit,reset,formatWarning})
+        foreach (var b in new[]{list,sheets,tubes,edit,sections,reset,formatWarning})
         {
             b.Font=this.UiFont(tiny?Small:Body);
             b.Margin=new Padding(0,0,this.Dp(3),0);
@@ -258,7 +291,7 @@ internal sealed class ReportView : UserControl
         heading.Font=this.UiFont(pdo?Strong:Small);
         heading.ForeColor=pdo?Ink:Muted;
         meta.Font=this.UiFont(small?Small:Body);
-        heading.Visible=pdo || !tiny;
+        heading.Visible=pdo || !tiny && (!separate || material != null || operation != null);
     }
 
     private static string Kg(double? value)=>value?.ToString("0.00",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))??"н/д";
@@ -389,13 +422,11 @@ internal sealed class ReportView : UserControl
             groups.Visible=pdo;
             side.Visible=!pdo;
             edit.Visible=page==Page.Sheets;
+            sections.Visible=blanks;
             list.Visible=tubes.Visible=sheets.Visible=!pdo;
-            list.Highlight=blanks;
-            sheets.Highlight=page==Page.Sheets;
-            tubes.Highlight=page==Page.Tubes;
-            list.Style=blanks?CommandStyle.Standard:CommandStyle.Quiet;
-            sheets.Style=page==Page.Sheets?CommandStyle.Standard:CommandStyle.Quiet;
-            tubes.Style=page==Page.Tubes?CommandStyle.Standard:CommandStyle.Quiet;
+            list.CurrentTab=blanks;
+            sheets.CurrentTab=page==Page.Sheets;
+            tubes.CurrentTab=page==Page.Tubes;
             reset.Visible=blanks && (operation!=null || material!=null);
             formatWarning.Visible=page!=Page.Tubes && data.Plan.FormatWarnings.Any();
             // Measure wrapped rows once per page, after the last insertion. Measuring
@@ -436,7 +467,19 @@ internal sealed class ReportView : UserControl
 
     private void ShowBlanks()
     {
-        heading.Text="На всё изделие";
+        var selected=settings.Sections;
+        heading.Text=selected.AllStock?"Все заготовки":"Только металл";
+        if (selected.Standard && selected.Other && selected.Materials) heading.Text+=" · с комплектующими";
+        else if (selected.HasSupplies)
+        {
+            var names=new List<string>();
+            if (selected.Standard) names.Add("стандартные");
+            if (selected.Other) names.Add("прочие");
+            if (selected.Materials) names.Add("материалы");
+            heading.Text+=" · "+string.Join(", ",names);
+        }
+        sectionSummary.Text=heading.Text;
+        sectionSummary.AccessibleName="Разделы ведомости · " + heading.Text;
         Column("number","№",4,44,true);
         Column("detail","Деталь",24,171);
         Column("qty","Кол-во,\nшт.",7,67,true);
@@ -455,7 +498,7 @@ internal sealed class ReportView : UserControl
         }
         Mark("material",material);
         Mark("operation",operation);
-        var rows=data.Blanks.Where(Matches).ToList();
+        var rows=data.Blanks.Where(numbers.ContainsKey).Where(Matches).ToList();
         foreach (var r in rows)
             Add(r,numbers[r].ToString(),r.Detail,r.Quantity.ToString(),r.Material==""?"н/д":r.Material,
                 Kg(r.MassKg),r.Linear?Num(r.LengthMm):"—",r.Operation);
@@ -486,7 +529,7 @@ internal sealed class ReportView : UserControl
         }
         Option(null);
         filter.Items.Add(new ToolStripSeparator());
-        foreach (var item in data.Blanks.Select(b=>stock?b.Material:b.Operation).Distinct().OrderBy(x=>x)) Option(item);
+        foreach (var item in data.Blanks.Where(numbers.ContainsKey).Select(b=>stock?b.Material:b.Operation).Distinct().OrderBy(x=>x)) Option(item);
         var rect=grid.GetCellDisplayRectangle(index,-1,true);
         filter.Show(grid,rect.Left,rect.Bottom);
     }
@@ -577,8 +620,7 @@ internal sealed class ReportView : UserControl
         finally {picker.EndUpdate();}
         navigation.Visible=layouts.Count>0;
         side.RowStyles[1].Height=layouts.Count>0?this.Dp(40):0;
-        before.Enabled=picker.SelectedIndex>0;
-        after.Enabled=picker.SelectedIndex>=0 && picker.SelectedIndex<layouts.Count-1;
+        CommandButton.UpdateArrows(before,after,picker.SelectedIndex,picker.Items.Count);
     }
 
     private void ShowCurrent()
@@ -634,12 +676,11 @@ internal sealed class ReportView : UserControl
 
     private void PickLayout()
     {
+        CommandButton.UpdateArrows(before,after,picker.SelectedIndex,picker.Items.Count);
         if (picker.SelectedItem is not ReportLayout layout) return;
         if (layout.Bar==null) board=layout;else bar=layout;
         if (page==Page.List)
         {
-            before.Enabled=picker.SelectedIndex>0;
-            after.Enabled=picker.SelectedIndex+1<picker.Items.Count;
             PaintSelection(current);
         }
         else ShowPage(page);
@@ -666,6 +707,11 @@ internal sealed class ReportView : UserControl
     {
         if (layout?.Bar!=null) bar=layout;
         else if (layout!=null) board=layout;
+        if (line!=null && !numbers.ContainsKey(line))
+        {
+            ContentDialog.Inform(this,"Позиция вне ведомости","Откройте «Ведомость → Разделы…» и добавьте остальные детали.");
+            return;
+        }
         if (line!=null && !Matches(line)) material=operation=null;
         current=line;
         ShowPage(Page.List);

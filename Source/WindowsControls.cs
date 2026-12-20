@@ -31,6 +31,8 @@ internal class WorkshopGrid : DataGridView
 // lifetime. Only the strip is painted to match the application's theme.
 internal sealed class WorkspaceTabs : TabControl
 {
+    internal event Action? TabsFitted;
+
     internal WorkspaceTabs()
     {
         Dock = DockStyle.Fill;
@@ -58,14 +60,14 @@ internal sealed class WorkspaceTabs : TabControl
         int room = Math.Max(1, (Width - this.Dp(52)) / Math.Max(1, TabCount));
         // Decide from the full title, even when expanding a compact window.
         // Keep the full accessible names for keyboard and screen reader users.
-        const string drawing = "Заполнение чертежа", product = "Состав изделия";
+        const string drawing = "Заполнение чертежа", product = AssemblyPage.PageTitle;
         if (TabCount >= 2 && TabPages[1] is AssemblyPage)
         {
-            bool compact = TextRenderer.MeasureText(drawing, this.UiFont(InterfaceStyle.Small)).Width + this.Dp(12) > room;
+            bool compact = TextRenderer.MeasureText(product, this.UiFont(InterfaceStyle.Small)).Width + this.Dp(12) > room;
             TabPages[0].AccessibleName = drawing;
             TabPages[1].AccessibleName = product;
             TabPages[0].Text = compact ? "Чертёж" : drawing;
-            TabPages[1].Text = compact ? "Состав" : product;
+            TabPages[1].Text = compact ? "Технология" : product;
         }
         Font target = this.UiFont(InterfaceStyle.Section);
         foreach (var design in new[] { InterfaceStyle.Section, InterfaceStyle.Strong, InterfaceStyle.Small })
@@ -81,6 +83,7 @@ internal sealed class WorkspaceTabs : TabControl
         int iconSpace = room >= width + Font.Height + this.Dp(28) ? Font.Height + this.Dp(8) : 0;
         var size = new Size(Math.Min(room, width + this.Dp(20) + iconSpace), Math.Max(this.Dp(42),Font.Height+this.Dp(12)));
         if (ItemSize != size) ItemSize = size;
+        TabsFitted?.Invoke();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -151,7 +154,26 @@ internal enum CommandStyle { Standard, Accent, Quiet }
 
 internal sealed class CommandButton : Button
 {
-    internal bool CurrentTab { get; set; }
+    internal static CommandButton Remember(string caption) => new CommandButton(caption)
+        { Icon = Symbol.Bookmark, IconColor = InterfaceStyle.Blue };
+
+    internal static CommandButton DeletePreset() => new CommandButton("Удалить набор", Glyph.Delete, CommandStyle.Quiet);
+
+    private bool currentTab;
+    internal bool CurrentTab
+    {
+        get => currentTab;
+        set { if (currentTab != value) { currentTab = value; Invalidate(); } }
+    }
+
+    internal static CommandButton SheetArrow(bool next, string name) => new CommandButton("")
+        { Icon = next ? Symbol.Arrow : Symbol.Back, AccessibleName = name };
+
+    internal static void UpdateArrows(CommandButton previous, CommandButton next, int index, int count, bool available = true)
+    {
+        previous.Enabled = available && index > 0 && index < count;
+        next.Enabled = available && index >= 0 && index + 1 < count;
+    }
     internal bool Highlight { get; set; }
     internal Symbol Icon { get; set; }
     internal Color? IconColor { get; set; }
@@ -205,14 +227,9 @@ internal sealed class CommandButton : Button
         Color bg = InterfaceStyle.Behind(this);
         g.Clear(bg);
         if (Width < 4 || Height < 4) return;
-        Color fill = style == CommandStyle.Accent ? InterfaceStyle.Accent : style == CommandStyle.Quiet ? bg : InterfaceStyle.Input;
-        Color ink = style == CommandStyle.Accent ? InterfaceStyle.OnAccent : InterfaceStyle.Ink;
-        bool primary=style==CommandStyle.Accent && Icon!=Symbol.None;
-        if (primary)
-        {
-            fill=InterfaceStyle.Primary;
-            ink=InterfaceStyle.OnPrimary;
-        }
+        bool primary = style == CommandStyle.Accent;
+        Color fill = primary ? InterfaceStyle.Primary : style == CommandStyle.Quiet ? bg : InterfaceStyle.Input;
+        Color ink = primary ? InterfaceStyle.OnPrimary : InterfaceStyle.Ink;
         if (CurrentTab || Highlight)
         {
             ink=InterfaceStyle.Blue;
@@ -259,12 +276,14 @@ internal sealed class CommandButton : Button
             ink, flags | TextFormatFlags.EndEllipsis);
         if (CurrentTab)
         {
-            using var marker=new SolidBrush(InterfaceStyle.Blue);
+            using var marker=new SolidBrush(!Enabled || SystemInformation.HighContrast ? ink : InterfaceStyle.Blue);
             g.FillRectangle(marker,this.Dp(6),Height-this.Dp(3),Width-this.Dp(12),this.Dp(3));
         }
-        if (Focused && ShowFocusCues)
+        int inset = this.Dp(3);
+        if (Focused && ShowFocusCues && Width > 2 * inset && Height > 3 * inset)
         {
-            using var ring = InterfaceStyle.Rounded(new RectangleF(3, 3, Width - 6, Height - 6), this.Dp(2));
+            using var ring = InterfaceStyle.Rounded(new RectangleF(inset, inset, Width - 2 * inset,
+                Height - 2 * inset - (CurrentTab ? inset : 0)), this.Dp(2));
             using var pen = new Pen(ink, this.Dp(2));
             g.DrawPath(pen, ring);
         }
@@ -281,12 +300,13 @@ internal sealed class CommandButton : Button
 
 internal sealed class OptionCheck : CheckBox
 {
-    private readonly bool toggle;
+    private readonly bool toggle, rowChoice;
     private bool hovered;
 
-    internal OptionCheck(string label, bool toggle = false)
+    internal OptionCheck(string label, bool toggle = false, bool rowChoice = false)
     {
         this.toggle = toggle;
+        this.rowChoice = rowChoice;
         Text = toggle ? "" : label;
         AccessibleName = label;
         Font = InterfaceStyle.Body;
@@ -301,38 +321,16 @@ internal sealed class OptionCheck : CheckBox
         var g = e.Graphics;
         var bg = InterfaceStyle.Behind(this);
         g.Clear(bg);
-        var state = g.Save();
-        float scale = this.Dp(96) / 96f;
-        g.TranslateTransform(toggle ? Math.Max(0, Width - 44 * scale) / 2 : 0, Height / 2f);
-        g.ScaleTransform(scale, scale);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
         var ink = Enabled ? InterfaceStyle.Ink : InterfaceStyle.Disabled;
-        var accent = Enabled ? InterfaceStyle.Accent : InterfaceStyle.Disabled;
-        var edge = Checked ? accent : Enabled ? InterfaceStyle.Muted : InterfaceStyle.Disabled;
-        var fillColor = Checked ? accent : hovered && Enabled ? InterfaceStyle.Blend(bg, ink, .08f) : InterfaceStyle.Subtle;
-        using var fill = new SolidBrush(fillColor);
-        using var pen = new Pen(edge, 1.2f);
-        if (toggle)
-        {
-            using var track = InterfaceStyle.Rounded(new RectangleF(2, -9, 39, 18), 9);
-            g.FillPath(fill, track); g.DrawPath(pen, track);
-            using var thumb = new SolidBrush(Checked ? InterfaceStyle.OnAccent : edge);
-            float radius = hovered && Enabled ? 6.5f : 6f;
-            g.FillEllipse(thumb, (Checked ? 31.5f : 11.5f) - radius, -radius, radius * 2, radius * 2);
-        }
+        int indent = this.Dp(rowChoice ? 26 : 40);
+        if (rowChoice)
+            ChoiceMarks.Square(g, new Rectangle(0,0,this.Dp(20),Height), this.Dp(16), Checked,
+                CheckState == CheckState.Indeterminate, Enabled);
         else
-        {
-            using var box = InterfaceStyle.Rounded(new RectangleF(1, -9, 18, 18), 3.5f);
-            g.FillPath(fill, box); g.DrawPath(pen, box);
-            if (Checked)
-            {
-                using var mark = new Pen(InterfaceStyle.OnAccent, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLines(mark, new[] { new PointF(4.8f, 0), new PointF(8.5f, 3.6f), new PointF(15.4f, -3.8f)});
-            }
-        }
-        g.Restore(state);
+            ChoiceMarks.Switch(g, toggle ? ClientRectangle : new Rectangle(0,0,this.Dp(34),Height),
+                this.Dp(toggle ? 19 : 16), Checked, CheckState == CheckState.Indeterminate, Enabled, hovered && Enabled);
         if (!toggle)
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(this.Dp(28), 0, Math.Max(1, Width - this.Dp(28)), Height), ink,
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(indent, 0, Math.Max(1, Width - indent), Height), ink,
                 TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         if (Focused && ShowFocusCues)
             ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -1, -1), ink, bg);
@@ -348,6 +346,9 @@ internal sealed class InputField : Panel
 {
     private readonly Control input;
     private readonly ComboBox? combo;
+    private readonly NumericUpDown? number;
+    private readonly StepButton? up, down;
+    private bool hovered;
     private readonly Panel viewport;
     private readonly string placeholder;
     private readonly Label? displayValue;
@@ -358,6 +359,7 @@ internal sealed class InputField : Panel
         this.input = input;
         this.placeholder = placeholder;
         combo = input as ComboBox;
+        number = input as NumericUpDown;
         Dock = DockStyle.Fill;
         Margin = Padding.Empty;
         DoubleBuffered = true;
@@ -368,22 +370,23 @@ internal sealed class InputField : Panel
         viewport = new Panel { Margin = Padding.Empty, TabStop = false };
         Controls.Add(viewport);
         viewport.Controls.Add(input);
+        // A disabled native numeric editor ignores ForeColor. Show its value using
+        // the same themed label as resting editable combos, retaining the native editor.
+        if (number != null || combo?.DropDownStyle == ComboBoxStyle.DropDown)
+        {
+            displayValue = new Label { Dock = DockStyle.Fill, Margin = Padding.Empty, UseMnemonic = false,
+                TextAlign = number?.TextAlign == HorizontalAlignment.Right ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft,
+                Font = input.Font, AutoEllipsis = true, AccessibleRole = AccessibleRole.None };
+            viewport.Controls.Add(displayValue);
+            displayValue.BringToFront();
+            displayValue.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && input.Enabled) input.Focus(); };
+            input.TextChanged += (_, _) => displayValue.Text = input.Text;
+        }
         if (combo != null)
         {
             combo.FlatStyle = FlatStyle.Flat;
             combo.DrawMode = DrawMode.OwnerDrawFixed;
             combo.DrawItem += DrawItem;
-            if (combo.DropDownStyle == ComboBoxStyle.DropDown)
-            {
-                // Paint the resting value in the field palette. Windows owns the editor whenever it has focus.
-                displayValue = new Label { Dock = DockStyle.Fill, Margin = Padding.Empty, UseMnemonic = false,
-                    TextAlign = ContentAlignment.MiddleLeft, Font = input.Font,
-                    AutoEllipsis = true, AccessibleRole = AccessibleRole.None };
-                viewport.Controls.Add(displayValue);
-                displayValue.BringToFront();
-                displayValue.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && input.Enabled) input.Focus(); };
-                combo.TextChanged += (_, _) => displayValue.Text = combo.Text;
-            }
             combo.DropDown += (_, _) =>
             {
                 popup?.Detach();
@@ -398,7 +401,20 @@ internal sealed class InputField : Panel
             };
             combo.HandleDestroyed += (_, _) => { popup?.Detach(); popup = null; };
         }
+        else if (number != null)
+        {
+            number.Dock = DockStyle.None;
+            number.BorderStyle = BorderStyle.None;
+            up = new StepButton(number, true);
+            down = new StepButton(number, false);
+            Controls.AddRange(new Control[] { up, down });
+        }
         else if (input is TextBox box) box.BorderStyle = BorderStyle.None;
+        foreach (var part in new Control[] { this, viewport, input }.Concat(input.Controls.Cast<Control>()))
+        {
+            part.MouseEnter += (_, _) => { hovered = true; Invalidate(); };
+            part.MouseLeave += (_, _) => { hovered = false; Invalidate(); };
+        }
         input.GotFocus += (_, _) => SetColors();
         input.LostFocus += (_, _) => SetColors();
         input.EnabledChanged += (_, _) => SetColors();
@@ -406,15 +422,52 @@ internal sealed class InputField : Panel
         SetColors();
     }
 
+    private sealed class StepButton : Button
+    {
+        private readonly NumericUpDown editor;
+        private readonly bool increase;
+        private bool hot;
+        internal StepButton(NumericUpDown editor, bool increase)
+        {
+            this.editor = editor;
+            this.increase = increase;
+            TabStop = false;
+            AccessibleName = (increase ? "Увеличить · " : "Уменьшить · ") + editor.AccessibleName;
+        }
+        protected override void OnClick(EventArgs e)
+        {
+            editor.Focus();
+            if (increase) editor.UpButton(); else editor.DownButton();
+            base.OnClick(e);
+        }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hot = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hot = false; Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            bool active = hot && Enabled;
+            g.Clear(active ? InterfaceStyle.SelectedRow : editor.BackColor);
+            var saved = g.Save();
+            g.TranslateTransform(Width / 2f, Height / 2f);
+            if (increase) g.RotateTransform(180);
+            int size = this.Dp(16);
+            WorkshopIcons.Draw(g, Symbol.Down, new Rectangle(-size/2,-size/2,size,size),
+                !Enabled ? InterfaceStyle.Disabled : active ? InterfaceStyle.SelectedInk : InterfaceStyle.Ink);
+            g.Restore(saved);
+        }
+    }
+
     private void SetColors()
     {
         BackColor = viewport.BackColor = input.BackColor = input.Enabled ? InterfaceStyle.Input : InterfaceStyle.Subtle;
+        input.ForeColor = input.Enabled ? InterfaceStyle.Ink : InterfaceStyle.Disabled;
+        if (up != null && down != null) up.Enabled = down.Enabled = input.Enabled;
         if (displayValue != null)
         {
             displayValue.BackColor = viewport.BackColor;
             displayValue.Text = input.Text;
             displayValue.ForeColor = input.Enabled ? InterfaceStyle.Ink : InterfaceStyle.Disabled;
-            displayValue.Visible = !input.Enabled || !input.ContainsFocus && combo?.DroppedDown != true;
+            displayValue.Visible = !input.Enabled || combo != null && !input.ContainsFocus && !combo.DroppedDown;
         }
         Invalidate(true);
     }
@@ -432,10 +485,20 @@ internal sealed class InputField : Panel
     {
         base.OnLayout(e);
         if (viewport == null) return;
-        int h = Math.Min(Math.Max(1, Height - this.Dp(5)), input.Font.Height + (displayValue == null ? this.Dp(4) : 0));
-        int left = this.Dp(10);
-        viewport.SetBounds(left, (Height - h) / 2, Math.Max(1, Width - left - this.Dp(combo == null ? 8 : 30)), h);
-        if (combo == null) input.SetBounds(0, (h - input.PreferredSize.Height) / 2, viewport.Width, input.PreferredSize.Height);
+        int h = Math.Min(Math.Max(1, Height - this.Dp(5)), input.Font.Height + (number != null || displayValue == null ? this.Dp(4) : 0));
+        int left = this.Dp(number == null ? 10 : 6);
+        viewport.SetBounds(left, (Height - h) / 2, Math.Max(1, Width - left - this.Dp(combo == null && number == null ? 8 : 30)), h);
+        if (number != null && up != null && down != null)
+        {
+            // Keep the native edit, keyboard and wheel. Clip only the system-coloured
+            // spin buttons at the edge of the viewport, as we do for combo arrows.
+            int buttons = number.Controls.Cast<Control>().FirstOrDefault(c => c is not TextBoxBase)?.Width ?? 0;
+            number.SetBounds(0, (h - number.Height) / 2, viewport.Width + buttons, number.Height);
+            int w = this.Dp(23), x = Width - w - this.Dp(3), pad = this.Dp(2);
+            up.SetBounds(x, pad, w, Math.Max(1,Height / 2 - pad));
+            down.SetBounds(x, Height / 2, w, Math.Max(1,Height - Height / 2 - pad));
+        }
+        else if (combo == null) input.SetBounds(0, (h - input.PreferredSize.Height) / 2, viewport.Width, input.PreferredSize.Height);
         else
         {
             bool icons = combo.Items.Count > 0 && combo.Items[0] is IconChoice;
@@ -460,7 +523,7 @@ internal sealed class InputField : Panel
         using var shape = InterfaceStyle.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), this.Dp(combo == null ? 4 : 6));
         using var fill = new SolidBrush(BackColor);
         bool focus = combo != null && active && input.Enabled;
-        using var edge = new Pen(focus ? InterfaceStyle.Blue : input.Enabled ? InterfaceStyle.InputBorder : InterfaceStyle.Border,
+        using var edge = new Pen(focus ? InterfaceStyle.Blue : !input.Enabled ? InterfaceStyle.Border : hovered ? InterfaceStyle.Muted : InterfaceStyle.InputBorder,
             focus ? this.Dp(1) : 1) { Alignment = PenAlignment.Inset };
         g.FillPath(fill, shape); g.DrawPath(edge, shape);
         if (combo == null && input.Enabled)
@@ -511,9 +574,8 @@ internal sealed class InputField : Panel
                 e.Graphics.Restore(state);
             }
             if (current)
-                WorkshopIcons.Draw(e.Graphics, Symbol.Done,
-                    new Rectangle(rect.Right - this.Dp(27), rect.Top + (rect.Height - this.Dp(17)) / 2, this.Dp(17), this.Dp(17)),
-                    SystemInformation.HighContrast ? fg : InterfaceStyle.Blue);
+                ChoiceMarks.Square(e.Graphics, new Rectangle(rect.Right - this.Dp(28), rect.Top, this.Dp(20), rect.Height),
+                    this.Dp(14), true, ink: SystemInformation.HighContrast ? fg : InterfaceStyle.Blue);
             rect.X += this.Dp(ChoicePopup.TextInset);
             rect.Width = Math.Max(1, rect.Width - this.Dp(ChoicePopup.TextInset + ChoicePopup.MarkSpace));
         }

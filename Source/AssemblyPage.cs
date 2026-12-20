@@ -11,7 +11,8 @@ namespace KompasDrawingTools;
 
 internal sealed partial class AssemblyPage : TabPage
 {
-    private readonly Label title = Caption("Откройте сборку в КОМПАСе", Body);
+    private readonly Label title = Caption("", Body);
+    private readonly AssemblySourcePicker sourcePicker = new(allowPart: true) { Dock = DockStyle.Fill };
     private readonly Label totals = Caption("", Small, Muted);
     private readonly Label status = Caption("", Small, Muted);
     private readonly Label detail = Caption("", Small, Muted);
@@ -27,7 +28,7 @@ internal sealed partial class AssemblyPage : TabPage
     private readonly TextBox folder = new TextBox();
     private readonly CommandButton browse = new CommandButton("Выбрать…");
     private readonly CommandButton refresh = new CommandButton("Обновить состав", Glyph.Refresh);
-    private readonly CommandButton open = new CommandButton("Открыть сборку…");
+    private readonly CommandButton open = new CommandButton("Модель ▾");
     private readonly CommandButton export = new CommandButton("Выгрузить выбранное");
     private readonly CommandButton exportAll = new CommandButton("Выгрузить всё", style: CommandStyle.Accent);
     private readonly CommandButton report = new CommandButton("Отчёт", style: CommandStyle.Quiet) { Enabled = false };
@@ -40,7 +41,7 @@ internal sealed partial class AssemblyPage : TabPage
     private bool Volume => units.SelectedIndex == 1;
     private string productKey = "";
     private readonly AssemblyGrid table = new();
-    private readonly ContextMenuStrip commandMenu = new() { Font = Body };
+    private readonly ContextMenuStrip commandMenu = new() { Font = Body, Renderer = new ChoiceMenuRenderer() };
     private readonly List<string> log = new();
     private AssemblyComposition? composition;
     private readonly OperationMeter activity=new();
@@ -49,7 +50,7 @@ internal sealed partial class AssemblyPage : TabPage
     private CancellationTokenSource? measuring;
     private Action? afterMeasurement;
     private bool expandedPreview;
-    private bool filling, started, closeAfter;
+    private bool filling, closeAfter;
 
     internal bool Busy => operation != null;
     internal bool Measuring => measuring != null || preview.BuildingSheet;
@@ -108,11 +109,14 @@ internal sealed partial class AssemblyPage : TabPage
         return commandMenu;
     }
 
+    internal const string PageTitle = "Технологическая проработка";
+
     internal AssemblyPage(int savedWidth = 0, string? settingsFolder = null, bool autosave = true,
-        Preferences? preferences = null) : base("Состав изделия")
+        Preferences? preferences = null) : base(PageTitle)
     {
         recoveryRoot = settingsFolder;
         production.LayoutAutosave = autosave;
+        production.Naming = ExportNaming.Restore(preferences);
         Name = "assembly";
         BackColor = Canvas;
         Font = Body;
@@ -185,7 +189,7 @@ internal sealed partial class AssemblyPage : TabPage
             onlyIssues.Checked = false;
             return true;
         }
-        if (keyData == (Keys.Control | Keys.O) && open.Enabled) { ChooseAssembly(); return true; }
+        if (keyData == (Keys.Control | Keys.O) && open.Enabled) { ChooseDocument(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
@@ -193,7 +197,7 @@ internal sealed partial class AssemblyPage : TabPage
     {
         table.Dock = DockStyle.Fill;
         table.Margin = Padding.Empty;
-        table.AccessibleName = "Состав изделия, параметры выгрузки и проверка деталей";
+        table.AccessibleName = "Технологическая проработка, параметры выгрузки и проверка деталей";
         table.BackgroundColor = Surface;
         table.BorderStyle = BorderStyle.None;
         table.GridColor = Border;
@@ -374,43 +378,76 @@ internal sealed partial class AssemblyPage : TabPage
     internal void ShowComposition()
     {
         preview.Paused = Busy || closeAfter || inspectingModel || InReports;
-        if (started) { MeasureMissingSheets(); return; }
-        started = true;
-        RefreshComposition();
+        // Switching tabs only resumes an existing selection. Reading a new
+        // source requires the user's explicit choice, even with an active A3D.
+        if (composition != null) MeasureMissingSheets();
     }
 
-    private void ChooseAssembly()
+    private bool FromDisk => composition?.Complete.FromDisk==true;
+
+    private void ReadSavedVersion()
+    {
+        var tree=composition?.Complete;
+        if (Busy || closeAfter || tree==null) return;
+        if (!FromDisk && !ContentDialog.Ask(this,"Прочитать сохранённую версию?",
+            tree.SavedVersionNotice(),"Прочитать с диска")) return;
+        LoadSavedVersion(tree);
+    }
+
+    private void LoadSavedVersion(AssemblyComposition tree)
+    {
+        if (!ConfirmLayoutChanges("Чтение сохранённой версии")) return;
+        Run("Чтение сохранённой модели в отдельном КОМПАСе…",
+            token=>preview.Worker.ReadSaved(tree.Product.FileName,token),data=>
+            {
+                searchFolder=null;
+                Display(data);
+                Message("Сохранённая версия · проверьте состав перед выгрузкой. Для возврата откройте меню «С диска».");
+            },"Чтение сохранённой версии отменено.");
+    }
+
+    private bool LeaveSavedVersion()
+    {
+        if (!FromDisk) return true;
+        if (Busy || !ConfirmLayoutChanges("Возврат к открытому документу")) return false;
+        // The STA closes its own copy before the next live read. The UI must
+        // never keep a disk snapshot attached to the interactive editor.
+        preview.Worker.Post(preview.Worker.LeaveSaved);
+        Display(null);
+        return true;
+    }
+
+    private void ChooseDocument()
     {
         if (Busy) return;
         using var picker = new OpenFileDialog
         {
-            Title = "Открыть сборку в КОМПАС-3D",
-            Filter = "Сборки КОМПАС-3D (*.a3d)|*.a3d",
+            Title = "Открыть документ в КОМПАС-3D",
+            Filter = "Сборки и детали КОМПАС-3D (*.a3d, *.m3d)|*.a3d;*.m3d|Сборки (*.a3d)|*.a3d|Детали (*.m3d)|*.m3d",
             CheckFileExists = true, Multiselect = false, RestoreDirectory = true,
-            AutoUpgradeEnabled = true, DefaultExt = "a3d"
+            AutoUpgradeEnabled = true
         };
         if (composition != null && File.Exists(composition.Product.FileName))
             picker.InitialDirectory = Path.GetDirectoryName(composition.Product.FileName);
-        if (picker.ShowDialog(this) == DialogResult.OK) OpenAssembly(picker.FileName);
+        if (picker.ShowDialog(this) == DialogResult.OK) OpenDocument(picker.FileName);
     }
 
-    internal void OpenAssembly(string file)
+    internal void OpenDocument(string file)
     {
-        ReadComposition("Открытие сборки", "Открытие сборки в КОМПАСе…", token =>
-        {
-            var session = preview.Worker.Connect(launch: true);
-            return session.OpenAssembly(file, token);
-        });
+        if (!LeaveSavedVersion()) return;
+        ReadComposition("Открытие документа", "Открытие документа в КОМПАСе…",
+            token => preview.Worker.WithEditor(cad=>cad.OpenDocument(file, token)));
     }
 
     private void RefreshComposition()
     {
+        if (FromDisk) { ReadSavedVersion(); return; }
         bool full = (ModifierKeys & Keys.Shift) != 0;
         var prior = full ? null : composition?.Complete;
-        ReadComposition("Обновление состава", "Чтение активной сборки…", token =>
+        ReadComposition("Обновление состава", "Чтение открытого документа…", token =>
         {
             var session = preview.Worker.Connect(refresh: true);
-            var current = session.Read(token, prior);
+            var current = session.Read(token, prior, refresh: true);
             current.Flats.ReadStoredPreviews = !full;
             return current;
         });
@@ -440,6 +477,7 @@ internal sealed partial class AssemblyPage : TabPage
     {
         awaitingComposition = false;
         filling = true;
+        bool newSource = data?.Complete != composition?.Complete;
         if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
         composition = data;
         reportTab=ReportTab.Details;
@@ -478,9 +516,7 @@ internal sealed partial class AssemblyPage : TabPage
         sizeErrors.Clear();
         measurementPaused = false;
         ClearIssues();
-        title.Text = data?.Product.Description ?? "Активная сборка";
-        if (data?.Complete.SourceNotice.Length > 0) title.Text+=" · КОМПАС отметил изменения";
-        if (data?.Omitted.Length>0) title.Text+=" · Замены · исключено позиций "+data.Omitted.Length;
+        UpdateSourceTitle();
         if (data != null)
         {
             if (productKey != data.Product.Key || string.IsNullOrWhiteSpace(folder.Text))
@@ -494,8 +530,10 @@ internal sealed partial class AssemblyPage : TabPage
             }
         }
         RebuildRows(data);
-        if (data?.Complete.SourceNotice.Length > 0) Message(data.Complete.SourceNotice,true);
-        if (data != null && offerSetup) OfferSetup(data);
+        if (data == null) Message("");
+        if (data?.Complete.IgnoringAssemblyChanges == true) Message(IgnoredChangesNotice);
+        else if (data?.Complete.SourceNotice.Length > 0) Message(data.Complete.SourceNotice,true);
+        if (data != null && offerSetup) OfferSetup(data, offerSource: newSource);
         SetBusyState();
     }
 
@@ -643,7 +681,7 @@ internal sealed partial class AssemblyPage : TabPage
         resizeTools();
         int unique = filtering ? FoundItems().Count() : 0;
         totals.Text = filtering ? matches.Count==unique ? $"Найдено {unique}" : $"Строк {matches.Count} · позиций {unique}" : composition == null ? "" :
-            $"Позиций {composition.Rows.Count - 1}  ·  DXF {composition.Rows.Count(r => r.CanDxf)}  ·  IGES {composition.Rows.Count(r => r.CanIges)}";
+            $"Позиций {composition.PositionCount}  ·  DXF {composition.Rows.Count(r => r.CanDxf)}  ·  IGES {composition.Rows.Count(r => r.CanIges)}";
         ShowApplicableColumns();
         if (!filtering) FitColumns();
         else AdjustWrappedColumns();
@@ -704,7 +742,7 @@ internal sealed partial class AssemblyPage : TabPage
             text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
         if (item.Warning.Length > 0) text.Add(item.Warning);
         if (item.CanIges || item.CanDxf)
-            text.Add(ExportFiles.Stem(item) + (item.CanDxf ? ".dxf" : ".igs"));
+            text.Add(production.Naming.Stem(item) + (item.CanDxf ? ".dxf" : ".igs"));
         if (item.Section == SpecificationSection.Materials)
         {
             var measure=item.Measure(Volume);
@@ -740,6 +778,9 @@ internal sealed partial class AssemblyPage : TabPage
             if (info.ShowDialog(this) == DialogResult.OK) OpenInKompas(node);
         }
     }
+
+    internal void ShowViewSaveError(string reason) =>
+        Message("Настройки вида не сохранены. " + reason, true);
 
     private void Message(string text, bool error = false)
     {
@@ -779,6 +820,37 @@ internal sealed partial class AssemblyPage : TabPage
         }
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute=true, Verb="open" })?.Dispose(); }
         catch (Exception ex) { Message("Не удалось открыть папку. "+ex.Message,true); }
+    }
+
+    private void ExportPart()
+    {
+        (ExportTargets.Target Target, bool Mark)? Choose(ComponentRow part)
+        {
+            if (closeAfter || operation!.IsCancellationRequested) return null;
+            using var picker = new SaveFileDialog
+            {
+                Title = "DXF из открытой детали · 1 шт.", DefaultExt = "dxf", OverwritePrompt = false,
+                InitialDirectory = Path.GetDirectoryName(part.FileName), FileName = production.Naming.Stem(part) + ".dxf",
+                Filter = "DXF без маркировки|*.dxf|DXF с маркировкой|*.dxf", RestoreDirectory = true
+            };
+            if (picker.ShowDialog(this) != DialogResult.OK) return null;
+            if (!picker.FileName.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase))
+                throw new UserInputException("Укажите имя с расширением .dxf.");
+            var target = new ExportTargets.Target(Path.ChangeExtension(picker.FileName,null),
+                new List<string>{".dxf"},checkExisting:true);
+            if (target.Previous.Count != 0 && !ContentDialog.Ask(this,"Заменить DXF?",picker.FileName,"Заменить"))
+                return null;
+            return (target,picker.FilterIndex == 2);
+        }
+        Run("Выгрузка открытой детали…", token => preview.Worker.Connect(refresh:true).ExportActivePart(token,
+            part => ((ExportTargets.Target,bool)?)Invoke(new Func<ComponentRow,(ExportTargets.Target,bool)?>(Choose),part)),
+            result =>
+            {
+                if (result == null) { Message("Выгрузка отменена."); return; }
+                bool failed = result.Errors.Count != 0;
+                Message(failed ? "Ошибка выгрузки DXF" : "DXF сохранён · "+result.Files.Single(),failed);
+                if (!closeAfter) ContentDialog.Inform(this,failed ? "Ошибка выгрузки DXF" : "DXF из детали",result.Details);
+            },keepTable:true);
     }
 
     private void ChooseFolder()
@@ -927,16 +999,18 @@ internal sealed partial class AssemblyPage : TabPage
         {
             if (result.Plan is { Sheets: >0 }) Remember(result.Plan);
             if (result.Reports!=null) AcceptReports(result.Reports);
-            if (result.Plan!=null)
-                foreach (var note in result.Plan.Notes) warnings.Add((note.Item.Row,note.Note));
+            var notes = result.Plan?.ExportNotes(order, data.StandalonePart) ?? Array.Empty<StockNote>();
+            foreach (var note in notes) warnings.Add((note.Item.Row,note.Note));
+            var omitted = notes.Where(n => n.Omitted).ToArray();
+            int missed = omitted.Sum(n => n.Item.Row.Quantity);
+            if (missed == 0 && result.Plan?.Missed > 0) result.extra.StockSummary = "";
             CompleteFiles(result.extra, result.files);
-            int missed = result.Plan?.Missed ?? 0;
             if (missed > 0 || errors.Count > 0)
             {
                 var summary = $"Создано файлов деталей {result.files} · ошибок {errors.Count} · вне раскроя {missed} шт.";
                 var details = errors.Select(e => e.Item.Description + " · " + e.Text)
-                    .Concat(result.Plan?.Notes.Where(n => n.Omitted).Select(n =>
-                        n.Item.Row.Description + " · " + n.Item.Row.Quantity + " шт. · " + n.Note) ?? Array.Empty<string>());
+                    .Concat(omitted.Select(n =>
+                        n.Item.Row.Description + " · " + n.Item.Row.Quantity + " шт. · " + n.Note));
                 string notice = summary + "\r\n\r\n" + string.Join("\r\n", details.Distinct());
                 log.Insert(0, notice);
                 if (!closeAfter && Visible) ContentDialog.Inform(this, "Комплект неполный", notice);
@@ -947,12 +1021,13 @@ internal sealed partial class AssemblyPage : TabPage
     private void SetBusyState()
     {
         bool ready = !Busy && composition != null;
+        sourcePicker.Enabled = sourceAction.Enabled = !Busy;
         inspect.Enabled = productionMenu.Enabled = reportsMenu.Enabled = onlyIssues.Enabled = ready;
         view.Enabled = open.Enabled = refresh.Enabled = !Busy;
         units.Enabled = ready && composition!.Rows.Any(r => r.Section == SpecificationSection.Materials);
         parameters.Enabled = markMenu.Enabled = search.Enabled = resetSearch.Enabled = ready;
         viewMenu.Enabled = showPreview.Enabled = detailed.Enabled = !Busy;
-        openModel.Enabled = ready && table.CurrentRow?.Tag is ComponentNode;
+        openModel.Enabled = ready && !FromDisk && table.CurrentRow?.Tag is ComponentNode;
         backToProduct.Visible = inspectingModel;
         backToProduct.Enabled = !Busy;
         preview.WaitingForAssembly = inspectingModel;
@@ -1013,7 +1088,8 @@ internal sealed partial class AssemblyPage : TabPage
         var snapshot = composition;
         if (Busy || snapshot == null || closeAfter || measuring != null || IsDisposed ||
             inspectingModel || measurementPaused || InReports) return;
-        var pending = snapshot.Rows.Where(row => row.CanDxf && row.Dimensions.Length == 0).ToArray();
+        var pending = snapshot.Rows.Where(row => row.CanDxf && row.Dimensions.Length == 0 &&
+            (!row.SourceChanged || row.ChangeApproved)).ToArray();
         if (pending.Length == 0) return;
         var job = measuring = new CancellationTokenSource();
         var token = job.Token;
@@ -1036,7 +1112,7 @@ internal sealed partial class AssemblyPage : TabPage
                     var session = preview.Worker.Connect();
                     try
                     {
-                        var m = session.MeasureSheet(snapshot, row);
+                        var m = session.MeasureSheet(snapshot, row, token);
                         return (m.Size, "", m.SheetIssues, m.Kind);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException && !AssemblyUnavailableException.Shared(ex))

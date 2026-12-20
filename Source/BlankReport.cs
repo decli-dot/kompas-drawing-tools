@@ -97,7 +97,7 @@ internal sealed class BlankReportRow
     internal readonly List<ProductionItem> Sources = new();
     internal readonly string Detail, Material, Operation;
     internal int Quantity { get; private set; }
-    internal readonly bool Linear;
+    internal readonly bool Linear, Metal;
     internal readonly BlankKind Kind;
     internal readonly double? LengthMm, MassKg;
 
@@ -146,18 +146,19 @@ internal sealed class BlankReportRow
         Quantity=row.Quantity;
         Material=Regex.Replace(row.FullMaterial,@"\s+"," ").Trim();
         Linear=spec.Pipe || spec.RoundBar;
+        Metal=BendRules.MetalStock(row);
         Kind=BlankTypes.For(row,item.Layout?.HasFolds);
         if (spec.Billet)
         {
             Operation="-";
-            if (row.Problem=="" && !row.SourceChanged) MassKg=row.Amount.Kg;
+            if (row.Problem=="" && (!row.SourceChanged || row.ChangeApproved)) MassKg=row.Amount.Kg;
             return;
         }
         Operation=row.RolledShell ? "Вальцовочный станок" : spec.RoundBar ? "Токарный станок" :
             spec.Pipe ? (noDrawing ? "Лентопильный станок" : "Лазерный труборез") :
             spec.Sheet ? (!noDrawing && Kind==BlankKind.BentSheet ? "Гибочный станок" : "-") : "н/д";
 
-        if (row.Problem!="" || row.SourceChanged) return;
+        if (row.Problem!="" || row.SourceChanged && !row.ChangeApproved) return;
         double? volume;
         if (Linear)
         {
@@ -211,9 +212,9 @@ internal sealed partial class KompasAssembly
     private void InspectBlankStock(AssemblyComposition data,ProductionItem item,CancellationToken token)
     {
         var row=item.Row;
-        using var doc=ActiveAssembly();
+        using var doc=ActiveAssembly(token,data);
         WithCurrentPart(doc,data,row,token,row.AssemblyMachining ? null : Measure);
-        if (row.AssemblyMachining) WithStockPart(row,(part,_)=>Measure(part));
+        if (row.AssemblyMachining) WithStockPart(data,row,token,(part,_)=>Measure(part));
         void Measure(ComDispatch part)
         {
             using var feature=As(part,"IFeature7");

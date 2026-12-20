@@ -20,7 +20,7 @@ internal sealed class SupportSelection
     {
         Report = report;
         Tree = report.Scope is { Rows.Count: > 0 } tree ? tree :
-            throw new UserInputException("Откройте «Состав изделия», обновите состав и повторите отправку.");
+            throw new UserInputException("Откройте вкладку «"+AssemblyPage.PageTitle+"», обновите состав и повторите отправку.");
         void Visit(ComponentNode node)
         {
             if (node.Item.Kind == ComponentKind.Body ||

@@ -10,39 +10,43 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
-    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
-    private static extern uint PackageWindowProcess(IntPtr window, out uint process);
-
-    private static void CheckPrivateCad(Action check)
+    // Pass API7 from this new, empty process directly to every test.
+    // A registered editor can belong to a user working on another file.
+    private static void CheckPrivateCad(Action<ComDispatch,ComDispatch> check, string? testDirectory=null)
     {
-        using var previous5 = ComDispatch.FromRunningObject("KOMPAS.Application.5");
-        using var previous7 = ComDispatch.FromRunningObject("KOMPAS.Application.7");
-        Check(previous5 == null && previous7 == null, "An active CAD session is already registered.");
-        var previous = Process.GetProcessesByName("KOMPAS").Select(p => p.Id).ToArray();
-        var instance = Activator.CreateInstance(Type.GetTypeFromProgID("KOMPAS.Application.5", true)!)!;
-        using var legacy = ComDispatch.FromRuntimeObject(instance);
-        Marshal.ReleaseComObject(instance);
-        using var app = (ComDispatch)legacy.Call("ksGetApplication7")!;
-        using var docs = app.RequireObject("Documents");
-        Check(PackageWindowProcess(new IntPtr(app.GetInt("MainWindowHandle")), out uint pid) != 0 &&
-            pid > 0 && !previous.Contains((int)pid) && !app.GetBool("Visible") && docs.GetInt("Count") == 0,
-            "Expected a new empty KOMPAS instance.");
-        try
+        var instance = PrivateKompas.Start();
+        using (instance)
         {
-            using var process = Process.GetProcessById((int)pid);
+            using var process = Process.GetProcessById(instance.ProcessId);
             var version = process.MainModule!.FileVersionInfo.FileVersion;
-            Console.WriteLine($"Private KOMPAS {pid}, version {version}");
+            Console.WriteLine($"Private KOMPAS, version {version}");
             Check(version != null && version.StartsWith("23.", StringComparison.Ordinal), "Expected v23.");
-            using var registered = KompasDrawing.ConnectApplication();
-            using var api5 = ComDispatch.FromRunningObject("KOMPAS.Application.5");
-            Check(registered.IsSameObject(app) && api5 != null && api5.IsSameObject(legacy),
-                "Drawing tests must use the private v23 instance.");
-            app.Set("HideMessage", 2);
-            check();
+            using (var linked = instance.Legacy.Call("ksGetApplication7") as ComDispatch)
+                Check(instance.StillPrivate && linked != null && linked.IsSameObject(instance.Application),
+                    "API5 and API7 must identify the same private KOMPAS process.");
+            instance.Application.Set("HideMessage", 2);
+            try { check(instance.Legacy,instance.Application); }
+            finally { if (testDirectory!=null) CloseTestCopies(instance,testDirectory); }
         }
-        finally
+        Check(instance.Exited,instance.ShutdownStatus);
+        Console.WriteLine("PASS: private KOMPAS process exited after COM release.");
+    }
+
+    // An assertion can interrupt a check before the normal Close calls.
+    // Discard only documents under this run's unique disposable directory.
+    private static void CloseTestCopies(PrivateKompas instance, string directory)
+    {
+        if (!instance.StillPrivate || !Guid.TryParseExact(Path.GetFileName(directory),"N",out _)) return;
+        string prefix = Path.GetFullPath(directory) + Path.DirectorySeparatorChar;
+        using var docs = instance.Application.RequireObject("Documents");
+        for (int i = docs.GetInt("Count")-1; i>=0; i--)
         {
-            if (!app.GetBool("Visible")) app.Call("Quit");
+            using var doc = docs.GetObject("Item",i);
+            if (doc == null) continue;
+            string file = doc.Get<string>("PathName");
+            if (!string.IsNullOrEmpty(file) && Path.IsPathRooted(file) &&
+                Path.GetFullPath(file).StartsWith(prefix,StringComparison.OrdinalIgnoreCase) && instance.StillPrivate)
+                doc.Call("Close",0);
         }
     }
 
@@ -50,25 +54,19 @@ internal static partial class Program
     // production documents as inputs. Leave all results for inspection.
     private static void CheckPackageCad(string output, bool exclusionsOnly)
     {
-        var previous = Process.GetProcessesByName("KOMPAS").Select(p => p.Id).ToArray();
         string dir = Path.Combine(output, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         Console.WriteLine(dir);
-        var instance = Activator.CreateInstance(Type.GetTypeFromProgID("KOMPAS.Application.5", true)!)!;
-        using var legacy = ComDispatch.FromRuntimeObject(instance);
-        Marshal.ReleaseComObject(instance);
-        using var app = (ComDispatch)legacy.Call("ksGetApplication7")!;
-        Check(PackageWindowProcess(new IntPtr(app.GetInt("MainWindowHandle")), out uint pid) != 0 &&
-            pid > 0 && !previous.Contains((int)pid), "KOMPAS returned an existing instance.");
-        Console.WriteLine("Private KOMPAS " + pid);
+        CheckPrivateCad((legacy,app)=>CheckPackageCopies(legacy,app,dir,exclusionsOnly), testDirectory:dir);
+    }
+
+    private static void CheckPackageCopies(ComDispatch legacy,ComDispatch app,string dir,bool exclusionsOnly)
+    {
         using var docs = app.RequireObject("Documents");
-        Check(docs.GetInt("Count") == 0 && !app.GetBool("Visible"), "Expected private CAD instance.");
         var lib = app.GetTypeLibrary();
-        int messages = app.GetInt("HideMessage");
         var token = CancellationToken.None;
         try
         {
-            app.Set("HideMessage", 2);
             using var cad = new KompasAssembly(legacy);
             var modelId = ComDispatch.FindInterface(lib, "IKompasDocument3D");
             var partId = ComDispatch.FindInterface(lib, "IPart7");
@@ -342,12 +340,7 @@ internal static partial class Program
             if (downgrade != null) throw downgrade;
             Console.WriteLine("PASS: private KOMPAS package check.");
         }
-        finally
-        {
-            Marshal.ReleaseComObject(lib);
-            app.Set("HideMessage", messages);
-            if (!app.GetBool("Visible")) app.Call("Quit");
-        }
+        finally { Marshal.ReleaseComObject(lib); }
     }
 
     // Leave the first location accessible. A stale absolute path could

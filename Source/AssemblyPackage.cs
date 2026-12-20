@@ -221,6 +221,8 @@ internal sealed class AssemblyPackage
         {
             lines.Add("Новые файлы появятся рядом с исходными. Вхождения заменятся во всех указанных родительских узлах. " +
                 "Изменённые исходные сборки останутся открытыми без сохранения. Проверьте их в КОМПАСе.");
+            int affected = Plan!.Items.Where(i => i.Changed && !i.Root).Sum(i => i.Occurrences.Sum(n => n.Instances));
+            lines.Add("Вхождений к замене во всей сборке · " + affected);
             foreach (var pair in Replacements)
                 lines.Add(pair.Key.Name + " ← " + string.Join(", ", pair.Value.Select(i => i.Name)));
         }

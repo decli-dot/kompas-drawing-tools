@@ -71,7 +71,7 @@ internal sealed class ComponentDialog : Form
         var grid = Grid(1, 3); grid.Padding = new Padding(16, 8, 16, 4);
         InterfaceStyle.Rows(grid, 44, 0, 54); Controls.Add(grid);
         grid.Controls.Add(Caption("Выберите сварные и разъёмные соединения сборки", Strong), 0, 0);
-        var rows = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false,
+        var rows = new SquareCheckedList { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false,
             HorizontalScrollbar = true, BackColor = Surface, ForeColor = Ink, AccessibleName = "Соединения сборки" };
         foreach (var component in CompositeSelection.Available(catalog))
             rows.Items.Add(component, selected?.Any(c => c.Key == component.Key) == true);

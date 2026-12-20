@@ -69,7 +69,8 @@ internal sealed class ReportSteps : Control
             g.FillEllipse(fill,circle);
             g.DrawEllipse(border,circle);
             var icon=Rectangle.Inflate(circle,-this.Dp(13),-this.Dp(13));
-            WorkshopIcons.Draw(g,i<active ? Symbol.Check : Steps[i].Icon,icon,stroke);
+            if (i < active) TextRenderer.DrawText(g,"Готово",this.UiFont(Small),circle,stroke,flags | TextFormatFlags.NoPadding);
+            else WorkshopIcons.Draw(g,Steps[i].Icon,icon,stroke);
             var label=new Rectangle(x-span/2,circle.Bottom+this.Dp(6),span,this.Dp(24));
             TextRenderer.DrawText(g,Steps[i].Title,this.UiFont(i==active?Strong:Body),label,stroke,flags);
         }

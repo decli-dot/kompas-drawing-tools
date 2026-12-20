@@ -13,8 +13,8 @@ internal sealed class BuilderDialog : Form
     private readonly List<BuilderPreset> saved;
     private readonly Action<BuilderPreset, bool>? persist;
     private readonly ComboBox sets = Choice();
-    private readonly CommandButton forget = new CommandButton("Забыть", style: CommandStyle.Quiet);
-    private readonly CommandButton remember = new CommandButton("Запомнить…", Glyph.Add);
+    private readonly CommandButton forget = CommandButton.DeletePreset();
+    private readonly CommandButton remember = CommandButton.Remember("Запомнить как…");
     private readonly Panel filters = new Panel { AutoScroll = true, Margin = Padding.Empty, Dock = DockStyle.Fill };
     private readonly Label count = Caption("", Strong);
     private readonly OptionCheck explain = new OptionCheck("Показать условия");
@@ -239,9 +239,36 @@ internal sealed class BuilderDialog : Form
                 head.Controls.Add(remove, 1, 0);
             }
             rows.Add((head, index == 0 ? 29 : 36));
+
+            InputField SingleChoice(DemandFilter field, bool compact = false)
+            {
+                var combo = Choice();
+                string prompt = compact && field.Id == "bch-parameter" ? "Выберите" : "Выберите значение";
+                combo.Items.Add(new FilterValue { Id = "", Name = field.Required ? prompt : "Не задано" });
+                combo.Items.AddRange(field.Values.Where(v => !current.HiddenChoices.Contains((v, index))).ToArray());
+                combo.Enabled = combo.Items.Count > 1;
+                string selectedId = current.Active.Get(field.Id, index);
+                combo.SelectedItem = combo.Items.Cast<FilterValue>().First(v => v.Id == selectedId);
+                if (!compact)
+                    combo.DropDownWidth = Math.Max(this.Dp(280), field.Values.Max(v => TextRenderer.MeasureText(v.Name, Body).Width) + this.Dp(42));
+                combo.SelectionChangeCommitted += (_, _) =>
+                {
+                    if (combo.SelectedItem is FilterValue selected)
+                    {
+                        input.Set(field.Id, selected.Id, index);
+                        Changed();
+                    }
+                };
+                var editor = new InputField(combo, field.Name);
+                Track(combo, field.Id);
+                return editor;
+            }
+
+            DemandFilter? pairedValue = null;
             foreach (var pair in group)
             {
                 var field = pair.Field;
+                if (field == pairedValue) continue;
                 string value = current.Active.Get(field.Id, index);
                 if (field.Toggle)
                 {
@@ -277,7 +304,7 @@ internal sealed class BuilderDialog : Form
                     for (int i = 0; i < choices.Count; i++)
                     {
                         var choice = choices[i];
-                        var check = new OptionCheck(choice.Name) { Checked = selected.Contains(choice.Id) };
+                        var check = new OptionCheck(choice.Name, rowChoice:true) { Checked = selected.Contains(choice.Id) };
                         Track(check, field.Id, choice.Id);
                         check.CheckedChanged += (_, _) =>
                         {
@@ -302,25 +329,30 @@ internal sealed class BuilderDialog : Form
                     rows.Add((new InputField(number, field.Name) { Margin = new Padding(0, 0, 0, this.Dp(4)) }, 37));
                     Track(number, field.Id);
                 }
+                else if (field.Id == "bch-parameter" && field.When?.Field == "bch-cut")
+                {
+                    // Only the active series belongs in this row. Keep the value slot stable before selection.
+                    pairedValue = group.Select(p => p.Field).FirstOrDefault(f =>
+                        f.Id is "bch-ra" or "bch-rz" && f.When?.Field == field.Id && !f.Toggle && !f.Multiple && !f.Numeric);
+                    var parameter = SingleChoice(field, compact: true);
+                    InputField amount;
+                    if (pairedValue != null) amount = SingleChoice(pairedValue, compact: true);
+                    else
+                    {
+                        var pending = Choice();
+                        pending.Enabled = false;
+                        amount = new InputField(pending, "Значение шероховатости БЧ в микрометрах", "Выберите значение");
+                    }
+                    var fields = RoughnessFields(parameter, amount, this.Dp(96));
+                    fields.Margin = new Padding(0, 0, 0, this.Dp(4));
+                    rows.Add((fields, 60));
+                }
                 else
                 {
                     rows.Add((Caption(field.Name, Small, Muted), 24));
-                    var combo = Choice();
-                    combo.Items.Add(new FilterValue { Id = "", Name = field.Required ? "Выберите значение" : "Не задано" });
-                    combo.Items.AddRange(field.Values.Where(v => !current.HiddenChoices.Contains((v, index))).ToArray());
-                    combo.Enabled = combo.Items.Count > 1;
-                    combo.SelectedItem = combo.Items.Cast<FilterValue>().First(v => v.Id == value);
-                    combo.DropDownWidth = Math.Max(this.Dp(280), field.Values.Max(v => TextRenderer.MeasureText(v.Name, Body).Width) + this.Dp(42));
-                    combo.SelectionChangeCommitted += (_, _) =>
-                    {
-                        if (combo.SelectedItem is FilterValue selected)
-                        {
-                            input.Set(field.Id, selected.Id, index);
-                            Changed();
-                        }
-                    };
-                    rows.Add((new InputField(combo, field.Name) { Margin = new Padding(0, 0, 0, this.Dp(4)) }, 37));
-                    Track(combo, field.Id);
+                    var editor = SingleChoice(field);
+                    editor.Margin = new Padding(0, 0, 0, this.Dp(4));
+                    rows.Add((editor, 37));
                 }
             }
             if (root != null && index == instances - 1 && group.Any(x => x.Field == repeated) && current.Active.Get(root) == "yes")
@@ -397,7 +429,7 @@ internal sealed class BuilderDialog : Form
     private void ForgetSet()
     {
         if (persist == null || !(sets.SelectedItem is BuilderPreset p) || !saved.Contains(p) ||
-            !ContentDialog.Ask(this, "Забыть набор?", p.Name, "Забыть")) return;
+            !ContentDialog.Ask(this, "Удалить набор?", p.Name, "Удалить набор")) return;
         try
         {
             persist(p, false);
@@ -405,7 +437,7 @@ internal sealed class BuilderDialog : Form
             savedName = "";
             ReloadSets();
             Changed();
-            SetLiveText(saveStatus, "Набор удалён. Чтобы вернуть его, нажмите «Запомнить…».");
+            SetLiveText(saveStatus, "Набор удалён. Чтобы вернуть его, нажмите «Запомнить как…».");
         }
         catch (Exception ex) { ContentDialog.Inform(this, "Удаление набора", ex.Message); }
     }
@@ -418,7 +450,7 @@ internal sealed class PresetNameDialog : Form
 
     internal PresetNameDialog(string initial)
     {
-        Configure(this, "Запомнить условия", new Size(450, 152), new Size(360, 180));
+        Configure(this, "Запомнить как…", new Size(450, 152), new Size(360, 180));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = MaximizeBox = MinimizeBox = false;
         var grid = Grid(1, 3);

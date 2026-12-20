@@ -28,25 +28,50 @@ internal sealed partial class AssemblyPage
         if (Busy) return;
         table.EndEdit();
         var menu = PrepareMenu();
-        void ActionItem(string text, Action action, bool active = false, bool enabled = true)
+        void ActionItem(string text, Action action, bool active = false, bool enabled = true, Symbol icon = Symbol.None)
         {
-            var command = new ToolStripMenuItem(text) { Checked = active, Enabled = enabled };
+            var command = new ToolStripMenuItem(text) { Checked = active, Enabled = enabled, Tag = icon };
             command.Click += (_,_) => { if (!Busy) action(); };
             menu.Items.Add(command);
         }
-        string scope = selected.Count == 0 ? "вся сборка" : "выбрано " + selected.Count;
+        string scope = selected.Count == 0 ? (composition?.StandalonePart == true ? "деталь" : "вся сборка") : "выбрано " + selected.Count;
         if (source == open)
         {
-            ActionItem("Открыть сборку…", ChooseAssembly);
-            ActionItem("Обновить состав", RefreshComposition);
-            if (composition != null)
+            ActionItem("Открыть документ…", ChooseDocument, icon: Symbol.Folder);
+            if (FromDisk)
+            {
+                ActionItem("Вернуться к открытому документу", () => { if (LeaveSavedVersion()) RefreshComposition(); });
+                ActionItem("Заново прочитать с диска", ReadSavedVersion);
+                ActionItem("Закрыть сохранённую версию", () => LeaveSavedVersion());
+            }
+            else
+            {
+                if (composition?.StandalonePart != true || composition.Product.CanDxf)
+                    ActionItem("DXF из открытой детали…", ExportPart);
+                ActionItem(composition == null ? "Из открытого документа" : "Обновить состав", RefreshComposition);
+                if (composition?.Complete is { SourceDetails.Length: > 0 } blocked)
+                {
+                    if (blocked.CanIgnoreAssemblyChanges)
+                        ActionItem(blocked.IgnoringAssemblyChanges ? "Игнорировать изменения" : "Игнорировать изменения…",
+                            () => ChooseAssemblySource(blocked), blocked.IgnoringAssemblyChanges);
+                    if (!blocked.IgnoringAssemblyChanges)
+                        ActionItem("Почему остановлена выгрузка…", () =>
+                            ContentDialog.Inform(this, "Почему остановлена выгрузка", blocked.SourceDetails));
+                }
+                if (composition!=null && (!composition.StandalonePart || composition.Product.FileTime!=default))
+                    ActionItem("Прочитать сохранённую версию…",ReadSavedVersion);
+            }
+            if (composition is { StandalonePart: false })
             {
                 menu.Items.Add(new ToolStripSeparator());
-                ActionItem("Восстановить связи…", FindLinks);
+                if (!FromDisk) ActionItem("Восстановить связи…", FindLinks);
                 ActionItem("Сверить спецификации A3D и CDW…", CompareSpecifications);
                 ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
                 if (composition is { Omitted.Length: >0 } variant)
                     ActionItem("Вернуть полный состав",()=>ApplyVariant(variant.Complete));
+            }
+            if (composition != null)
+            {
                 menu.Items.Add(new ToolStripSeparator());
                 ActionItem("Сохранить версию", () => VersionAction(true));
                 ActionItem("Сравнить с последней версией…", () => VersionAction(false));
@@ -56,7 +81,7 @@ internal sealed partial class AssemblyPage
         else if (source == inspect)
         {
             ActionItem("Проверить изделие", () => Review());
-            if (composition is { } data)
+            if (!FromDisk && composition is { } data)
                 foreach (var node in data.UniqueComponents.Append(data.Root).Where(n=>n.Item.CanRebuild))
                     ActionItem("Перестроить сборку "+node.Item.ExportMarking+"…",()=>OfferRebuild(data,node));
             ActionItem("Проверить и сообщить об ошибке…",()=>Review(offerReport:true));
@@ -70,11 +95,11 @@ internal sealed partial class AssemblyPage
             {
                 if (composition!=null && SheetLayoutPreview.ChooseFile(this,composition.Product,folder.Text,
                     lastLayout?.Edits?.FileName) is string path) OpenLayout(path);
-            });
+            }, icon: Symbol.Folder);
             if (composition!=null && RecoveryFolder(composition.Product) is string recovery && Directory.Exists(recovery))
                 ActionItem("Восстановить раскрой…", () => RestoreLayout(recovery,false));
             if (lastLayout is { } previous)
-                ActionItem("Последний раскрой · " + (previous.Subset ? "по выбору" : "вся сборка") +
+                ActionItem("Последний раскрой · " + (previous.Subset ? "по выбору" : composition?.StandalonePart == true ? "деталь" : "вся сборка") +
                     " · листов " + previous.Sheets + (previous.Edits?.Changed==true ? " · ручная правка" : ""),
                     () => ShowLayout(previous));
             menu.Items.Add(new ToolStripSeparator());
@@ -118,23 +143,17 @@ internal sealed partial class AssemblyPage
         }
         else if (source == exportMenu)
         {
-            if (!InReports)
+            if (!InReports && !ReviewOnly)
             {
                 ActionItem("Выгрузить выбранное (" + selected.Count + ")", () => Export(false), enabled:selected.Count>0);
                 ActionItem(exportAll.Text, () => Export(true), enabled:exportAll.Enabled);
                 menu.Items.Add(new ToolStripSeparator());
             }
-            ActionItem("Папка выгрузки…", () =>
-            {
-                editFolder = true;
-                resizeTools();
-                folder.Focus();
-                folder.SelectAll();
-            }, editFolder);
+            ActionItem("Папка выгрузки…", EditDestination, editFolder);
             menu.Items[menu.Items.Count - 1].ToolTipText = folder.Text;
             UpdateOpenFolder();
-            ActionItem("Открыть папку в Проводнике",OpenOutputFolder,enabled:openFolder.Enabled);
-            ActionItem("Настроить выгрузку и папки…", ConfigureProduction);
+            ActionItem("Открыть папку в Проводнике",OpenOutputFolder,enabled:openFolder.Enabled,icon:Symbol.OpenFolder);
+            ActionItem("Настройки выгрузки…", ConfigureProduction);
             ActionItem("Отчёт о выгрузке", ShowExportReport, enabled:log.Count>0);
         }
         if (source == exportMenu)
@@ -143,6 +162,14 @@ internal sealed partial class AssemblyPage
             menu.Show(source, new Point(0,0), ToolStripDropDownDirection.AboveRight);
         else menu.Show(source,0,source.Height);
     }
+    private void EditDestination()
+    {
+        editFolder = true;
+        resizeTools();
+        folder.Focus();
+        folder.SelectAll();
+    }
+
     private void CompareSpecifications()
     {
         var data = composition;
@@ -162,13 +189,71 @@ internal sealed partial class AssemblyPage
     }
 
     private Dictionary<ComponentRow,ExportOptions> CurrentOptions(AssemblyComposition data) =>
-        data.Rows.Skip(1).ToDictionary(i => i,OptionsFor);
+        data.Positions.ToDictionary(i => i,OptionsFor);
+
+    private const string IgnoredChangesNotice =
+        "Выгрузка по открытому составу. Изменения указанных моделей игнорируются до обновления состава.";
+
+    private void UpdateSourceTitle()
+    {
+        var data = composition;
+        var source = data?.Complete;
+        bool ignoring = source?.IgnoringAssemblyChanges == true;
+        bool blocked = !ignoring && source?.SourceNotice.Length > 0;
+        sourceState.ForeColor = blocked ? Error : ignoring ? Warning : Muted;
+        SetLiveText(sourceState, blocked ? "Выгрузка заблокирована" : ignoring ? "Изменения игнорируются" :
+            FromDisk ? "Сохранённая версия с диска" : "Открытая модель", blocked);
+        sourceAction.Text = ignoring ? "Отменить разрешение" : blocked ?
+            source!.CanIgnoreAssemblyChanges ? "Выбрать источник…" : "Подробнее…" : "";
+        sourceAction.Visible = sourceAction.Text.Length > 0;
+        sourceAction.Parent?.PerformLayout();
+        hints.SetToolTip(sourceState, ignoring ? IgnoredChangesNotice : blocked ? source!.SourceNotice : "");
+        title.Text = data?.Product.Description ?? "";
+        if (FromDisk) title.Text = "Сохранённая версия · " + title.Text;
+        if (data?.Complete.IgnoringAssemblyChanges == true)
+            title.Text = "Изменения игнорируются · " + title.Text;
+        else if (data?.Complete.SourceNotice.Length > 0) title.Text += " · Выгрузка остановлена";
+        if (data?.Omitted.Length > 0) title.Text += " · Замены · исключено позиций " + data.Omitted.Length;
+    }
+
+    private const string SourceChoiceReminder =
+        "Выгрузка остановлена. Нажмите здесь, чтобы выбрать открытый состав или версию с диска.";
+
+    private void ChooseAssemblySource(AssemblyComposition source)
+    {
+        if (Busy || closeAfter || source != composition?.Complete || !source.CanIgnoreAssemblyChanges) return;
+        if (source.IgnoringAssemblyChanges)
+        {
+            source.SetIgnoreAssemblyChanges(false);
+            measuring?.Cancel();
+            InvalidateReports();
+            RefreshChecks();
+            UpdateSourceTitle();
+            Message(source.SourceNotice,true);
+            return;
+        }
+        using var dialog = new ContentDialog("Несохранённые изменения в моделях", source.SourceChoiceText(),
+            "Игнорировать изменения", "Прочитать с диска", dialogWidth: 700);
+        var answer = dialog.ShowDialog(this);
+        if (Busy || closeAfter || source != composition?.Complete) return;
+        if (answer == DialogResult.No) LoadSavedVersion(source);
+        if (answer != DialogResult.OK) return;
+        source.SetIgnoreAssemblyChanges(true);
+        InvalidateReports();
+        RefreshChecks();
+        UpdateSourceTitle();
+        SessionDiagnostics.Note(IgnoredChangesNotice);
+        Message(IgnoredChangesNotice);
+        if (InReports) CalculateReports();
+        else MeasureMissingSheets();
+    }
 
     private string? Target(AssemblyComposition tree, bool write = true)
     {
-        if (write && tree.Complete.SourceNotice.Length != 0)
+        var source = tree.Complete;
+        if (write && source.SourceNotice.Length != 0 && !source.IgnoringAssemblyChanges)
         {
-            Message(tree.Complete.SourceNotice,true);
+            Message(source.CanIgnoreAssemblyChanges ? SourceChoiceReminder : source.SourceNotice, true);
             return null;
         }
         if (string.IsNullOrWhiteSpace(folder.Text)) ChooseFolder();
@@ -181,6 +266,7 @@ internal sealed partial class AssemblyPage
     {
         if (output.StockDetails.Length > 0) log.Insert(0,output.StockDetails);
         if (output.Files.Count + output.Errors.Count > 0) log.Add(output.Details);
+        if (composition?.Complete.IgnoringAssemblyChanges == true) log.Insert(0,IgnoredChangesNotice);
         if (composition != null)
             foreach (string text in output.Errors) errors.Add((composition.Product,text));
         int versions = output.Files.Count(f=>f.EndsWith(".kdt.json",StringComparison.OrdinalIgnoreCase));
@@ -225,7 +311,7 @@ internal sealed partial class AssemblyPage
         var data=composition;
         if (data==null || Busy || closeAfter || IsDisposed) return;
         table.EndEdit();
-        Run("Сверка сохранённого раскроя со сборкой…",token=>
+        Run("Сверка сохранённого раскроя с моделью…",token=>
         {
             var file=SheetLayoutFile.Read(path);
             var choices=file.Resolve(data);
@@ -333,7 +419,14 @@ internal sealed partial class AssemblyPage
         parameters.Kerf=production.Kerf;
         parameters.Volume=Volume;
         if (parameters.BlankReport)
-            options = options.Where(p=>p.Key.IsItem).ToDictionary(p=>p.Key,p=>p.Value & ExportOptions.Allowance);
+        {
+            var sections=ProductionDialog.ChooseSections(this,production.Sections,options.Keys,Volume);
+            if (sections==null) return;
+            production.Sections=parameters.Sections=sections;
+            reportView?.ApplySections(sections);
+            options = options.Where(p=>p.Key.IsItem || sections.Includes(p.Key.Section))
+                .ToDictionary(p=>p.Key,p=>p.Value & ExportOptions.Allowance);
+        }
         else if (material != null)
             options = options.Where(p => p.Key.SameSupply(material)).ToDictionary(p => p.Key, p => p.Value);
         else if (!check && (!parameters.Workbook || parameters.Subset))

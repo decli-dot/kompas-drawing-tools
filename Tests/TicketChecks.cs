@@ -35,7 +35,7 @@ internal static partial class Program
             "Expected a single result for the real key, none for the verifier");
         Console.WriteLine("PASS: number, status, UTF-8 answer and access isolation.");
         using var session = new UpdateSession();
-        using var view = new TicketDialog(true, null, session) { Opacity = 0, ShowInTaskbar = false };
+        using var view = new TicketDialog(SupportPage.Technology, null, session) { Opacity = 0, ShowInTaskbar = false };
         view.Show();
         var refresh = Descendants(view).OfType<CommandButton>().Single(b => b.Name == "checkTickets");
         var reply = Descendants(view).OfType<TextBox>().Single(t => t.AccessibleName == "Ответ разработчика");
@@ -127,7 +127,7 @@ internal static partial class Program
         server.Target = "https://script.googleusercontent.com.example.org/"; Denied();
         Check(store.All().Single(i => i.Hash == ticket.Hash).Answer == "Готово", "Keep cached answer on corrupt response");
         using var session = new UpdateSession();
-        using var view = new TicketDialog(true, null, session, new TicketClient(client, "")) { Opacity = 0, ShowInTaskbar = false };
+        using var view = new TicketDialog(SupportPage.Technology, null, session, new TicketClient(client, "")) { Opacity = 0, ShowInTaskbar = false };
         view.Show();
         view.Size = view.MinimumSize;
         Application.DoEvents();

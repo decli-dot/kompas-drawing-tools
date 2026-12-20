@@ -41,7 +41,7 @@ internal sealed class TicketDialog : Form
         Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 6), TabStop = true
     };
 
-    internal TicketDialog(bool assembly, Func<AssemblyAnalysis>? analyze, UpdateSession updates, TicketClient? service = null)
+    internal TicketDialog(SupportPage context, Func<AssemblyAnalysis>? analyze, UpdateSession updates, TicketClient? service = null)
     {
         this.updates = updates;
         client = service ?? TicketClient.Shared;
@@ -57,7 +57,7 @@ internal sealed class TicketDialog : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var add = new CommandButton("Сообщить об ошибке", style: CommandStyle.Accent)
+        var add = new CommandButton("Сообщить об ошибке…", style: CommandStyle.Accent)
             { Icon = Symbol.Bug, Name = "newTicket", Margin = new Padding(12,0,0,0) };
         header.Controls.Add(Caption("Мои обращения", Section), 0, 0);
         header.Controls.Add(refresh, 1, 0);
@@ -112,7 +112,7 @@ internal sealed class TicketDialog : Form
 
         void Compose(SupportTicket? old)
         {
-            using var form = new IssueDialog(assembly, analysis: analyze, parentTicket: old);
+            using var form = new IssueDialog(context, analysis: analyze, parentTicket: old);
             form.ShowDialog(this);
             Reload(form.TicketHash ?? Selected?.Hash);
         }
@@ -217,7 +217,7 @@ internal sealed class TicketDialog : Form
         phase.Text = row == null ? "" : row.Caption + "   ·   " + row.Stage;
         phase.ForeColor = ToneFor(row?.Stage ?? "");
         details.Text = row == null ? "" : $"{row.Area}   ·   {row.Created.ToLocalTime():dd.MM.yyyy HH:mm}   ·   v{row.Source}";
-        text.Text = row?.Description ?? "Нажмите «Сообщить об ошибке», чтобы описать проблему и приложить диагностику.";
+        text.Text = row?.Description ?? "Нажмите «Сообщить об ошибке…», чтобы описать проблему и приложить диагностику.";
         reply.Text = !string.IsNullOrEmpty(row?.Answer) ? row!.Answer : "Ответов пока нет.";
         reply.ForeColor = string.IsNullOrEmpty(row?.Answer) ? Muted : Ink;
         timeline.Invalidate();
@@ -291,7 +291,8 @@ internal sealed class TicketDialog : Form
             if (i != 3) e.Graphics.FillRectangle(i < position ? on : off, x + radius, y - 1, width - radius * 2, this.Dp(2));
             var ball = new Rectangle(x - radius, y - radius, radius * 2, radius * 2);
             e.Graphics.FillEllipse(i <= position ? on : off, ball);
-            if (i <= position) WorkshopIcons.Draw(e.Graphics, Symbol.Check, ball, Surface);
+            TextRenderer.DrawText(e.Graphics, (i + 1).ToString(), this.UiFont(Small), ball, i <= position ? Surface : Muted,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             TextRenderer.DrawText(e.Graphics, names[i], this.UiFont(Small), new Rectangle(i * width, y + radius + 3, width, this.Dp(30)),
                 i == position ? color : Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
         }

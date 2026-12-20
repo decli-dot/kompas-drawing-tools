@@ -196,6 +196,21 @@ internal static class InterfaceStyle
         return grid;
     }
 
+    // The drawing form is scaled on load. Dynamic builder cards are created at the current DPI.
+    internal static TableLayoutPanel RoughnessFields(InputField parameter, InputField value, int dpi = 96)
+    {
+        var fields = Grid(2, 2);
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+        Rows(fields, DisplayScale.Pixels(24, dpi), DisplayScale.Pixels(32, dpi));
+        fields.Controls.Add(Caption("Параметр", Small, Muted), 0, 0);
+        fields.Controls.Add(Caption("Значение, мкм", Small, Muted), 1, 0);
+        parameter.Margin = new Padding(0, 0, DisplayScale.Pixels(10, dpi), 0);
+        fields.Controls.Add(parameter, 0, 1);
+        fields.Controls.Add(value, 1, 1);
+        return fields;
+    }
+
     internal static void Rows(TableLayoutPanel layout, params int[] heights)
     {
         layout.RowStyles.Clear();
@@ -306,6 +321,6 @@ internal static class InterfaceStyle
 internal static class Glyph
 {
     internal const string Document = "\uE7C3", Refresh = "\uE72C";
-    internal const string Add = "\uE710", Edit = "\uE70F", Delete = "\uE74D", Apply = "\uE73E";
+    internal const string Add = "\uE710", Edit = "\uE70F", Delete = "\uE74D";
     internal const string Down = "\uE70D", Paste = "\uE77F";
 }

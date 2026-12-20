@@ -21,11 +21,12 @@ internal sealed partial class KompasAssembly
         CancellationToken token, Action<ExportChoice, ExportResult> completed, ProductionOptions? folders = null,
         Func<ExportChoice,bool>? confirmKeepThreads = null,ExportTargets? targets = null)
     {
-        using var original = ActiveAssembly();
+        using var original = ActiveAssembly(token, snapshot);
         using var docs = application.RequireObject("Documents");
         CheckOutputSources(snapshot, original, docs, token);
-        var current = Read(token, snapshot);
+        var current = ReadDocument(original, token, snapshot);
         snapshot.CheckCurrent(current);
+        if (snapshot.Complete.IgnoringAssemblyChanges) current.SetIgnoreAssemblyChanges(true);
         CheckOutputSources(current, original, docs, token);
         targets ??= new ExportTargets(choices,folder,folders,keepBoth:true);
         foreach (var choice in choices.Where(c => c.Selected))
@@ -111,7 +112,8 @@ internal sealed partial class KompasAssembly
                     }
                 }
             }
-            catch (Exception ex) when (ex is not (OperationCanceledException or AssemblySourceException)) { result.Errors.Add(ex.Message); }
+            catch (Exception ex) when (ex is not (OperationCanceledException or AssemblySourceException) &&
+                !AssemblyUnavailableException.Shared(ex)) { result.Errors.Add(ex.Message); }
             result.Warnings.AddRange(StockChecks.Issues(choice.Row).Except(result.Warnings));
             completed(effective, result);
         }
@@ -144,22 +146,17 @@ internal sealed partial class KompasAssembly
 
     // Use exactly the same private copy, embodiment and projection as export.
     // A null destination returns geometry to the viewer without publishing files.
-    internal (string Size, string[] SheetIssues, BlankKind Kind) MeasureSheet(AssemblyComposition snapshot, ComponentRow row)
+    internal (string Size, string[] SheetIssues, BlankKind Kind) MeasureSheet(AssemblyComposition snapshot, ComponentRow row, CancellationToken token = default)
     {
-        var flat = PreviewSheet(snapshot, row, ExportOptions.None, false, interactive: true);
+        var flat = PreviewSheet(snapshot, row, ExportOptions.None, false, interactive: true, token: token);
         return (flat.Dimensions, flat.CheckSheet(row), BlankTypes.For(row,flat.HasFolds));
     }
 
     internal ExportResult PreviewSheet(AssemblyComposition snapshot, ComponentRow row, ExportOptions options,
         bool details = true, bool useCache = true, bool interactive = false, PreviewMesh? currentModel = null,
-        ExportResult? exported = null)
+        ExportResult? exported = null, CancellationToken token = default)
     {
-        using var original = ActiveAssembly();
-        if (original.GetInt("Reference") != snapshot.Reference)
-        {
-            snapshot.ForgetGeometry();
-            throw new AssemblyUnavailableException("Сменилась активная сборка. Вернитесь к нужной сборке и нажмите «Обновить состав».");
-        }
+        using var original = ActiveAssembly(token, snapshot);
         if (!row.CanDxf) throw new UserInputException("Обновите состав.");
         using var docs = application.RequireObject("Documents");
         // Saved previews never become a production input, even when promoted
@@ -216,7 +213,7 @@ internal sealed partial class KompasAssembly
         // On a cache miss read the folded model with the projection. The
         // occurrence supplied by a review may itself be shown unfolded.
         if (!interactive) currentModel = null;
-        if (useCache && details) WithCurrentPart(original, snapshot, row, default, null);
+        if (useCache && details) WithCurrentPart(original, snapshot, row, token, null);
         var result = new ExportResult();
         ExportComponent(docs, original, new ExportChoice(row, false, true, options), null, result, details && currentModel == null);
         if (details && currentModel != null) result.Solid = currentModel;
@@ -225,10 +222,10 @@ internal sealed partial class KompasAssembly
         return result;
     }
 
-    internal ExportResult PreviewTube(AssemblyComposition snapshot, ComponentRow row, ExportOptions options)
+    internal ExportResult PreviewTube(AssemblyComposition snapshot, ComponentRow row, ExportOptions options, CancellationToken token = default)
     {
-        using var original = ActiveAssembly();
-        if (original.GetInt("Reference") != snapshot.Reference || !row.CanIges)
+        using var original = ActiveAssembly(token, snapshot);
+        if (!row.CanIges)
             throw new UserInputException("Обновите состав.");
         using var docs = application.RequireObject("Documents");
         var result = new ExportResult();
@@ -248,7 +245,8 @@ internal sealed partial class KompasAssembly
     {
         if (!File.Exists(row.FileName) || File.GetLastWriteTimeUtc(row.FileName) != row.FileTime)
             throw new AssemblySourceException("Файл «"+Path.GetFileName(row.FileName)+"» изменился или недоступен. Обновите состав.");
-        if (existing != null && existing.GetBool("Changed"))
+        if (existing != null && existing.GetBool("Changed") &&
+            !(row.ChangeApproved && string.Equals(existing.Get<string>("PathName"),row.FileName,StringComparison.OrdinalIgnoreCase)))
             throw new AssemblySourceException("Есть несохранённые изменения в «"+Path.GetFileName(row.FileName)+
                 "». Проверьте модель и обновите состав.");
     }
@@ -375,14 +373,16 @@ internal sealed partial class KompasAssembly
     // Use one path for source stock inspection, preview and publishing: same
     // saved M3D, same embodiment, no edits to the live document.
     private void WithComponentModel(ComDispatch docs, ComDispatch original, ComponentRow row,
-        Action<ComDispatch,ComDispatch,ComDispatch,ComDispatch,string,bool> inspect)
+        Action<ComDispatch,ComDispatch,ComDispatch,ComDispatch,string,bool> inspect, bool readingStock = false)
     {
         using var existing = docs.GetObject("Item", row.FileName);
-        CheckSource(existing, row);
+        bool detail = string.Equals(Path.GetExtension(row.FileName), ".m3d", StringComparison.OrdinalIgnoreCase);
+        // The first inspection precedes the user's decision. It can read stock
+        // from a private M3D copy, but can't publish anything or use a live editor.
+        CheckSource(readingStock && detail ? null : existing, row);
 
         // A private copy allows a different embodiment or an unfold operation
         // without changing the file used by KOMPAS or an open editor.
-        bool detail = string.Equals(Path.GetExtension(row.FileName), ".m3d", StringComparison.OrdinalIgnoreCase);
         string? scratch = detail ? Path.Combine(Path.GetTempPath(), "KDT-" + Guid.NewGuid().ToString("N") + ".m3d") : null;
         string source = row.FileName;
         int messages = application.GetInt("HideMessage");

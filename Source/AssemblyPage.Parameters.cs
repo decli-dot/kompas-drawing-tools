@@ -90,6 +90,7 @@ internal sealed partial class AssemblyPage
             TextRenderer.DrawText(g,label+"  ▾",this.UiFont(Small),area,Ink,TextFormatFlags.VerticalCenter |
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
+        else if (key=="select") ChoiceMarks.Square(g, r, table.HeaderPixels(16), Checked(item,key), enabled:table.Enabled);
         else PaintSwitch(g,r,Checked(item,key),false,table.Enabled);
         if (table.Focused && table.CurrentCellAddress==new Point(e.ColumnIndex,e.RowIndex))
         {
@@ -98,27 +99,6 @@ internal sealed partial class AssemblyPage
         }
     }
 
-    private void PaintSwitch(Graphics g,Rectangle r,bool on,bool mixed,bool enabled)
-    {
-        int h=Math.Min(r.Height-table.HeaderPixels(4),table.HeaderPixels(18));
-        if (h<5) return;
-        int w=2*h,pad=Math.Max(2,table.HeaderPixels(3));
-        var box=new Rectangle(r.Left+(r.Width-w)/2,r.Top+(r.Height-h)/2,w,h);
-        var saved=g.Save();
-        try
-        {
-            g.SmoothingMode=SmoothingMode.AntiAlias;
-            Color line=enabled ? (on || mixed ? Accent : Muted) : Disabled;
-            using var path=Rounded(box,h/2f);
-            using var fill=new SolidBrush(on && !mixed ? line : Blend(Surface,line,.09f));
-            using var outline=new Pen(line);
-            using var knob=new SolidBrush(on && !mixed ? OnAccent : line);
-            g.FillPath(fill,path);
-            g.DrawPath(outline,path);
-            int d=h-2*pad;
-            if (mixed) g.FillRectangle(knob,box.Left+w/4,box.Top+h/2-1,w/2,Math.Max(2,pad));
-            else g.FillEllipse(knob,on ? box.Right-pad-d : box.Left+pad,box.Top+pad,d,d);
-        }
-        finally { g.Restore(saved); }
-    }
+    private void PaintSwitch(Graphics g,Rectangle r,bool on,bool mixed,bool enabled) =>
+        ChoiceMarks.Switch(g, r, table.HeaderPixels(18), on, mixed, enabled);
 }

@@ -55,9 +55,9 @@ internal static partial class Program
         var tabs = Descendants(form).OfType<TabControl>().Single();
         var drawing = tabs.TabPages[0];
         Check(tabs.SelectedTab == drawing && drawing.Text == "Заполнение чертежа", "Default drawing tab");
-        var buttons = Descendants(drawing).OfType<Button>().Select(b => b.Text).ToArray();
+        var buttons = Descendants(drawing).OfType<CommandButton>().ToArray();
         foreach (string caption in new[] { "Обновить", "Подписи…", "Конструктор ТТ", "Шаблоны…", "Применить к чертежу" })
-            Check(buttons.Contains(caption), "Missing drawing command " + caption);
+            Check(buttons.Any(b => b.Text == caption && b.Icon != Symbol.None), "Missing drawing command or icon " + caption);
         Check(!Descendants(form).OfType<Button>().Any(b => b.Name == "updates" || b.Text == "Проверить обновления"),
             "Update controls belong in About only");
         var workspace = Descendants(drawing).OfType<DrawingWorkspace>().Single();
@@ -94,6 +94,14 @@ internal static partial class Program
             roughness.Bottom == demands.Bottom && demands.Bottom == content.Height,
             "The stamp, roughness and demands must fill two columns in the wide window");
 
+        var signatures = buttons.Single(b => b.Text == "Подписи…");
+        signatures.Text = "Подписи (4)…";
+        form.ClientSize = new Size(form.Dp(885), form.Dp(580));
+        workspace.PerformLayout();
+        Check(Descendants(stamp).OfType<CommandButton>().All(b => b.Width >= b.GetPreferredSize(Size.Empty).Width &&
+            b.Parent!.ClientRectangle.Contains(b.Bounds)), "Stamp commands clipped with four signatures");
+        signatures.Text = "Подписи…";
+
         form.ClientSize = new Size(form.Dp(550), form.Dp(600));
         workspace.PerformLayout();
         Check(stamp.Bottom < roughness.Top && roughness.Bottom < demands.Top &&
@@ -115,6 +123,7 @@ internal static partial class Program
     private static void Main(string[] args)
     {
         using var dpiConfig = DisplayScale.ConfigureWinForms();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Length == 1 && args[0] is "--reports" or "--ticket-sync" or "--reports-ui")
@@ -129,10 +138,10 @@ internal static partial class Program
                 {
                     // Real transport, explicit user click only. Keep test tickets out of the user's history.
                     Console.WriteLine("Isolated history: " + temp);
-                    using (var issue = new IssueDialog(false) { ShowInTaskbar = true })
+                    using (var issue = new IssueDialog(SupportPage.Drawing) { ShowInTaskbar = true })
                         issue.ShowDialog();
                     using var updates = new UpdateSession();
-                    using var dialog = new TicketDialog(false, null, updates) { ShowInTaskbar = true };
+                    using var dialog = new TicketDialog(SupportPage.Drawing, null, updates) { ShowInTaskbar = true };
                     dialog.ShowDialog();
                     return;
                 }
@@ -152,6 +161,12 @@ internal static partial class Program
                 foreach (string file in Directory.GetFiles(temp)) File.Delete(file);
                 Directory.Delete(temp);
             }
+            return;
+        }
+        if (args.Length == 2 && args[0]=="--manufacturing-cad")
+        {
+            try { CheckManufacturingCad(Path.GetFullPath(args[1])); }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode=1; }
             return;
         }
         if (args.Length == 2 && args[0] is "--package-cad" or "--package-exclusions")
@@ -182,24 +197,36 @@ internal static partial class Program
         }
         if (args.Length == 1 && args[0] is "--release-cad" or "--release-cad-private")
         {
-            static void CheckReleaseDrawings()
+            static void CheckReleaseDrawings(ComDispatch? owner = null)
             {
-                string a4 = CreateSheetCopy(4, true);
-                string a3 = CreateSheetCopy(3, false);
-                CheckDrawingConsistencyCopy(a4);
-                CheckSheetMatrix();
+                string a4 = CreateSheetCopy(4, true, owner);
+                string a3 = CreateSheetCopy(3, false, owner);
+                CheckDrawingConsistencyCopy(a4, owner);
+                CheckSheetMatrix(owner);
+                CheckEditedDemand(owner);
                 foreach (string scenario in new[] { "cut-ra", "cut-rz", "fasteners", "fasteners-g", "threads", "inspection" })
-                    CheckBlankDrawing(scenario);
-                CheckBuilderDrawing(a4, "part-m");
-                CheckBuilderDrawing(a3, "weld-zp-II");
+                    CheckBlankDrawing(scenario, owner);
+                CheckBuilderDrawing(a4, "part-m", owner);
+                CheckBuilderDrawing(a3, "weld-zp-II", owner);
                 Console.WriteLine("PASS: release drawing checks.");
             }
             if (args[0] == "--release-cad-private")
             {
-                try { CheckPrivateCad(CheckReleaseDrawings); }
+                try { CheckPrivateCad((_, app) => CheckReleaseDrawings(app)); }
                 catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
             }
             else CheckReleaseDrawings();
+            return;
+        }
+        if (args.Length == 1 && args[0] is "--edited-demand" or "--edited-demand-private" or "--sheet-matrix-private")
+        {
+            try
+            {
+                if (args[0] == "--sheet-matrix-private") CheckPrivateCad((_, app) => CheckSheetMatrix(app));
+                else if (args[0] == "--edited-demand-private") CheckPrivateCad((_, app) => CheckEditedDemand(app));
+                else CheckEditedDemand();
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
             return;
         }
         if (args.Length == 1 && args[0] == "--sheet-matrix")
@@ -270,6 +297,7 @@ internal static partial class Program
         TicketStore.Current = new TicketStore(dir);
         try
         {
+            CheckUiRevision(dir);
             CheckAssemblyModel(dir);
             CheckDesignations(dir);
             CheckSupportAndTemplates();

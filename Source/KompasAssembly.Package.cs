@@ -24,7 +24,7 @@ internal sealed partial class KompasAssembly
             application.Set("HideMessage", 2);
             if (job.Mode == PackageMode.Replace)
             {
-                using var original = ActiveAssembly();
+                using var original = ActiveAssembly(token, job.Plan!.Data);
                 try { ApplyReplacements(docs, job, token, preflight:true); }
                 finally { if (!original.GetBool("Active")) original.Set("Active", true); }
                 CheckOutputSources(job.Plan!.Data, token);

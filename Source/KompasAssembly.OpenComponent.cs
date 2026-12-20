@@ -116,12 +116,12 @@ internal sealed partial class KompasAssembly
         {
             using var doc = docs.GetObject("Item", i);
             if (doc == null || doc.GetInt("Reference") != data.Reference ||
-                doc.GetInt("DocumentType") != AssemblyType || !doc.GetBool("Visible")) continue;
+                doc.GetInt("DocumentType") != (data.StandalonePart ? PartType : AssemblyType) || !doc.GetBool("Visible")) continue;
             if (Path.IsPathRooted(data.Product.FileName) &&
                 !data.Product.FileName.Equals(doc.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase)) continue;
             return doc.Retain();
         }
-        throw new UserInputException("Исходная сборка закрыта или открыта заново. Откройте её и обновите состав.");
+        throw new UserInputException("Исходный документ закрыт или открыт заново. Откройте его и обновите состав.");
     }
 
     private static ComDispatch OpenModelFile(ComDispatch docs, string path, bool readOnly, CancellationToken token)

@@ -80,7 +80,7 @@ internal static class DemandGenerator
             bool chosen = result.Fields.Any(x => x.Index == index && x.Field.When?.Field == parent.Id &&
                 (x.Field.Toggle ? active.Get(x.Field.Id, index) == "yes" : active.Get(x.Field.Id, index).Length != 0));
             if (!chosen && result.Errors.Count == 0)
-                result.Errors.Add("«" + parent.Name + "» — выберите хотя бы один вариант или отключите флажок.");
+                result.Errors.Add("«" + parent.Name + "» — выберите хотя бы один вариант или отключите этот параметр.");
         }
     }
 

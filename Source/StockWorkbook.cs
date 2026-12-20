@@ -37,7 +37,7 @@ internal static class StockWorkbook
     }
 
     internal static void WriteBlankReport(string path,ComponentRow product,IReadOnlyList<BlankReportRow> rows,
-        CancellationToken token,StockPlan? plan=null)
+        CancellationToken token,StockPlan? plan=null,IReadOnlyList<RequirementGroup>? components=null)
     {
         var page=new Page("Заготовки","Отчёт по заготовкам   /   "+ExportFiles.Stem(product),
             "Количество на изделие. Масса и длина на одну заготовку. Масса листа рассчитана по наружному контуру."+
@@ -66,6 +66,16 @@ internal static class StockWorkbook
             pages.Add(Boards(plan,title,token));
             pages.Add(Bars(plan,title,token));
         }
+        if (components is { Count: >0 })
+        {
+            var supplies=new Page("Комплектующие","Комплектующие   /   "+ExportFiles.Stem(product),
+                components.Any(g=>g.Rows.Any(r=>r.Unit=="пласт."))
+                    ? "На всё изделие. Число пластин EURO-лайт округлено вверх после суммирования по типоразмеру."
+                    : "Потребность на всё изделие по выбранным разделам.",
+                new[]{25,57,13,18,37},"Обозначение","Наименование","Ед.","Потребность","Сведения");
+            SupplyRows(supplies,components);
+            pages.Add(supplies);
+        }
         WritePages(path,pages,token);
     }
 
@@ -76,12 +86,12 @@ internal static class StockWorkbook
             page.Heading(group.Title+(group.Rows.Count==0 ? "   ·   нет позиций" : ""));
             foreach (var row in group.Rows)
             {
-                bool warning=row.Note!="" && row.Note!="По свойствам модели";
+                bool warning=row.Note!="" && row.Note!="По свойствам модели" && !(row.Unit=="пласт." && row.Quantity.HasValue);
                 page.Row(Math.Max(warning ? 82 : 26,18*(row.Name.Length/44+1)));
                 page.Text('A',row.Code);
                 page.Text('B',row.Name);
                 page.Text('C',row.Unit);
-                page.Num('D',row.Quantity,row.Quantity==null ? 13 : row.Unit=="шт." ? 9 : 14);
+                page.Num('D',row.Quantity,row.Quantity==null ? 13 : row.Unit is "шт." or "пласт." ? 9 : 14);
                 if (row.Note!="") page.Text('E',row.Note,warning?13:2);
             }
         }

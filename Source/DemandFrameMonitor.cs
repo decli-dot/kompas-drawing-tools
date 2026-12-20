@@ -78,7 +78,10 @@ internal sealed class DemandFrameMonitor : IDisposable
     private bool OnSave(string name)
     {
         Interlocked.Exchange(ref saveTarget, name);
-        if (pending) CheckFrame(source);
+        // The native editor can go straight to Save without an Activate event
+        // or a timer tick. Finish the fit before KOMPAS serializes the CDW.
+        if (pending || name?.EndsWith(".cdw", StringComparison.OrdinalIgnoreCase) == true)
+            CheckFrame(source);
         return true;
     }
 

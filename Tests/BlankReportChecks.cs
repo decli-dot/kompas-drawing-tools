@@ -72,7 +72,11 @@ internal static partial class Program
         shell.RolledShell=true;
         var box=Part("010","Деталь","Труба 50х30х2");
         var other=Part("011","Труба","Труба");
-        var billet=Part("012","Переходник",ProductMaterial.BilletMaterial("Труба 40х3"));
+        var billet=Part("012","Переходник","Лист 3;Ст3");
+        billet.Amount=new MaterialAmount(2,.001);
+        billet.ApplyBillets(new[]{"Труба 40х3"},.001);
+        Check(billet.Amount.Kg==.001 && billet.Amount.M3==null && !billet.Spec.Sheet,
+            "An active billet replaces both assigned material and finished mass");
         billet.Quantity=4;
         billet.Sheet=billet.Unfold=true;
         var order=new ProductionBatch(tree.Product);
@@ -95,6 +99,7 @@ internal static partial class Program
         Check(!textOnly.Spec.Sheet && !textOnly.Spec.CheckBody && new BlankReportRow(new ProductionItem(textOnly)).MassKg==null,
             "An explicit billet caption is not sheet stock and has no inferred weight");
         textOnly.Material="Лист 1;Ст3";
+        textOnly.ApplyBillets(Array.Empty<string>(),0);
         textOnly.Sheet=true;
         Check(!textOnly.Spec.Billet && textOnly.CanDxf,"Replacing the material must restore ordinary stock rules");
         BlankKind Kind(ComponentRow row)=>new BlankReportRow(new ProductionItem(row)).Kind;
@@ -139,7 +144,10 @@ internal static partial class Program
             new ProductionItem(bar),new ProductionItem(profile),new ProductionItem(new ComponentRow{Kind=ComponentKind.Part,Standard=true}),
             new ProductionItem(new ComponentRow{Kind=ComponentKind.Part,HasBodies=true}),
             new ProductionItem(new ComponentRow{Kind=ComponentKind.Body,SectionName="Материалы"})});
-        batch.WriteDocuments(folder,new ProductionOptions{BlankReport=true},default);
+        Check(!BlankSections.Metal.Includes(seal) && BlankSections.Metal.Includes(bent) &&
+            BlankReportRow.Build(batch.Items,default).Count(BlankSections.Metal.Includes)==5,
+            "Default list excludes the nonmetal seal and retains sheet, round stock and tubes");
+        batch.WriteDocuments(folder,new ProductionOptions{BlankReport=true,Sections=new BlankSections(allStock:true)},default);
         Check(batch.Plan==null && batch.Output.Files.Count==1 && !batch.Output.Errors.Any() &&
             last.Issues.Any(s=>s.Contains("плотность")),"Blank report should not require a nesting plan");
         using var book=new ZipArchive(File.OpenRead(batch.Output.Files.Single()),ZipArchiveMode.Read);

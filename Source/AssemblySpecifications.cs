@@ -171,38 +171,20 @@ internal sealed partial class KompasAssembly
     internal string CompareSpecifications(AssemblyComposition data, CancellationToken token, Action<string> status,
         Func<string,string[],string?>? choose = null)
     {
-        using var original = ActiveAssembly();
-        data.Complete.CheckCurrent(Read(token));
+        using var original = ActiveAssembly(token, data);
+        data.Complete.CheckCurrent(ReadDocument(original,token));
         if (original.GetBool("Changed"))
             throw new UserInputException("Сверка читает сохранённые файлы. Проверьте изменения, сохраните сборку и обновите состав.");
         token.ThrowIfCancellationRequested();
         status("Открытие отдельного сеанса для сверки…");
         // Opening even a read-only associated CDW can dirty the active A3D.
         // Keep all reads in a new empty KOMPAS instance. Never clear Changed.
-        var type = Type.GetTypeFromProgID("KOMPAS.Application.5") ??
-            throw new UserInputException("Недоступен отдельный сеанс КОМПАСа.");
-        var raw = Activator.CreateInstance(type)!;
-        try
-        {
-            using var api = ComDispatch.FromRuntimeObject(raw);
-            using var session = new KompasAssembly(api);
-            using var docs = session.application.RequireObject("Documents");
-            if (session.application.IsSameObject(application) || session.application.GetBool("Visible") || docs.GetInt("Count") != 0)
-                throw new UserInputException("Не удалось запустить отдельный сеанс КОМПАСа для чтения спецификаций.");
-            try
-            {
-                using var activeDocs = application.RequireObject("Documents");
-                var report = session.CompareSaved(data.Complete, original, activeDocs, token, status, choose);
-                if (!original.GetBool("Active") || original.GetBool("Changed"))
-                    throw new UserInputException("За время сверки активная сборка изменилась. Обновите состав.");
-                return report;
-            }
-            finally
-            {
-                if (!session.application.GetBool("Visible")) session.application.Call("Quit");
-            }
-        }
-        finally { Marshal.ReleaseComObject(raw); }
+        using var session = NewPrivateSession();
+        using var activeDocs = application.RequireObject("Documents");
+        var report = session.CompareSaved(data.Complete, original, activeDocs, token, status, choose);
+        if (!original.GetBool("Active") || original.GetBool("Changed"))
+            throw new UserInputException("За время сверки активная сборка изменилась. Обновите состав.");
+        return report;
     }
 
     private string CompareSaved(AssemblyComposition data, ComDispatch original, ComDispatch activeDocs,

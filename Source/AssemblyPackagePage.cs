@@ -15,17 +15,16 @@ internal sealed class AssemblyPackagePage : TabPage
     private readonly AssemblyWorker worker = new();
     private readonly ComboBox modes = Choice(), patterns = Choice(), output = Choice();
     private readonly TextBox basis = new() { MaxLength = 80 };
-    private readonly CommandButton source = new("Выбрать сборку…", style: CommandStyle.Quiet) { Icon = Symbol.Folder, IconColor = Blue };
+    private readonly CommandButton source = new("Открыть сборку…", style: CommandStyle.Quiet) { Icon = Symbol.Folder, IconColor = Blue };
     private readonly CommandButton docs = new("Связи с КД", style: CommandStyle.Quiet) { Icon = Symbol.Link };
-    private readonly CommandButton settings = new("Настроить…") { Icon = Symbol.Filter };
+    private readonly CommandButton settings = new("Изменить шаблон…")
+        { Icon = Symbol.Pen, AccessibleName = "Изменить шаблон обозначений" };
     private readonly CommandButton borrowed = new("", style: CommandStyle.Quiet) { Icon = Symbol.Link, IconColor = Positive };
     private readonly CommandButton excluded = new("", style: CommandStyle.Quiet) { Icon = Symbol.Exclude, IconColor = Warning };
     private readonly CommandButton[] scopes = { new("Все компоненты"), new("Только выбранные"), new("Только БЧ") };
     private readonly CommandButton directory = new("Выбрать папку…") { Icon = Symbol.Folder, IconColor = Blue };
     private readonly CommandButton run = new("Создать копию…", style: CommandStyle.Accent) { Icon = Symbol.Copy };
-    private readonly CommandButton active = new("Из активной сборки", style: CommandStyle.Accent) { Icon = Symbol.Refresh };
-    private readonly CommandButton browse = new("Открыть сборку…") { Icon = Symbol.Folder };
-    private readonly Label title = Caption("Выберите исходную сборку", Section);
+    private readonly AssemblySourcePicker picker = new();
     private readonly Label caption = Caption("Основа обозначения", Small, Muted);
     private readonly Label label = Caption("Шаблон", Small, Muted);
     private readonly Label scope = Caption("Новые обозначения", Small, Muted);
@@ -33,9 +32,10 @@ internal sealed class AssemblyPackagePage : TabPage
     private readonly Label status = Caption("", Small, Muted);
     private readonly Label hint = Caption("", Body, Muted);
     private readonly InputField modeField, templateField, baseField, outputField;
-    private readonly ContextMenuStrip menu = new();
+    private readonly ContextMenuStrip menu = new() { Renderer = new ChoiceMenuRenderer() };
     private readonly ToolTip tips = new();
     private readonly DesignationTree tree = new();
+    private readonly Label emptyDocuments = Caption("", Body, Muted);
     private readonly ListBox files = new() { BorderStyle = BorderStyle.None, IntegralHeight = false,
         BackColor = Surface, ForeColor = Ink, HorizontalScrollbar = true, AccessibleName = "Файлы комплекта" };
     private readonly List<PackageDocument> documents = new();
@@ -46,6 +46,7 @@ internal sealed class AssemblyPackagePage : TabPage
     private bool loading;
     private DesignationPlan? copy, replace;
     private PackageMode Mode { get; set; } = PackageMode.Copy;
+    private bool EmptyPdf => Mode == PackageMode.Pdf && !documents.Any(d => PackageDocument.IsDrawing(d.Path));
     private bool CopyMode => Mode == PackageMode.Copy;
     private bool ModelMode => CopyMode || Mode == PackageMode.Replace;
     private DesignationPlan? Plan => Mode == PackageMode.Replace ? replace : copy;
@@ -82,16 +83,16 @@ internal sealed class AssemblyPackagePage : TabPage
         outputField = new InputField(output, "Вариант выгрузки");
         patterns.Items.AddRange(templates.ToArray());
         patterns.SelectedIndex = 0;
-        title.TextAlign = ContentAlignment.MiddleCenter;
         Controls.AddRange(new Control[] { modeField, source, docs, caption, baseField, label, templateField, settings,
-            scope, borrowed, excluded, folder, directory, run, active, browse, title, tree, status, hint, files, outputField });
+            scope, borrowed, excluded, folder, directory, run, picker, tree, status, hint, files, emptyDocuments, outputField });
         Controls.AddRange(scopes);
         foreach (Control c in Controls) c.Dock = DockStyle.None;
-        tips.SetToolTip(source, "Прочитать активную сборку или открыть файл");
         docs.CompactGlyph = settings.CompactGlyph = "";
         tips.SetToolTip(docs, "Связи с КД");
         tips.SetToolTip(directory, "Выбрать родительскую папку");
-        tips.SetToolTip(settings, "Редактировать, переименовать, удалить или сохранить шаблон");
+        tips.SetToolTip(settings, "Изменить шаблон обозначений, переименовать или сохранить копию");
+        emptyDocuments.TextAlign = ContentAlignment.MiddleCenter;
+        emptyDocuments.BackColor = Surface;
         tips.SetToolTip(scopes[1], "Щёлкните по наименованиям нужных компонентов в дереве");
         tips.SetToolTip(scopes[2], "Только тела, созданные в сборке через «Металлоконструкции». БЧ переносятся вместе со сборкой.");
         tips.SetToolTip(excluded, "Показать исключённые позиции и вернуть в состав");
@@ -128,12 +129,12 @@ internal sealed class AssemblyPackagePage : TabPage
         {
             menu.Items.Clear();
             menu.Items.Add("Прочитать активную сборку", null, (_, _) => LoadModel(null));
-            menu.Items.Add("Открыть сборку…", null, (_, _) => Browse());
+            menu.Items.Add("Открыть сборку…", null, (_, _) => Browse()).Tag = Symbol.Folder;
             if (!ModelMode) menu.Items.Add("Папка с документами…", null, (_, _) => ReadFolder());
             menu.Show(source, 0, source.Height);
         };
-        browse.Click += (_, _) => { if (ModelMode) Browse(); else ReadFolder(); };
-        active.Click += (_, _) => LoadModel(null);
+        picker.Browse.Click += (_, _) => { if (ModelMode) Browse(); else ReadFolder(); };
+        picker.Active.Click += (_, _) => LoadModel(null);
         docs.Click += (_, _) => EditDocuments();
         borrowed.Click += (_, _) => ShowLoans();
         excluded.Click += (_, _) =>
@@ -174,7 +175,7 @@ internal sealed class AssemblyPackagePage : TabPage
             int nameWidth = d(small ? 0 : 145), start = x + nameWidth, b = d(small ? 106 : 137);
             Place(caption, x, y, nameWidth);
             Place(baseField, start, y, b);
-            int config = d(small ? 41 : 154);
+            int config = d(narrow ? 41 : 200);
             int t = start+b+pad*2;
             Place(label, t, y, d(62));
             t += d(small ? 0 : 62);
@@ -196,7 +197,14 @@ internal sealed class AssemblyPackagePage : TabPage
         }
         else
         {
-            if (ModelMode) Place(hint, x, y, w);
+            if (ModelMode)
+            {
+                int lines = TextRenderer.MeasureText(hint.Text, hint.Font, new Size(w, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+                int heightHint = Math.Max(row, lines + d(4));
+                Place(hint, x, y, w, heightHint);
+                y += heightHint - row;
+            }
             else
             {
                 Place(hint, x, y, d(115));
@@ -215,11 +223,8 @@ internal sealed class AssemblyPackagePage : TabPage
         int height = bottom-y-d(12) - (CopyMode && status.Text.Length != 0 && !Busy ? d(28) : 0);
         Place(tree, x, y, w, height);
         Place(files, x, y, w, height);
-        int middle = y + Math.Max(0,(height-d(92))/2);
-        Place(title, x, middle, w, d(38));
-        int half = Math.Min(d(210), (w-pad)/2);
-        Place(active, x+w/2-half-pad/2, middle+d(48), half);
-        Place(browse, x+w/2+pad/2, middle+d(48), half);
+        Place(emptyDocuments, x, y, w, height);
+        Place(picker, x, y, w, height);
     }
 
     private void ShowMode()
@@ -227,19 +232,24 @@ internal sealed class AssemblyPackagePage : TabPage
         SuspendLayout();
         loading = true;
         bool model = Plan != null, data = ModelMode ? model : model || sourceFolder.Length != 0;
-        source.Text = !data ? "Выбрать источник…" : model ? Path.GetFileName(Plan!.Data.Product.FileName) : sourceFolder;
+        source.Text = !data ? "Источник ▾" : model ? Path.GetFileName(Plan!.Data.Product.FileName) : sourceFolder;
+        source.AccessibleName = data ? source.Text : "Выбрать источник";
+        tips.SetToolTip(source, data ? source.Text : "Прочитать активную сборку или открыть файл");
         tree.Visible = ModelMode && model;
-        files.Visible = !ModelMode && data;
-        title.Visible = browse.Visible = active.Visible = !data;
-        title.Text = ModelMode ? "Выберите исходную сборку" : "Выберите сборку или папку с КД";
-        browse.Text = ModelMode ? "Открыть сборку…" : "Папка с КД…";
+        files.Visible = !ModelMode && data && !EmptyPdf;
+        emptyDocuments.Visible = data && EmptyPdf;
+        emptyDocuments.Text = model ? "Для PDF нет чертежей или спецификаций.\nДобавьте их через «Связи с КД»." :
+            "В папке нет чертежей или спецификаций.\nВыберите другую папку с документами.";
+        picker.Visible = !data;
+        picker.OfferFolder(!ModelMode);
         docs.Enabled = data && model;
         caption.Visible = baseField.Visible = label.Visible = templateField.Visible = settings.Visible =
             scope.Visible = borrowed.Visible = CopyMode;
         foreach (var b in scopes) { b.Visible = CopyMode; b.Enabled = model; }
         outputField.Visible = !ModelMode;
         hint.Visible = !CopyMode;
-        hint.Text = Mode == PackageMode.Replace ? "Двойной щелчок или F2 — изменить обозначение или наименование. Правки действуют на все вхождения." :
+        hint.Text = Mode == PackageMode.Replace ?
+            "Правки действуют на все вхождения.\nИзменить ячейку — F2 или двойной щелчок." :
             Mode == PackageMode.Pdf ? "Выгрузить" : "Версия";
         output.Items.Clear();
         if (!ModelMode)
@@ -252,9 +262,10 @@ internal sealed class AssemblyPackagePage : TabPage
         files.Items.Clear();
         if (Mode == PackageMode.Previous && model)
             foreach (var i in copy!.Items.Where(i => !i.Library && !i.Local)) files.Items.Add(i.Source.FileName);
-        if (!ModelMode) foreach (var item in documents.Where(d => !d.Model || Mode == PackageMode.Previous)) files.Items.Add(item.Path);
-        if (!ModelMode && data && files.Items.Count == 0) files.Items.Add("Нет подходящих документов. Выберите другой источник или добавьте файлы КД.");
-        run.Enabled = data;
+        if (!ModelMode) foreach (var item in documents.Where(d => Mode == PackageMode.Previous || PackageDocument.IsDrawing(d.Path)))
+            files.Items.Add(item.Path);
+        if (Mode == PackageMode.Previous && data && files.Items.Count == 0) files.Items.Add("Нет подходящих документов. Выберите другой источник или добавьте файлы КД.");
+        run.Enabled = data && !EmptyPdf;
         folder.Text = CopyMode ? "Папка копии" : "Сохранить в";
         run.Icon = CopyMode ? Symbol.Copy : ModelMode ? Symbol.Pen : Symbol.Download;
         run.Text = Mode switch { PackageMode.Copy => "Создать копию…", PackageMode.Replace => "Заменить…",
@@ -281,7 +292,7 @@ internal sealed class AssemblyPackagePage : TabPage
         if (Busy) return;
         foreach (var b in scopes)
         {
-            b.Highlight = Array.IndexOf(scopes, b) == (int)(copy?.Scope ?? DesignationScope.All);
+            b.CurrentTab = Array.IndexOf(scopes, b) == (int)(copy?.Scope ?? DesignationScope.All);
             b.Invalidate();
         }
         bool select = copy?.Scope == DesignationScope.Selected;
@@ -367,7 +378,7 @@ internal sealed class AssemblyPackagePage : TabPage
         {
             bool readOnly = Mode != PackageMode.Replace;
             var data = await worker.InvokeAsync(() => file == null ? worker.Connect(refresh:true).ReadPackage(token) :
-                worker.Connect(launch:true).OpenAssembly(file, token, readOnly, forPackage:true));
+                worker.WithEditor(cad=>cad.OpenAssembly(file, token, readOnly, forPackage:true)));
             string path = Path.GetDirectoryName(data.Product.FileName) ?? "";
             SetAssembly(data, path);
             if (Directory.Exists(path))
@@ -415,7 +426,12 @@ internal sealed class AssemblyPackagePage : TabPage
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         documents.Clear();
         documents.AddRange(dialog.Documents);
-        if (!ModelMode) ShowMode();
+        if (!ModelMode)
+        {
+            int option = output.SelectedIndex;
+            ShowMode();
+            output.SelectedIndex = option;
+        }
     }
 
     private async Task Run(string message, Func<CancellationToken, Task> action)
@@ -450,6 +466,7 @@ internal sealed class AssemblyPackagePage : TabPage
 
     private async void Execute()
     {
+        if (EmptyPdf) return;
         tree.EndEdit();
         try
         {
@@ -472,7 +489,9 @@ internal sealed class AssemblyPackagePage : TabPage
             if (!ContentDialog.Ask(this, modes.Text, job.Review(), run.Text.TrimEnd('…'))) return;
             await Run("Обработка файлов…", async token =>
             {
-                string summary = await worker.InvokeAsync(() => worker.Connect(launch: job.Plan == null).ProcessPackage(job, token));
+                string summary = await worker.InvokeAsync(() => job.Plan == null
+                    ? worker.WithEditor(cad=>cad.ProcessPackage(job, token))
+                    : worker.Connect().ProcessPackage(job, token));
                 ContentDialog.Inform(this, "Сборка и КД", summary);
                 if (job.Mode == PackageMode.Replace)
                 {

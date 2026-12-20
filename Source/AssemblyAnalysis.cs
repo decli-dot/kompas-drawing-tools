@@ -73,9 +73,10 @@ internal sealed class AssemblyAnalysis
         var tree = data.Complete;
         report.AppendLine("Изделие · "+Clean(data.Product.Description));
         if (tree.SourceState.Length > 0) report.AppendLine(tree.SourceState);
-        if (tree.SourceNotice.Length > 0) report.AppendLine("Блокировка выгрузки · "+Clean(tree.SourceNotice));
-        report.AppendLine($"Всего с учётом скрытых ветвей {tree.Rows.Count - 1} · потеряно связей {tree.Rows.Count(r=>r.MissingLink)} · из кэша {tree.Inspections.Hits} · результатов выгрузки {results.Count}");
-        report.AppendLine($"Позиций {data.Rows.Count-1} · исключено {data.Excluded} · DXF {data.Rows.Count(r=>r.CanDxf)} · IGES {data.Rows.Count(r=>r.CanIges)}");
+        if (tree.IgnoringAssemblyChanges) report.AppendLine("Выгрузка по открытому составу · пользователь разрешил игнорировать изменения в указанных моделях.");
+        else if (tree.SourceNotice.Length > 0) report.AppendLine("Блокировка выгрузки · "+Clean(tree.SourceNotice));
+        report.AppendLine($"Всего с учётом скрытых ветвей {tree.PositionCount} · потеряно связей {tree.Rows.Count(r=>r.MissingLink)} · из кэша {tree.Inspections.Hits} · результатов выгрузки {results.Count}");
+        report.AppendLine($"Позиций {data.PositionCount} · исключено {data.Excluded} · DXF {data.Rows.Count(r=>r.CanDxf)} · IGES {data.Rows.Count(r=>r.CanIges)}");
         var failures=errors.ToLookup(e=>e.Item,e=>e.Text);
         var notices=warnings.ToLookup(e=>e.Item,e=>e.Text);
         var details=new StringBuilder();

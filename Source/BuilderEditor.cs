@@ -217,7 +217,7 @@ internal sealed class BuilderEditor : Form
         }
         else foreach (var f in draft.Filters)
         {
-            string values = f.Repeat ? "Повторяемая группа" : f.Toggle ? "Флажок" : f.Numeric ? "Число" : string.Join(", ", f.Values);
+            string values = f.Repeat ? "Повторяемая группа" : f.Toggle ? "Переключатель" : f.Numeric ? "Число" : string.Join(", ", f.Values);
             string when = f.When == null ? "Всегда" : draft.Explain(f.When) + (f.Also == null ? "" : " и " + draft.Explain(f.Also));
             list.Items.Add(new ListViewItem(new[] { f.Section, f.Name, values, when }));
         }

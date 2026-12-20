@@ -15,14 +15,14 @@ internal static partial class Program
 {
     private static void CheckSupportAndTemplates()
     {
-        using var about = new AboutDialog(false);
+        using var about = new AboutDialog(SupportPage.Drawing);
         Check(Descendants(about).Any(c=>c.Text.Contains("Павел П.")) &&
             Descendants(about).Any(c=>c.Text == "varlocksremkoy@gmail.com") &&
             Descendants(about).Any(c=>c.Text.Contains(ReleaseUpdates.Installed.ToString(3))), "Author, contact and version");
         string? uri = null;
         int calls = 0;
         var outcome = ReportStatus.Accepted;
-        using var report = new IssueDialog(true, target => uri = target, (area, text, files, token) =>
+        using var report = new IssueDialog(SupportPage.Technology, target => uri = target, (area, text, files, token) =>
         {
             calls++;
             return Task.FromResult(outcome);
@@ -189,7 +189,7 @@ internal static partial class Program
     private static void CheckAttachmentDialog(string first, string russian)
     {
         ReportAttachment[]? captured = null;
-        using var form = new IssueDialog(false, deliver: (_, _, files, _) =>
+        using var form = new IssueDialog(SupportPage.Drawing, deliver: (_, _, files, _) =>
         {
             captured = files;
             return Task.FromResult(ReportStatus.Accepted);
@@ -259,7 +259,7 @@ internal static partial class Program
         var completion = new TaskCompletionSource<ReportStatus>();
         CancellationToken cancellation = default;
         int calls = 0;
-        using var form = new IssueDialog(false, deliver: (_, _, _, token) =>
+        using var form = new IssueDialog(SupportPage.Drawing, deliver: (_, _, _, token) =>
         {
             calls++;
             cancellation = token;

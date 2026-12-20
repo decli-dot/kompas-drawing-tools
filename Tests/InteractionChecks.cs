@@ -83,7 +83,7 @@ internal static partial class Program
             Application.DoEvents();
             Check(Find<CheckBox>("Указать допуски").Focused, "Builder toggle lost keyboard focus");
             Check(((Button)builder.CancelButton!).Text == "Закрыть" &&
-                !Descendants(builder).OfType<Button>().Single(b => b.Text == "Забыть").Enabled,
+                !Descendants(builder).OfType<Button>().Single(b => b.Text == "Удалить набор").Enabled,
                 "Unsaved preset must not offer deletion");
         }
 

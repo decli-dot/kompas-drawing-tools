@@ -11,7 +11,7 @@ internal sealed partial class AssemblyPage
     private void FindLinks()
     {
         var data = composition;
-        if (data == null || Busy) return;
+        if (data == null || Busy || FromDisk) return;
         Run("Поиск моделей в папке сборки…", token => ModelLinkSearch.Find(data, token, searchFolder),
             search => OfferLinks(data, search, false), "Поиск остановлен.");
     }

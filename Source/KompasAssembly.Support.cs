@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Xml.Linq;
 using static KompasDrawingTools.AssemblyPackage;
@@ -66,41 +65,16 @@ internal sealed partial class KompasAssembly
         }
     }
 
-    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
-    private static extern uint SupportProcessId(IntPtr handle, out uint pid);
-
     // This session reads saved models only, even when opening an A3D makes
     // KOMPAS set Changed on the user's read-only document. Never close, save
     // or change the visibility of an existing instance.
     internal static void WithSupportSession(Action<KompasAssembly> work)
     {
-        var existing = new HashSet<int>();
-        foreach (var process in System.Diagnostics.Process.GetProcessesByName("KOMPAS"))
-            using (process) existing.Add(process.Id);
-        var type = Type.GetTypeFromProgID("KOMPAS.Application.5") ??
-            throw new UserInputException("Для работы с копиями нужен КОМПАС-3D v23.");
-        var raw = Activator.CreateInstance(type)!;
-        try
-        {
-            using var api = ComDispatch.FromRuntimeObject(raw);
-            using var cad = new KompasAssembly(api);
-            var app = cad.application;
-            using var docs = app.RequireObject("Documents");
-            if (SupportProcessId(new IntPtr(app.GetInt("MainWindowHandle")), out uint pid) == 0 ||
-                pid == 0 || existing.Contains((int)pid) || app.GetBool("Visible") || docs.GetInt("Count") != 0)
-                throw new UserInputException("Не удалось запустить отдельный КОМПАС для копий.");
-            try
-            {
-                app.Set("HideMessage", 2);
-                work(cad);
-            }
-            finally
-            {
-                if (!app.GetBool("Visible") && docs.GetInt("Count") == 0) app.Call("Quit");
-            }
-        }
-        finally { Marshal.ReleaseComObject(raw); }
+        using var cad=NewPrivateSession();
+        work(cad);
     }
+
+    private static KompasAssembly NewPrivateSession() => new(isolated: true);
 
     private static void RequireSubset(bool ok, ComponentNode node, string reason)
     {

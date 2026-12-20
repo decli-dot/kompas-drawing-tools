@@ -52,7 +52,7 @@ internal sealed partial class AssemblyPage
             Resizable = DataGridViewTriState.False, SortMode = DataGridViewColumnSortMode.NotSortable
         };
         column.HeaderCell.Tag = group;
-        if (name!="select") column.CellTemplate=new ParameterCell();
+        column.CellTemplate=new ParameterCell();
         table.Columns.Add(column);
         checkHeaders[name] = CheckBoxState.UncheckedDisabled;
     }
@@ -66,7 +66,7 @@ internal sealed partial class AssemblyPage
                     "Сортировка внутри разделов. Третий щелчок вернёт исходный порядок.";
             if (col is DataGridViewCheckBoxColumn)
             {
-                var menu = new ContextMenuStrip();
+                var menu = new ContextMenuStrip { Renderer = new ChoiceMenuRenderer() };
                 menu.Items.Add((string)col.Tag).Enabled = false;
                 if (col.Name == "angles")
                 {
@@ -160,7 +160,6 @@ internal sealed partial class AssemblyPage
     {
         if (e.ColumnIndex < 0 || table.Columns[e.ColumnIndex] is not DataGridViewCheckBoxColumn col) return;
         bool editable = e.RowIndex >= 0 && !table.Rows[e.RowIndex].Cells[e.ColumnIndex].ReadOnly;
-        if (editable && col.Name=="select") return;
         e.Paint(e.ClipBounds, DataGridViewPaintParts.Background | DataGridViewPaintParts.SelectionBackground |
             DataGridViewPaintParts.Border);
         e.Handled = true;
@@ -188,9 +187,8 @@ internal sealed partial class AssemblyPage
             PaintSwitch(e.Graphics,control,state==CheckBoxState.CheckedNormal,state==CheckBoxState.MixedNormal,enabled);
             return;
         }
-        Size size = CheckBoxRenderer.GetGlyphSize(e.Graphics, state);
-        CheckBoxRenderer.DrawCheckBox(e.Graphics, new Point(r.X + (r.Width - size.Width) / 2,
-            r.Bottom - (zone + size.Height) / 2), state);
+        ChoiceMarks.Square(e.Graphics, new Rectangle(r.Left, r.Bottom-zone, r.Width, zone), table.HeaderPixels(16),
+            state == CheckBoxState.CheckedNormal, state == CheckBoxState.MixedNormal, enabled);
     }
 
     private void ShowColumnMenu(DataGridViewColumn column)
@@ -316,7 +314,7 @@ internal sealed partial class AssemblyPage
         if (column=="sheetChamfers" || column=="maximum")
         {
             if (!filtering && composition!=null)
-                totals.Text=$"Позиций {composition.Rows.Count-1}  ·  DXF {composition.Rows.Count(r=>r.CanDxf)}  ·  IGES {composition.Rows.Count(r=>r.CanIges)}";
+                totals.Text=$"Позиций {composition.PositionCount}  ·  DXF {composition.Rows.Count(r=>r.CanDxf)}  ·  IGES {composition.Rows.Count(r=>r.CanIges)}";
             export.Enabled=!Busy && selected.Count>0;
             exportAll.Enabled=Busy || composition?.Rows.Any(r=>r.CanDxf || r.CanIges)==true;
         }
@@ -361,7 +359,7 @@ internal sealed partial class AssemblyPage
             }
             col.HeaderCell.ToolTipText = (col.HeaderCell.Tag is string group ? group + " · " : "") +
                 $"{col.Tag} · {count} из {total}\n" +
-                (scoped ? "Только найденные в этой группе." : "Для всей сборки. Другие варианты — в меню.");
+                (scoped ? "Только найденные в этой группе." : "Для всей модели. Другие варианты — в меню.");
             table.InvalidateCell(col.HeaderCell);
         }
     }

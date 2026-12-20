@@ -21,15 +21,20 @@ internal sealed class ProductionReports
     internal readonly int Unknown;
     internal double? Mass => Unknown==0 ? KnownMass : null;
 
-    internal void WriteExcel(string folder,bool pdo,ExportResult result,CancellationToken token,Action? beforePublish = null)
+    internal void WriteExcel(string folder,bool pdo,ExportResult result,CancellationToken token,Action? beforePublish = null,
+        BlankSections? sections = null)
     {
         token.ThrowIfCancellationRequested();
-        if (!pdo && Blanks.Count==0) throw new UserInputException("В составе нет деталей для отчёта по заготовкам.");
+        sections??=BlankSections.Metal;
+        var rows=pdo ? Blanks : Blanks.Where(sections.Includes).ToList();
+        var components=pdo ? null : sections.Components(Plan.Supplies,Plan.Volume);
+        if (!pdo && rows.Count==0 && components!.Count==0)
+            throw new UserInputException("Нет позиций для выбранных разделов. Откройте «Заготовки → Ведомость → Разделы…».");
         string name=pdo ? "Отчёт ПДО" : "Отчёт по заготовкам";
         ExportFiles.Write(result,ProductionOptions.Next(folder,name,".xlsx"),file=>
         {
             if (pdo) StockWorkbook.WritePdo(file,this,token);
-            else StockWorkbook.WriteBlankReport(file,Product,Blanks,token,Plan);
+            else StockWorkbook.WriteBlankReport(file,Product,rows,token,Plan,components);
         }, beforePublish);
     }
 
@@ -143,31 +148,43 @@ internal sealed class ProductionReports
         Groups.AddRange(Supplies(Plan));
     }
 
-    internal static IEnumerable<RequirementGroup> Supplies(StockPlan plan)
+    internal static IEnumerable<RequirementGroup> Supplies(StockPlan plan) =>
+        Supplies(plan.Supplies,plan.Volume,null);
+
+    internal static IEnumerable<RequirementGroup> Supplies(IEnumerable<ComponentRow> supplies,bool volume,BlankSections? sections)
     {
         string Key(string s)=>Regex.Replace(s.Trim(),@"\s+"," ").ToUpperInvariant();
         foreach (var section in new[]{SpecificationSection.Standard,SpecificationSection.Other,SpecificationSection.Materials})
         {
+            if (sections!=null && !sections.Includes(section)) continue;
             bool material=section==SpecificationSection.Materials;
             string title=material ? "Материалы" : section==SpecificationSection.Standard ? "Стандартные изделия" : "Прочие изделия";
-            var group=new RequirementGroup(title,material ? plan.Volume ? "м³" : "кг" : "шт.",true);
-            var rows=plan.Supplies.Where(r=>r.Section==section).OrderBy(r=>r.DisplayName);
-            foreach (var set in rows.GroupBy(r=>material ? r.SupplyKey :
+            var group=new RequirementGroup(title,material ? volume ? "м³" : "кг" : "шт.",true);
+            var rows=supplies.Where(r=>r.Section==section).OrderBy(r=>r.DisplayName);
+            foreach (var set in rows.GroupBy(r=>material ? r.SupplyKey+"\0"+Key(sections?.PlateType(r) ?? "") :
                 Key(r.ExportMarking+"|"+r.Name) + (r.Kind==ComponentKind.Body ? "|"+r.MaterialKey+"|"+r.Dimensions : "")))
             {
                 var row=set.First();
                 string name=material && row.Material!="" ? StockPlan.Material(row) : row.DisplayName;
                 string code=material && set.Select(r=>r.ExportMarking).Distinct().Count()>1 ? "" : row.ExportMarking;
                 double? amount=0;
-                var measure=row.Measure(plan.Volume);
+                var measure=row.Measure(volume);
                 foreach (var item in set) amount+=material ? item.Amount.Value(measure)*item.Quantity : item.Quantity;
                 var info=material ? amount.HasValue ? "По свойствам модели" :
                     measure==MaterialUnit.Metres ? "Не определена длина. Проверьте «Длину профиля»." : "Отсутствуют данные МЦХ" :
                     string.Join("\n",set.Select(r=>r.PurchaseIssue+
                         (r.Kind==ComponentKind.Body && r.Spec.Pipe ? "\n"+r.Spec.ShortName+
                         (r.Dimensions=="" ? "" : " · L = "+r.Dimensions+" мм") : "")).Where(s=>s!="").Distinct());
-                group.Rows.Add(new Requirement(name,"",amount){Code=code,Note=info,Kind=BlankTypes.Position(row),
-                    Unit=material ? MaterialAmount.Label(measure) : "шт."});
+                string unit=material ? MaterialAmount.Label(measure) : "шт.";
+                if (material && sections?.PlateType(row) is { Length: >0 } plate)
+                {
+                    name=plate;
+                    unit="пласт.";
+                    if (amount.HasValue) info=MaterialAmount.Number(amount,"м³")+" м³ · по "+
+                        sections.PlateVolume.ToString("0.######",System.Globalization.CultureInfo.GetCultureInfo("ru-RU"))+" м³/пласт.";
+                    amount=sections.PlateCount(set);
+                }
+                group.Rows.Add(new Requirement(name,"",amount){Code=code,Note=info,Kind=BlankTypes.Position(row),Unit=unit});
             }
             yield return group;
         }

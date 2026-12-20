@@ -274,7 +274,7 @@ internal sealed class DesignationPlan
         }
         if (Replace)
         {
-            if (!Items.Any(i => i.Changed)) Issue("Измените обозначение или наименование компонента в таблице.");
+            if (!Items.Any(i => i.Changed)) Issue("Измените имя или обозначение.");
             return;
         }
         foreach (var item in Items.Where(i => i.Changed || i.Omit))

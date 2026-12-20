@@ -110,6 +110,18 @@ internal static partial class Program
         Check(plan.Sheets==1 && plan.Missed==1 && plan.Groups.Single().Usable=="1490 × 2990",
             "Sheet edge allowance and exact, unrounded dimensions");
         var infer=Sheet(missing,10,10);
+        var noFormat=Plan(infer);
+        var full=new ProductionOptions { FullWorkbook=true }.ForOrder(false,false);
+        Check(full.Pdo && noFormat.ExportNotes(full,true).Count==0 &&
+            noFormat.ExportNotes(options.ForOrder(true,false),true).Count==0 && noFormat.Missed==1 &&
+            noFormat.ExportNotes(full,false).Single().Omitted,
+            "A standalone DXF needs no sheet size. Keep the omission in the stock report and assembly export");
+        Check(noFormat.ExportNotes(new ProductionOptions { SheetDxf=true },true).Single().Omitted &&
+            noFormat.ExportNotes(new ProductionOptions { Workbook=true, Subset=true },true).Single().Omitted &&
+            plan.ExportNotes(full,true).Single(n=>n.Omitted).Item!=infer &&
+            Plan(new ProductionItem(infer.Row)).ExportNotes(full,true).Single().Omitted,
+            "Keep explicit layout, detailed workbook, oversize and missing geometry warnings");
+        Console.WriteLine("PASS: standalone DXF without stock size and required layout warnings.");
         plan=StockPlan.Make(new[]{infer},new[]{infer.Row,exact.Row},options,default);
         var gapPlan=plan.WithGap(4.5,Array.Empty<SheetEdits>(),default);
         Check(gapPlan.Gap==4.5 && gapPlan.Sheets==1 && gapPlan.Missed==0 &&

@@ -21,8 +21,7 @@ internal static partial class ProductionDialog
         foreach (var path in owners)
             scope.Items.Add(string.Equals(path, product, StringComparison.OrdinalIgnoreCase) ?
                 "Текущая сборка · " + Path.GetFileName(path) : "Подсборка · " + path);
-        scope.SetBounds(22, 81, 818, 32);
-        form.Controls.Add(scope);
+        FieldAt(form,scope,22,81,818);
         var grid = new DataGridView
         {
             AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
@@ -30,7 +29,7 @@ internal static partial class ProductionDialog
             EditMode = DataGridViewEditMode.EditOnEnter, EnableHeadersVisualStyles = false,
             AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells,
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
-            ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Subtle, ForeColor = Ink, Font = Strong },
+            ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Subtle, ForeColor = Ink, SelectionBackColor = Subtle, SelectionForeColor = Ink, Font = Strong },
             DefaultCellStyle = new DataGridViewCellStyle { BackColor = Surface, ForeColor = Ink, Font = Body,
                 SelectionBackColor = Selection, SelectionForeColor = SelectionInk, WrapMode = DataGridViewTriState.True,
                 Padding = new Padding(4, 6, 4, 6) }
@@ -48,8 +47,8 @@ internal static partial class ProductionDialog
         paths.SetBounds(22, 288, 818, 85);
         form.Controls.Add(paths);
         var hint = Caption(form, "", 378, Small, 48);
-        form.CancelButton = Button(form, "Отмена", 501, 110, DialogResult.Cancel);
-        var apply = Button(form, "Восстановить", 622, 218, DialogResult.None, true);
+        // Enter in the file selector should not start replacing assembly links.
+        var apply = Actions(form, "Восстановить", 218, result: DialogResult.None, acceptOnEnter: false);
         var choices = new Dictionary<LostModel, ModelCandidate>();
         bool loading = false;
         bool Nested() => !string.Equals(owners[scope.SelectedIndex], product, StringComparison.OrdinalIgnoreCase);

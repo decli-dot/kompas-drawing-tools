@@ -89,8 +89,8 @@ internal sealed partial class KompasAssembly
         path=Path.GetFullPath(path);
         if (!path.EndsWith(".spw",StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
             throw new UserInputException("Выберите спецификацию КОМПАСа (.spw).");
-        using var current=ActiveAssembly();
-        data.CheckCurrent(Read(token));
+        using var current=ActiveAssembly(token,data);
+        data.CheckCurrent(ReadDocument(current,token));
         using var docs=application.RequireObject("Documents");
         using var existing=docs.GetObject("Item",path);
         using var doc=existing?.Retain() ?? docs.Call("Open",path,false,true) as ComDispatch ??

@@ -22,6 +22,7 @@ internal sealed partial class AssemblyPage
     {
         var data = composition;
         if (Busy || closeAfter || data == null || !data.Rows.Contains(node.Item)) return;
+        if (FromDisk) { Message("Сначала выберите «С диска → Вернуться к открытому документу»."); return; }
         if (node.ModelOwner.Item.MissingLink)
         {
             Message(KompasAssembly.MissingModel, true);
@@ -36,7 +37,7 @@ internal sealed partial class AssemblyPage
 
     private void OfferRebuild(AssemblyComposition data, ComponentNode node)
     {
-        if (Busy || closeAfter || inspectingModel || composition!=data || !node.Item.CanRebuild) return;
+        if (Busy || closeAfter || FromDisk || inspectingModel || composition!=data || !node.Item.CanRebuild) return;
         if (!ContentDialog.Ask(this,"Перестроить сборку в КОМПАСе?",
             node.Item.Description+"\r\nОперация с ошибкой · "+node.Item.InvalidOperation+
             "\r\n\r\nКОМПАС пересчитает геометрию. Проверьте результат, сохраните модель в КОМПАСе и обновите состав. "+

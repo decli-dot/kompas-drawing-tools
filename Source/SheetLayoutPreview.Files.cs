@@ -14,7 +14,7 @@ internal sealed partial class SheetLayoutPreview
     internal bool Autosaved => recoveryFolder!=null && edits.AutosavedAt.HasValue &&
         edits.RecoveryPath!=null && File.Exists(edits.RecoveryPath);
     private readonly CommandButton openProject=new("Открыть раскрой…")
-        { CompactGlyph="\uE8E5",AccessibleName="Открыть раскрой" };
+        { Icon=Symbol.Folder,CompactGlyph="",AccessibleName="Открыть раскрой…" };
     private readonly CommandButton saveProject=new("Сохранить раскрой…")
         { CompactGlyph="\uE74E",AccessibleName="Сохранить раскрой" };
     internal string? RequestedFile { get; private set; }

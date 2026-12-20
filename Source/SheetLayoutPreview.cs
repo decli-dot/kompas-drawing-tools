@@ -16,8 +16,8 @@ internal sealed partial class SheetLayoutPreview : Form
     private bool updating;
     private int[] Selection => parts.SelectedIndices.Cast<int>().ToArray();
     private readonly ComboBox sheets=Choice();
-    private readonly CommandButton previous=new("\uE76B") { Font=Icons,AccessibleName="Предыдущий лист" };
-    private readonly CommandButton next=new("\uE76C") { Font=Icons,AccessibleName="Следующий лист" };
+    private readonly CommandButton previous=CommandButton.SheetArrow(false,"Предыдущий лист");
+    private readonly CommandButton next=CommandButton.SheetArrow(true,"Следующий лист");
     private readonly CommandButton focusPart=new("К детали");
     private readonly CommandButton sheetNotes=new("",style:CommandStyle.Quiet) { Anchor=AnchorStyles.Right };
     private readonly Label material=Caption("",Strong);
@@ -74,7 +74,7 @@ internal sealed partial class SheetLayoutPreview : Form
         top.Padding=new Padding(14,0,14,0);
         foreach (int width in new[]{38,156,38,0,38,38})
             top.ColumnStyles.Add(width==0 ? new ColumnStyle(SizeType.Percent,100) : new ColumnStyle(SizeType.Absolute,width));
-        FixedLastColumn(top,115);
+        FixedLastColumn(top,146);
         void Tool(CommandButton button,int column)
         {
             button.Dock=DockStyle.Fill;
@@ -92,7 +92,7 @@ internal sealed partial class SheetLayoutPreview : Form
         top.Controls.Add(header,3,0);
         var smaller=new CommandButton("\uE738") { Font=Icons,AccessibleName="Уменьшить" };
         var larger=new CommandButton(Glyph.Add) { Font=Icons,AccessibleName="Увеличить" };
-        var fit=new CommandButton("Весь лист");
+        var fit=new CommandButton("Вписать лист");
         Tool(smaller,4);
         Tool(larger,5);
         Tool(fit,6);

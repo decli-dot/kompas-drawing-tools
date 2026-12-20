@@ -83,9 +83,7 @@ internal static partial class ProductionDialog
             grid.Rows.Add(pair.Position+" · "+pair.Part.Description,pair.Other+" · "+pair.Replacement.Description,
                 choice.Items[data.Omitted.Contains(pair.Replacement.Key) ? 1 : data.Omitted.Contains(pair.Part.Key) ? 2 : 0]);
         Caption(form,"Файлы сборки и спецификации останутся без изменений. «Обновить» вернёт полный состав.",313,Small);
-        form.CancelButton=Button(form,"Отмена",556,104,DialogResult.Cancel);
-        var apply=Button(form,"Применить",669,130,DialogResult.None,true);
-        form.AcceptButton=apply;
+        var apply=Actions(form,"Применить",130,result:DialogResult.None);
         apply.Click+=(_,_)=>{
             if (!grid.EndEdit()) return;
             var skip=new List<string>();

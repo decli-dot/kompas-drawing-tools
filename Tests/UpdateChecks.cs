@@ -131,7 +131,7 @@ internal static partial class Program
         try
         {
             using var session=new UpdateSession(client,target);
-            using var about=new AboutDialog(false,updates:session) { Opacity=0, ShowInTaskbar=false };
+            using var about=new AboutDialog(SupportPage.Drawing,updates:session) { Opacity=0, ShowInTaskbar=false };
             about.Show();
             // Tests pump messages without Application.Run. Keep async UI changes
             // on the same thread and DPI as the dialog, as in the main program.

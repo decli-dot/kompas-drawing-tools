@@ -39,6 +39,7 @@ internal static partial class ProductionDialog
         Caption(form,"Формат, мм",131,Body).Width=232;
         Field(preset,163,242);
         var sideLabels=new List<Label>();
+        var sideFields=new List<InputField>();
         NumericUpDown Side(string name,int x,int initial)
         {
             var label=Caption(form,name,131,Body);
@@ -46,25 +47,23 @@ internal static partial class ProductionDialog
             sideLabels.Add(label);
             var input=new NumericUpDown { Minimum=0,Maximum=100000,DecimalPlaces=1,
                 Value=initial,AccessibleName=name,TextAlign=HorizontalAlignment.Right,BackColor=Input,ForeColor=Ink };
-            input.SetBounds(x,163,174,32);
-            form.Controls.Add(input);
+            var field=FieldAt(form,input,x,163,174);
+            sideFields.Add(field);
             return input;
         }
         var width=Side("Ширина, мм",287,1500);
         var length=Side("Длина, мм",474,3000);
         var note=Caption(form,"",207,Small,68);
         note.UseMnemonic=false;
-        form.CancelButton=Button(form,prompt ? "Позже" : "Отмена",401,110,DialogResult.Cancel);
-        var apply=Button(form,"Применить",520,128,DialogResult.None,true);
+        var apply=Actions(form,"Применить",128,prompt ? "Позже" : "Отмена",DialogResult.None);
         apply.Icon=Symbol.Sheets;
-        form.AcceptButton=apply;
         var draft=options.Formats.ToDictionary(e=>e.Key);
         bool loading=false;
         int previous=0;
         void ShowSides()
         {
             width.Enabled=length.Enabled=preset.SelectedIndex==sizes.Length+1;
-            width.Visible=length.Visible=preset.SelectedIndex>0;
+            foreach (var field in sideFields) field.Visible=preset.SelectedIndex>0;
             foreach (var label in sideLabels)
                 label.Visible=preset.SelectedIndex>0;
         }

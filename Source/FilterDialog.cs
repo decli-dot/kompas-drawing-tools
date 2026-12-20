@@ -12,6 +12,7 @@ internal sealed class FilterDialog : Form
     private readonly string[] labels = { "Изделие", "Тип", "Сварка", "Материал", "Категория" };
     private readonly ComboBox[] choices = new ComboBox[5];
     private readonly Control[] captions = new Control[5], inputs = new Control[5];
+    private readonly TableLayoutPanel layout;
     private readonly TableLayoutPanel fields = Grid(2, 5);
     private readonly ComboBox saved = Choice();
     private readonly bool editingScope;
@@ -32,6 +33,7 @@ internal sealed class FilterDialog : Form
         MinimizeBox = MaximizeBox = false;
         ShowInTaskbar = false;
         var root = Grid(1, 5);
+        layout = root;
         root.Padding = new Padding(20, 12, 20, 6);
         Rows(root, 42, editingScope ? 1 : 36, 0, editingScope ? 1 : 38, 48);
         Controls.Add(root);
@@ -86,8 +88,8 @@ internal sealed class FilterDialog : Form
         if (!editingScope && persist != null)
         {
             var favorites = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-            var remember = new CommandButton("Запомнить", Glyph.Add);
-            var forget = new CommandButton("Забыть набор", Glyph.Delete, CommandStyle.Quiet);
+            var remember = CommandButton.Remember("Запомнить и выбрать");
+            var forget = CommandButton.DeletePreset();
             forget.Enabled = false;
             saved.SelectedIndexChanged += (_, _) => forget.Enabled = saved.SelectedItem is FilterPreset;
             favorites.Controls.AddRange(new Control[] { remember, forget });
@@ -109,8 +111,8 @@ internal sealed class FilterDialog : Form
             forget.Click += (_, _) =>
             {
                 if (!(saved.SelectedItem is FilterPreset preset)) return;
-                if (!ContentDialog.Ask(this, "Забыть набор?", preset.Label + Environment.NewLine +
-                    "Набор сразу исчезнет из сохранённых фильтров. Шаблоны останутся в каталоге.", "Забыть")) return;
+                if (!ContentDialog.Ask(this, "Удалить набор?", preset.Label + Environment.NewLine +
+                    "Набор сразу исчезнет из сохранённых фильтров. Шаблоны останутся в каталоге.", "Удалить набор")) return;
                 try
                 {
                     persist(preset, false);
@@ -138,6 +140,10 @@ internal sealed class FilterDialog : Form
             { ContentDialog.Inform(this, "Подбор требований", "Выберите значение в каждом открытом фильтре."); return; }
             Result = preset; DialogResult = DialogResult.OK;
         };
+        DpiChanged += (_, _) => BeginInvoke(new Action(() =>
+        {
+            if (!IsDisposed) FitVisibleFields();
+        }));
         Load += (_, _) =>
         {
             Display(initial.Filter);
@@ -177,6 +183,19 @@ internal sealed class FilterDialog : Form
             }
         }
         finally { loading = false; }
+        FitVisibleFields();
+    }
+
+    private void FitVisibleFields()
+    {
+        if (!IsHandleCreated) return;
+        int fixedRows = layout.RowStyles.Cast<RowStyle>().Where(row => row.SizeType == SizeType.Absolute)
+            .Sum(row => (int)Math.Ceiling(row.Height));
+        int inputsHeight = fields.RowStyles.Cast<RowStyle>().Sum(row => (int)Math.Ceiling(row.Height));
+        int height = Height - ClientSize.Height + layout.Padding.Vertical + fixedRows +
+            fields.Padding.Vertical + inputsHeight + this.Dp(5);
+        var screen = Screen.FromControl(this).WorkingArea;
+        MinimumSize = new Size(MinimumSize.Width, Math.Min(screen.Height, Math.Max(this.Dp(400), height)));
     }
 
     private void Fill(int index, string[] options, string? selected, bool shown)

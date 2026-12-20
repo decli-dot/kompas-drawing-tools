@@ -32,6 +32,31 @@ internal static partial class Program
         Check(Geometry(area,18*Math.PI*length)==length && Geometry(area*.9,18*Math.PI*length)==null &&
             Geometry(area,18*Math.PI*(length+1))==null,"Only a constant annular section supports volume / area");
 
+        var euro=Material("Вставка","EURO-лайт 50");
+        euro.Amount=new MaterialAmount(null,.012);
+        var extra=euro.ForBranch(1);
+        var thick=Material("Вставка","EURO-лайт 100");
+        thick.Amount=new MaterialAmount(null,.02);
+        var other=Material("Плита","ВМ-50");
+        var components=new[]{euro,extra,thick,other,a};
+        var pieces=new BlankSections(materials:true);
+        var order=pieces.Components(components,false).Single();
+        Check(BlankSections.Metal.Components(components,false).Count==0 &&
+            order.Rows.Single(r=>r.Name=="EURO-лайт 50").Quantity==1 &&
+            order.Rows.Single(r=>r.Name=="EURO-лайт 100").Quantity==2 &&
+            order.Rows.Count(r=>r.Unit=="пласт.")==2 && order.Rows.Single(r=>r.Unit=="м").Quantity==3 &&
+            order.Rows.Single(r=>r.Unit=="м³").Name=="ВМ-50","Sum before rounding, sizes and units stay separate");
+        Check(new BlankSections(materials:true,plateVolume:.02m).PlateCount(new[]{euro,extra})==2 &&
+            euro.CountText(2,false)=="0,024 м³" && ProductionReports.Supplies(components,false,null)
+                .Single(g=>g.Title=="Материалы").Rows.Single(r=>r.Name=="EURO-лайт 50").Unit=="м³" &&
+            new BlankSections(materials:true,plates:false).Components(new[]{euro},false).Single().Rows.Single().Unit=="м³",
+            "Configurable volume, optional plates only in the blanks section");
+        var sizes=pieces.Components(new[]{Material("EURO-лайт 50","EURO-лайт"),
+            Material("EURO-лайт 100","EURO-лайт")},false);
+        Check(sizes.Single().Rows.Count==2,"Product names may carry the size of a generic insulation material");
+        extra.Amount=default;
+        Check(pieces.Components(new[]{euro,extra},false).Single().Rows.Single().Quantity==null,
+            "Unknown volume does not produce a partial plate count");
         var normal=Material("Вкладыш","Резина");
         var insulation=Material("Теплозащита","ВМ-50");
         Check(!normal.SameSupply(a) && a.SameSupply(missing),"Grouping must include the measurement rule");

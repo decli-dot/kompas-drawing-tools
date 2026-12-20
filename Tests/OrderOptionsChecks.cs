@@ -40,8 +40,8 @@ internal static partial class Program
             preset.SelectedIndex=3;
             scope.SelectedIndex=1;
             preset.SelectedIndex=preset.Items.Count-1;
-            var w=dialog.Controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Ширина, мм");
-            var l=dialog.Controls.OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Длина, мм");
+            var w=Descendants(dialog).OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Ширина, мм");
+            var l=Descendants(dialog).OfType<NumericUpDown>().Single(c=>c.AccessibleName=="Длина, мм");
             Check(dialog.Controls.Cast<Control>().Where(c=>c.Visible).All(c=>dialog.ClientRectangle.Contains(c.Bounds)) &&
                 Math.Abs(dialog.ClientSize.Width-dialog.Dp(670))<=1, "Sheet format controls exceed dialog bounds");
             w.Value=10;

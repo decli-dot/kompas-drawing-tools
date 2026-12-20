@@ -39,9 +39,9 @@ internal readonly struct StockNote
 {
     internal readonly ProductionItem Item;
     internal readonly string Note;
-    internal readonly bool Omitted, FormatWarning;
-    internal StockNote(ProductionItem item,string note,bool omitted,bool formatWarning=false) =>
-        (Item,Note,Omitted,FormatWarning)=(item,note,omitted,formatWarning);
+    internal readonly bool Omitted, FormatWarning, MissingSheetFormat;
+    internal StockNote(ProductionItem item,string note,bool omitted,bool formatWarning=false,bool missingSheetFormat=false) =>
+        (Item,Note,Omitted,FormatWarning,MissingSheetFormat)=(item,note,omitted,formatWarning,missingSheetFormat);
 }
 
 internal sealed class StockPlan
@@ -80,6 +80,13 @@ internal sealed class StockPlan
     internal bool HasCutouts => UseCutouts || Nested>0;
     internal int Bars => Groups.Sum(g=>g.Bars.Count);
     internal int Missed => Notes.Where(n=>n.Omitted).Sum(n=>n.Item.Row.Quantity);
+    internal IReadOnlyList<StockNote> ExportNotes(ProductionOptions order,bool standalonePart)
+    {
+        // A part DXF needs no stock size. Keep the full calculation in the reports and layout log.
+        if (!standalonePart || order.SheetDxf || (order.Workbook && !order.Pdo)) return Notes;
+        return Notes.Where(n=>!n.MissingSheetFormat).ToArray();
+    }
+
     internal string Summary => (Subset ? "По выбору" : "На изделие") + $" · листов {Sheets} · хлыстов {Bars}" +
         (HasCutouts && Sheets>0 ? $" · в вырезах {Nested} шт." : "") +
         (Missed==0 ? "" : $" · не размещено {Missed} шт.")+
@@ -175,7 +182,8 @@ internal sealed class StockPlan
                 {
                     if (!formats.TryGetValue(spec.StockKey,out var known) || known.Length!=1)
                     {
-                        Skip("Не задан однозначный формат листа. Откройте «Раскрой → Габариты листа».");
+                        plan.Notes.Add(new(item,"Не задан однозначный формат листа. Откройте «Раскрой → Габариты листа».",
+                            true,missingSheetFormat:true));
                         continue;
                     }
                     size=known[0].Spec.SheetSize;

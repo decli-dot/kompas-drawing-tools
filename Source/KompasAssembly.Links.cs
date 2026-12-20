@@ -39,18 +39,17 @@ internal sealed partial class KompasAssembly
     internal (AssemblyComposition? Data, string Message, bool Error) RestoreLinks(AssemblyComposition snapshot,
         ModelLinkSearch search, Dictionary<LostModel, ModelCandidate> choices, CancellationToken token)
     {
-        using var doc = ActiveAssembly();
+        using var doc = ActiveAssembly(token, snapshot);
         void CheckDocument()
         {
-            if (!doc.GetBool("Active") || doc.GetInt("Reference") != snapshot.Reference ||
-                !string.Equals(doc.Get<string>("PathName"), snapshot.Product.FileName, StringComparison.OrdinalIgnoreCase))
+            if (!doc.GetBool("Active") || !snapshot.MatchesDocument(doc))
                 throw new UserInputException("Активная сборка сменилась. Обновите состав.");
             if (doc.GetBool("ReadOnly"))
                 throw new UserInputException("Откройте сборку для редактирования и обновите состав.");
         }
         CheckDocument();
         if (choices.Count == 0) throw new UserInputException("Выберите файлы для восстановления.");
-        snapshot.Complete.CheckCurrent(Read(token));
+        snapshot.Complete.CheckCurrent(ReadDocument(doc,token));
         using var docs = application.RequireObject("Documents");
         using var main = As(doc, "IKompasDocument3D1");
         using var model = As(doc, "IKompasDocument3D");
@@ -141,7 +140,7 @@ internal sealed partial class KompasAssembly
         // KOMPAS has no transaction rollback here. Re-read even after a partial
         // update so the old tree is never presented as a successful repair.
         AssemblyComposition? updated = null;
-        try { CheckDocument(); updated = Read(CancellationToken.None); }
+        try { CheckDocument(); updated = ReadDocument(doc,CancellationToken.None); }
         catch (Exception ex) { failure = (failure + " " + ex.Message).Trim(); }
         if (failure != null)
             return (updated, failure + " Возможны частичные изменения. Проверьте сборку в КОМПАСе перед сохранением.", true);

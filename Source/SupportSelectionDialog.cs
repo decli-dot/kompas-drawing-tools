@@ -21,7 +21,7 @@ internal sealed class SupportSelectionDialog : Form
     private readonly Label notice = Caption("", Small, Muted);
     private readonly OperationMeter meter = new();
     private readonly CommandButton prepare = new("Подготовить комплект", style: CommandStyle.Accent) { Icon = Symbol.Layers };
-    private readonly ListView list = new()
+    private readonly SquareListView list = new()
     {
         View = View.Details, FullRowSelect = true, MultiSelect = false, Dock = DockStyle.Fill, HideSelection = false,
         BackColor = Input, ForeColor = Ink, ShowItemToolTips = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,

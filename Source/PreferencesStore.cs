@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
+using System.Threading;
 
 namespace KompasDrawingTools;
 
@@ -111,7 +112,14 @@ internal sealed class PreferencesStore
 
     private byte[]? ReadCurrent()
     {
-        try { return File.ReadAllBytes(path); }
+        try
+        {
+            // An open reader keeps its own snapshot even when a writer replaces the file.
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var data = new MemoryStream();
+            input.CopyTo(data);
+            return data.ToArray();
+        }
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
@@ -143,7 +151,23 @@ internal sealed class PreferencesStore
         return data.ToArray();
     }
 
-    private static void WriteAtomic(string file, byte[] data)
+    // A reader without delete sharing can temporarily block ReplaceFile on Windows.
+    // Retry only sharing/lock violations and ERROR_UNABLE_TO_REMOVE_REPLACED.
+    internal static void RetryReplacement(Action<int> replace)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { replace(attempt); return; }
+            catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 or 1175)
+            {
+                if (attempt == 4)
+                    throw new IOException("Файл личных настроек занят. Повторите сохранение позже.", ex);
+                Thread.Sleep(20 << attempt);
+            }
+        }
+    }
+
+    private void WriteAtomic(string file, byte[] data, string snapshot = "")
     {
         string temporary = file + ".tmp";
         try
@@ -153,8 +177,14 @@ internal sealed class PreferencesStore
                 stream.Write(data, 0, data.Length);
                 stream.Flush(true);
             }
-            if (File.Exists(file)) File.Replace(temporary, file, null);
-            else File.Move(temporary, file);
+            if (snapshot.Length == 0) File.Move(temporary, file);
+            else RetryReplacement(attempt =>
+            {
+                // Never overwrite an intervening change or remove the original as a fallback.
+                if (attempt > 0 && Digest(ReadCurrent()) != snapshot)
+                    throw new UserInputException("Личные настройки изменились во время сохранения. Перезапустите программу.");
+                File.Replace(temporary, file, null);
+            });
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -164,7 +194,7 @@ internal sealed class PreferencesStore
         using var writer = WriterLock();
         EnsureCurrent(value);
         var data = Encode(value);
-        WriteAtomic(path, data);
+        WriteAtomic(path, data, value.Snapshot);
         value.Snapshot = Digest(data);
     }
 
@@ -212,7 +242,7 @@ internal sealed class PreferencesStore
     {
         if (Digest(ReadCurrent()) != intent.Snapshot)
             throw new IOException("Настройки изменены во время импорта. Проверьте резервную копию и перезапустите программу.");
-        WriteAtomic(path, data);
+        WriteAtomic(path, data, intent.Snapshot);
         File.Delete(Journal);
     }
 
