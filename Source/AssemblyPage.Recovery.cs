@@ -61,7 +61,7 @@ internal sealed partial class AssemblyPage
         var layout=(production.SheetGap,production.Kerf,production.UseCutouts);
         var naming=production.Naming;
         ProductionDialog.Settings(this,production);
-        bool renamed = naming.Pattern != production.Naming.Pattern || naming.Limit != production.Naming.Limit;
+        bool renamed = !naming.SameAs(production.Naming);
         if (renamed || previous != production.LayoutAutosave)
         {
             try
@@ -69,9 +69,7 @@ internal sealed partial class AssemblyPage
                 ProductionPreferencesChanged?.Invoke(p =>
                 {
                     if (previous != production.LayoutAutosave) p.LayoutAutosave = production.LayoutAutosave;
-                    if (!renamed) return;
-                    p.ExportNamePattern = production.Naming.Pattern.Length == 0 ? null : production.Naming.Pattern;
-                    p.ExportNameLimit = production.Naming.Limit;
+                    if (renamed) production.Naming.SaveTo(p);
                 });
             }
             catch (Exception ex)

@@ -88,10 +88,18 @@ internal readonly struct PartOccurrence
     internal PartOccurrence(string number, bool leftHanded, bool unchangedWithoutCode = false) =>
         (Number, LeftHanded, UnchangedWithoutCode) = (number, leftHanded, unchangedWithoutCode);
 
+    // IPart7.Marking may spell the same execution as "001 - 02" while the
+    // embodiment manager returns "001-02". Keep the base and additional number intact.
+    internal static string NumberKey(string value) => value.IndexOf('-') < 0 ? value :
+        Regex.Replace(value, @"(?<=\S)[\p{Zs}\t]*-[\p{Zs}\t]*(?=[0-9]{2}(?:\.[0-9]+)?\z)", "-");
+
+    private static bool SameNumber(string marking, string number) =>
+        string.Equals(marking, number, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(NumberKey(marking), NumberKey(number), StringComparison.OrdinalIgnoreCase);
+
     internal static bool SameUncodedMarking(string marking, string? number, string? code) =>
         number != null && code != null && ExportFiles.CleanMarking(code).Length == 0 &&
-        string.Equals(marking, number, StringComparison.OrdinalIgnoreCase) &&
-        ExportFiles.WithoutCode(marking) == marking;
+        SameNumber(marking, number) && ExportFiles.WithoutCode(marking) == marking;
 
     internal int Resolve(int inserted, int count, Func<int,string> number, Func<int,bool> leftHanded,
         Func<int,int,bool> isChild)
@@ -102,7 +110,7 @@ internal readonly struct PartOccurrence
         // Recheck the source number before using that exception in a private M3D.
         if (UnchangedWithoutCode)
         {
-            if (!string.Equals(number(inserted), Number, StringComparison.OrdinalIgnoreCase))
+            if (!SameNumber(number(inserted), Number))
                 throw new UserInputException(conflict);
             return inserted;
         }
@@ -249,6 +257,7 @@ internal sealed class ComponentRow
             material = value.Trim();
             Spec = new ProductMaterial(material);
             ConfirmedProfile = null;
+            CuttingTube = null;
             ProfileIssue = "";
         }
     }
@@ -257,6 +266,8 @@ internal sealed class ComponentRow
     internal string ProfileIssue { get; private set; } = "";
     internal string CaptionIssue = "";
     internal bool ObliqueTubeCut;
+    internal TubeStock? CuttingTube;
+    internal string MissingTubeStock = "";
     internal bool AssemblyMachining;
     internal string StockIssue = "";
     internal string InvalidOperation = "";
@@ -270,6 +281,15 @@ internal sealed class ComponentRow
     }
     internal bool RolledShell;
     internal double? RollDiameter;
+    // A real bent sheet body supplies its own gauge even if the material
+    // property gives only a grade. Do not infer stock dimensions or a grade.
+    internal void ConfirmBentSheet()
+    {
+        if (Kind==ComponentKind.Part && IsItem && Problem=="" && Sheet && HasBends && !FromSolid &&
+            Spec.FlatCandidate && ModelThickness is double t && t>0 && t<double.PositiveInfinity)
+            Spec=Spec.Measured(Material,t,bent:true);
+    }
+
     internal void ConfirmFlatMaterial(double depth)
     {
         if (Spec.FlatCandidate) Spec=Spec.Measured(Material,depth);
@@ -369,14 +389,22 @@ internal sealed class ComponentRow
     // solid bodies are scoped to their parent, even when their names match.
     // Material quantities are per occurrence. A shared caption does not imply
     // that two stock bodies have equal lengths, mass or volume.
-    internal string SourceKey => string.Join("\0", Kind, FileName, EmbodimentKey, Marking, Name, Standard, Section, Material, BodyName);
+    private string SourceKeyFor(string designation) =>
+        string.Join("\0", Kind, FileName, EmbodimentKey, designation, Name, Standard, Section, Material, BodyName);
+    internal string SourceKey => SourceKeyFor(Marking);
+
+    // Only approved uncoded occurrences share a row across spelling variants.
+    // Keep the original marking for inspection, display and the file name.
+    private string GroupMarking => Kind == ComponentKind.Part && Occurrence?.UnchangedWithoutCode == true
+        ? PartOccurrence.NumberKey(Marking) : Marking;
 
     // Equal planar contours can come from different thicknesses of the same
     // material. Include the measured stock before aggregating occurrences.
-    internal string Key => SourceKey + (CreatedByEasySteel ? "\0EasySteel" : "") + (Section == SpecificationSection.Materials
+    internal string Key => SourceKeyFor(GroupMarking) + (CreatedByEasySteel ? "\0EasySteel" : "") + (Section == SpecificationSection.Materials
         ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}") +
             (Amount.Metres.HasValue ? FormattableString.Invariant($"\0{Amount.Metres:R}") : "")
-        : Spec.MeasuredSheet ? "\0" + Spec.StockKey : "");
+        : CuttingTube!=null ? FormattableString.Invariant($"\0{CuttingTube.Material}\0{TubeLengthMm:R}") :
+            Spec.MeasuredSheet ? "\0" + Spec.StockKey : "");
 }
 
 // Occurrences under one parent form a branch. Different branches can point
@@ -551,6 +579,7 @@ internal sealed partial class AssemblyComposition
                 row.ConfirmedProfile == other.ConfirmedProfile && row.CaptionIssue == other.CaptionIssue &&
                 row.ObliqueTubeCut == other.ObliqueTubeCut &&
                 row.AssemblyMachining == other.AssemblyMachining && row.StockIssue == other.StockIssue &&
+                row.MissingTubeStock == other.MissingTubeStock &&
                 row.RolledShell == other.RolledShell && row.RollDiameter == other.RollDiameter &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
@@ -620,8 +649,22 @@ internal static class ExportFiles
     private static readonly Regex DocumentCode = new(
         @"(?:\s+|(?<=\d))(?:Э?МД|Э?СБ|Э?МСЕ|Э?МС|ВО|ГЧ|МЧ|МЭ|ТЧ|ЭЧ|УЧ|СП|ВП|ПЗ|ТУ)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    // KOMPAS field separators can repeat around an empty field or a document code.
-    internal static string CleanMarking(string value) => Regex.Replace(value, @"(?:\s*\$\|)+\s*", " ").Trim();
+    internal static string CleanMarking(string value)
+    {
+        if (!value.Contains("$|")) return value.Trim();
+        // With EnablesAddSystemDelimersInMarking, IPart7 returns the base plus
+        // three (visible separator, value) pairs. "$|" itself is never a space.
+        var fields = value.Split(new[] { "$|" }, StringSplitOptions.None);
+        if (fields.Length == 7)
+        {
+            string display = fields[0];
+            for (int i = 2; i < fields.Length; i += 2)
+                if (fields[i].Length != 0) display += fields[i-1] + fields[i];
+            return display.Trim();
+        }
+        // Older and partial property strings can omit fields around the code.
+        return Regex.Replace(value, @"(?:\s*\$\|)+\s*", " ").Trim();
+    }
     internal static string WithoutCode(string marking) => DocumentCode.Replace(CleanMarking(marking), "").TrimEnd();
 
     internal static string Label(string extension) => extension switch
@@ -629,9 +672,9 @@ internal static class ExportFiles
         ".igs" => "IGES", ".frw" => "FRW", ".json" => "Версия",
         ".xlsx" => "Ведомость", ".pdf" => "PDF", _ => "DXF"
     };
-    internal static string Stem(ComponentRow row)
+    internal static string Stem(ComponentRow row,string? grade=null)
     {
-        string name = row.IsItem ? string.Join(" _ ", new[]{row.Spec.Stock, row.Spec.Grade, row.ExportMarking,
+        string name = row.IsItem ? string.Join(" _ ", new[]{row.Spec.Stock, grade ?? row.Spec.Grade, row.ExportMarking,
             row.DisplayName, row.Quantity + " шт"}.Where(s=>!string.IsNullOrWhiteSpace(s))) :
             (row.ExportMarking + " " + row.DisplayName).Trim();
         if (name.Length == 0 && row.FileName.Length > 0) name = Path.GetFileNameWithoutExtension(row.FileName);

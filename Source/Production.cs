@@ -68,6 +68,7 @@ internal sealed class ProductionItem
     internal bool ProjectionFailed { get; private set; }
     internal double? Area, OutsideArea, ProfileSectionMm2;
     internal ComponentRow? VerifiedStock;
+    internal readonly ComponentRow CuttingRow;
     internal readonly List<FlatArea.Loop> Contours = new();
     internal string Size => Layout?.Dimensions ?? Row.Dimensions;
     internal double? Millimeters => Row.TubeLengthMm ?? (Row.CanIges && double.TryParse(Row.Dimensions.Replace(',', '.'),
@@ -75,7 +76,15 @@ internal sealed class ProductionItem
     internal double? Length => Millimeters / 1000;
     internal ProductionItem(ComponentRow row)
     {
-        Row = row;
+        CuttingRow = Row = row;
+        if (row.CuttingTube is { } tube)
+        {
+            // A stock override must not change the source snapshot or enable IGES.
+            CuttingRow=row.ForBranch(row.Quantity);
+            CuttingRow.Material=tube.Material;
+            CuttingRow.Amount=default; // The model density belongs to the assembly.
+            VerifiedStock=CuttingRow;
+        }
         Issues.AddRange(ModelIssues(row));
         if (!row.IsItem || row.Problem.Length > 0) return;
         if (row.CanIges && !Length.HasValue) Issues.Add("Не определена длина трубы");
@@ -256,7 +265,7 @@ internal sealed class ProductionBatch
                     ? "Ведомость материала" : "Ведомость выбранных заготовок", ".xlsx"),
                 file => StockWorkbook.Write(file, this, token),beforePublish);
         }
-        if (options.SheetDxf && Plan!.Sheets>0) WriteSheetFiles(target,Plan,token,beforePublish:beforePublish);
+        if (options.SheetDxf && Plan!.Sheets>0) WriteSheetFiles(target,Plan,token,options.Naming,beforePublish:beforePublish);
         if (options.Cards)
         {
             var dir = Path.Combine(target, "Карты гибов");
@@ -283,7 +292,7 @@ internal sealed class ProductionBatch
     }
 
     internal void WritePreview(string target,StockPlan plan,CancellationToken token,int? sheetNumber=null,
-        Action? beforePublish = null)
+        Action? beforePublish = null,ExportNaming? naming=null)
     {
         if (sheetNumber is int n)
         {
@@ -296,10 +305,10 @@ internal sealed class ProductionBatch
             Output.StockSummary=plan.Summary;
             Output.StockDetails=plan.Details;
         }
-        WriteSheetFiles(target,plan,token,sheetNumber,beforePublish);
+        WriteSheetFiles(target,plan,token,naming ?? ExportNaming.Default,sheetNumber,beforePublish);
     }
 
-    private void WriteSheetFiles(string target,StockPlan plan,CancellationToken token,int? sheetNumber=null,
+    private void WriteSheetFiles(string target,StockPlan plan,CancellationToken token,ExportNaming naming,int? sheetNumber=null,
         Action? beforePublish = null)
     {
         var layouts=plan.SheetLayouts(sheetNumber).ToArray();
@@ -321,7 +330,7 @@ internal sealed class ProductionBatch
         foreach (var (number,group,board) in layouts)
         {
             token.ThrowIfCancellationRequested();
-            string title=$"{number:D2} _ {group.Name}";
+            string title=$"{number:D2} _ {naming.SheetMaterial(group)}";
             try
             {
                 string file=ProductionOptions.Next(folder,title,".dxf");

@@ -139,13 +139,18 @@ internal sealed class StockPlan
         foreach (var item in items)
         {
             token.ThrowIfCancellationRequested();
-            var row=item.Row;
+            var row=item.CuttingRow;
             if (row.Purchased || row.Section==SpecificationSection.Materials)
             {
                 plan.Supplies.Add(row);
                 continue;
             }
             if (!row.IsItem) continue;
+            if (row.MissingTubeStock.Length!=0)
+            {
+                Skip(row.MissingTubeStock);
+                continue;
+            }
             var spec=row.Spec;
             if (!spec.Sheet && !spec.Pipe)
             {
@@ -219,7 +224,7 @@ internal sealed class StockPlan
         // Geometry is fully managed here. Each worker owns a disjoint group.
         // Merge only after all workers finish, in the same order as the serial plan.
         var ordered = groups.Values.OrderByDescending(g=>g.Sheet)
-            .ThenBy(g=>g.Items[0].Row.Spec.Grade).ThenBy(g=>g.Items[0].Row.Spec.Thickness).ThenBy(g=>g.Name).ToArray();
+            .ThenBy(g=>g.Items[0].CuttingRow.Spec.Grade).ThenBy(g=>g.Items[0].Row.Spec.Thickness).ThenBy(g=>g.Name).ToArray();
         var notes = ordered.Select(_ => new List<StockNote>()).ToArray();
         // A missing flat or a partial selection cannot establish a fit for
         // the complete order. Use the same stock key as the main calculation.

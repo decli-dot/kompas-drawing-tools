@@ -70,14 +70,31 @@ internal sealed partial class PreviewMesh
 
 internal sealed partial class KompasAssembly
 {
+    private sealed class MissingMeshException : UserInputException
+    {
+        internal MissingMeshException() : base("Нет сетки для предпросмотра.") { }
+    }
+
     // Follow the original occurrence in the open assembly. File names alone
     // cannot distinguish local parts, alternate embodiments or separate bodies.
     internal PreviewMesh ReadPreview(AssemblyComposition tree, ComponentRow item, CancellationToken token)
     {
         using var doc = ActiveAssembly(token, tree);
         var data = new PreviewMesh();
-        WithCurrentPart(doc, tree, item, token, part =>
-            ReadGeometry(part, item.Kind == ComponentKind.Body ? item : null, Matrix4x4.Identity, 0, data, token));
+        try
+        {
+            WithCurrentPart(doc, tree, item, token, part =>
+                ReadGeometry(part, item.Kind == ComponentKind.Body ? item : null, Matrix4x4.Identity, 0, data, token));
+        }
+        catch (MissingMeshException) when (item.Kind==ComponentKind.Part && item.Occurrence.HasValue &&
+            !item.SourceChanged && !item.HasBodies && item.Problem.Length==0)
+        {
+            // Some lightweight occurrences expose no faces or only partial
+            // tessellation. Never combine them with the saved embodiment.
+            token.ThrowIfCancellationRequested();
+            WithStockPart(tree,item,token,(part,_)=>data=SolidMesh(part,item));
+            WithCurrentPart(doc,tree,item,token,null);
+        }
         if (data.Indices.Count == 0) throw new UserInputException("Нет геометрии для предпросмотра.");
         data.PrepareMotion(token);
         return data;
@@ -127,7 +144,8 @@ internal sealed partial class KompasAssembly
                 body.Get<string>("Name").Trim() != selected.BodyName)) continue;
             if (selected == null && body.GetBool("Hidden")) continue;
             using var solid = As(body, "IFeature7");
-            foreach (var entity in Objects(solid.Get<object>("ModelObjects", 6)))
+            var faces = solid.GetOptional("ModelObjects", 6) ?? throw new MissingMeshException();
+            foreach (var entity in Objects(faces))
             {
                 token.ThrowIfCancellationRequested();
                 using var face = As(entity, "IFace");
@@ -139,7 +157,7 @@ internal sealed partial class KompasAssembly
                 // ITessellation7, v23 SDK. Avoid a second COM round trip per face.
                 if (facets == null || !Convert.ToBoolean(facets.CallById(2006, "GetFacetPoints", points, indexes, normals)) ||
                     points.Variant is not double[] xyz || indexes.Variant is not int[] indices)
-                    throw new UserInputException("Нет сетки для предпросмотра.");
+                    throw new MissingMeshException();
                 data.Append(xyz, indices, normals.Variant as double[], position);
             }
         }

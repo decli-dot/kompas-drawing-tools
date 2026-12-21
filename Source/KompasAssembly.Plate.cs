@@ -97,9 +97,10 @@ internal sealed class PlateBlank
 
 internal sealed partial class KompasAssembly
 {
-    private CuttingDxf? InspectFlatBody(ComDispatch part, ComDispatch body, ComponentRow row, double? m3)
+    private CuttingDxf? InspectFlatBody(ComDispatch part, ComDispatch body, ComponentRow row, double? m3,
+        double? singlePartM3 = null, TubeStock? inherited = null)
     {
-        bool candidate=row.Spec.FlatCandidate;
+        bool candidate=row.Spec.FlatCandidate || inherited!=null;
         if (!row.IsItem || row.Problem!="" ||
             !candidate && (!row.Spec.Sheet || row.Sheet && !row.Spec.MeasuredSheet && !row.FlangePart)) return null;
         row.ProfileKey = null;
@@ -143,6 +144,22 @@ internal sealed partial class KompasAssembly
             var parallel = Enumerable.Range(0, planes.Count).Where(i => i != a &&
                 main.Alignment(planes[i]) > 1 - 1e-8).ToArray();
             if (parallel.Length == 0) return Reject("Не найдена пара параллельных граней");
+            if (candidate && row.CreatedByEasySteel && row.Kind==ComponentKind.Body &&
+                faces==4 && planes.Count==2 && walls.Count==2 && parallel.Length==1)
+            {
+                int end=parallel[0];
+                double length=main.Distance(planes[end]);
+                if (walls.All(w=>ThroughWall(w,main,length)) &&
+                    StockChecks.MeasureTube(ReadProfile(caps[a],main),ReadProfile(caps[end],main),
+                        main.Area,planes[end].Area,length) is { } tube)
+                {
+                    row.MissingTubeStock=StockChecks.MissingTubeStock(tube,length);
+                    if (inherited!=null && inherited.Matches(tube.Diameter,tube.Wall))
+                        inherited.Confirm(row,length);
+                }
+                return null;
+            }
+            if (inherited!=null) return null;
             if (row.FlangePart)
             {
                 if (other) return Reject("Фланец содержит неподдерживаемые поверхности. Проверьте заготовку");
@@ -178,11 +195,13 @@ internal sealed partial class KompasAssembly
             var opposite = planes[b];
             double depth = Math.Round(main.Distance(opposite), 6);
             if (!(depth > 0)) return Reject("Не определена толщина тела");
-            if (planes.Any(p => main.Alignment(p) > 1e-8 && main.Alignment(p) <= 1 - 1e-8))
+            bool inclined = planes.Any(p => main.Alignment(p) > 1e-8 && main.Alignment(p) <= 1 - 1e-8);
+            if (inclined && (candidate || row.Kind!=ComponentKind.Part || walls.Count!=0 ||
+                !OneSidedChamfers(part,main,planes,caps,m3)))
                 return Reject("Наклонная боковая грань. Проверьте скос или фаску");
             if (walls.Any(s => !ThroughWall(s, main, depth)))
                 return Reject("Боковая поверхность не проходит перпендикулярно через всю толщину");
-            if (Math.Abs(main.Area - opposite.Area) > main.Area * 1e-7)
+            if (!inclined && Math.Abs(main.Area - opposite.Area) > main.Area * 1e-7)
                 return Reject("Различаются площади противоположных граней. Проверьте вырезы");
             if (!candidate)
             {
@@ -201,9 +220,12 @@ internal sealed partial class KompasAssembly
                 return row.Plate.Outline();
             }
             var front = ReadProfile(caps[a], main);
-            var back = ReadProfile(caps[b], main);
-            string issue = front.Check(back, main.Area, opposite.Area, depth, m3);
-            if (issue != "") return Reject(issue);
+            if (!inclined)
+            {
+                var back = ReadProfile(caps[b], main);
+                string issue = front.Check(back, main.Area, opposite.Area, depth, m3, singlePartM3);
+                if (issue != "") return Reject(issue);
+            }
             var layout = new SheetLayout(front.Flat);
             row.CaptionIssue = StockChecks.PlateIssue(row, layout);
             if (candidate || row.Spec.MeasuredSheet)
@@ -213,7 +235,7 @@ internal sealed partial class KompasAssembly
                 row.ConfirmFlatMaterial(depth);
             }
             row.Dimensions = row.CaptionIssue == "" ? row.Plate?.Size ?? layout.Dimensions : layout.Dimensions;
-            row.ProfileKey = front.Key;
+            row.ProfileKey = (inclined ? "Chamfer/" : "") + front.Key;
             row.FlatIssue = "";
             return front.Flat;
         }
@@ -227,6 +249,69 @@ internal sealed partial class KompasAssembly
             foreach (var cap in caps) cap.Dispose();
             foreach (var wall in walls) wall.Dispose();
         }
+    }
+
+    // A one-sided edge chamfer can leave the whole blank on the larger cap.
+    // Require straight edges, explicit chamfer operations and the complete
+    // planar shell volume. A drafted extrusion never qualifies.
+    private bool OneSidedChamfers(ComDispatch part, PlateBlank.Plane main,
+        List<PlateBlank.Plane> planes, List<ComDispatch> faces, double? m3)
+    {
+        if (m3==null || faces.Count>256) return false;
+        var operations=ActiveChamfers(part);
+        if (operations.Count==0) return false;
+        var vertices=new List<(double X,double Y)>();
+        var outline=new CuttingDxf();
+        double signed=0;
+        for (int i=0; i<faces.Count; i++)
+        {
+            var face=faces[i];
+            var plane=planes[i];
+            double dot=main.Alignment(plane);
+            bool front=dot>1-1e-8 && main.Distance(plane)<1e-6;
+            if (dot>1e-8 && dot<=1-1e-8)
+            {
+                using var owner=face.GetObject("Owner");
+                if (owner==null) return false;
+                using var operation=As(owner,"IModelObject");
+                if (!operations.Contains(operation.GetInt("Reference"))) return false;
+            }
+            // Signed pyramids from the same point to all oriented faces.
+            signed+=plane.Area*plane.Offset(main)*(face.GetBool("NormalOrientation") ? -1 : 1)/3;
+            foreach (var obj in Objects(face.Get<object>("LimitingEdges")))
+            {
+                using var edge=As(obj,"IEdge");
+                if (!edge.GetBool("IsStraight")) return false;
+                using var c=edge.RequireObject("MathCurve");
+                var a=ProjectPoint(c,main,"GetPoint",c.Get<double>("ParamMin"));
+                var b=ProjectPoint(c,main,"GetPoint",c.Get<double>("ParamMax"));
+                vertices.Add((a.X,a.Y));
+                vertices.Add((b.X,b.Y));
+                if (front) outline.Line(a.X,a.Y,b.X,b.Y);
+            }
+        }
+        return Math.Abs(signed-m3.Value*1e9)<=Math.Max(.0001,m3.Value*100) &&
+            CoversChamferedBody(outline,main.Area,vertices);
+    }
+
+    internal static bool CoversChamferedBody(CuttingDxf outline,double faceArea,
+        IReadOnlyList<(double X,double Y)> vertices)
+    {
+        var loops=new List<FlatArea.Loop>();
+        if (vertices.Count==0 || FlatArea.Measure(outline,loops) is not double area || loops.Count!=1 ||
+            Math.Abs(area*1e6-faceArea)>faceArea*1e-7) return false;
+        // Every vertex of this polyhedron must project into the same convex
+        // polygon. Reject two-sided bevels, overhangs and nested contours.
+        foreach (var edge in outline.Geometry)
+        {
+            if (edge.Kind!="LINE") return false;
+            var p=edge.Points;
+            double dx=p[2]-p[0], dy=p[3]-p[1];
+            double tolerance=1e-6*Math.Sqrt(dx*dx+dy*dy);
+            double Side((double X,double Y) v) => dx*(v.Y-p[1])-dy*(v.X-p[0]);
+            if (vertices.Any(v=>Side(v)>tolerance) && vertices.Any(v=>Side(v)<-tolerance)) return false;
+        }
+        return true;
     }
 
     // Cylinder placement can be the identity even on a rotated part. Use

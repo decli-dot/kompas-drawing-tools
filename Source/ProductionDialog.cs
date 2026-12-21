@@ -105,9 +105,9 @@ internal static partial class ProductionDialog
         return field;
     }
 
-    private static ExportNaming EditNaming(Control owner,ExportNaming current,ProductionOptions folders)
+    internal static ExportNaming EditNaming(Control owner,ExportNaming current,ProductionOptions folders)
     {
-        using var form=Window("Имена файлов DXF, FRW и IGES",650,386);
+        using var form=Window("Имена файлов DXF, FRW и IGES",650,510);
         Caption(form,"Шаблон имени без расширения",12,Section);
         Caption(form,"{прокат}   {марка}   {толщина}   {обозначение}   {наименование}   {количество}",48,Small);
         var pattern=new TextBox { AccessibleName="Шаблон имени",Text=current.Pattern,MaxLength=250 };
@@ -118,18 +118,61 @@ internal static partial class ProductionDialog
         var range=Caption(form,"",152,Small,32);
         range.SetBounds(136,147,492,42);
         range.AccessibleName="Ограничение длины имени";
-        Caption(form,"Примеры с выбранными папками",194,Strong);
-        var example=Caption(form,"",224,Small,95);
-        example.UseMnemonic=false;
-        example.TextAlign=ContentAlignment.TopLeft;
-        example.AccessibleName="Примеры имён файлов";
+        var shorten=new OptionCheck("Сокращать названия материалов в DXF") { Dock=DockStyle.None,Checked=current.ShortDxf };
+        shorten.SetBounds(22,194,606,30);
+        form.Controls.Add(shorten);
+        TextBox Alias(string caption,string value,int column)
+        {
+            int x=22+column*206;
+            Caption(form,caption,225,Small).SetBounds(x,225,194,24);
+            var input=new TextBox { AccessibleName="Сокращение для "+caption,Text=value };
+            FieldAt(form,input,x,251,194);
+            return input;
+        }
+        var stainless=Alias("08Х18Н10 (AISI 304)",current.Aliases.Stainless,0);
+        var carbon=Alias("Ст3, Ст3сп, 09Г2С",current.Aliases.Carbon,1);
+        var lentil=Alias("Чечевичное рифление",current.Aliases.Lentil,2);
+        var hint=Caption(form,"",285,Small,26);
+        Caption(form,"Примеры с выбранными папками",316,Strong);
+        var example=new TextBox
+        {
+            AccessibleName="Примеры имён файлов", ReadOnly=true, Multiline=true, WordWrap=true,
+            Font=Small,BackColor=Surface,ForeColor=Muted,BorderStyle=BorderStyle.None
+        };
+        example.SetBounds(22,347,606,96);
+        form.Controls.Add(example);
+        void FitExamples()
+        {
+            if (!example.IsHandleCreated) return;
+            int lines=example.GetLineFromCharIndex(Math.Max(0,example.TextLength-1))+1;
+            example.ScrollBars=lines*example.Font.Height>example.ClientSize.Height ? ScrollBars.Vertical : ScrollBars.None;
+        }
+        form.Shown+=(_,_)=>FitExamples();
+        example.TextChanged+=(_,_)=>FitExamples();
+        example.FontChanged+=(_,_)=>FitExamples();
+        example.SizeChanged+=(_,_)=>FitExamples();
+        Button(form,"По умолчанию",22,160,DialogResult.None).Click+=(_,_)=>
+        {
+            pattern.Clear();
+            limit.SetLimit(0);
+            var defaults=ExportNaming.Default;
+            stainless.Text=defaults.Aliases.Stainless;
+            carbon.Text=defaults.Aliases.Carbon;
+            lentil.Text=defaults.Aliases.Lentil;
+            shorten.Checked=false;
+        };
         var ok=Actions(form,"Применить",130);
-        Button(form,"По умолчанию",22,160,DialogResult.None).Click+=(_,_)=>{pattern.Clear();limit.SetLimit(0);};
         ExportNaming result=current;
         void Preview()
         {
             try
             {
+                stainless.Enabled=carbon.Enabled=lentil.Enabled=shorten.Checked;
+                hint.ForeColor=Muted;
+                hint.Text=shorten.Checked && pattern.Text.Trim().Length!=0 &&
+                    pattern.Text.IndexOf("{марка}",StringComparison.OrdinalIgnoreCase)<0 ?
+                    "Для сокращений в именах деталей добавьте {марка} в шаблон." :
+                    "Пустое поле сохраняет исходную марку. Рифление имеет приоритет.";
                 if (!limit.TryRead(out int length))
                 {
                     range.ForeColor=Error;
@@ -141,17 +184,40 @@ internal static partial class ProductionDialog
                 range.ForeColor=Muted;
                 SetLiveText(range,length==0 ? "Длина имени  ·  Автоматически (0) или от 16 до 251" :
                     "Длина имени  ·  от 16 до 251 символа или 0 для авто");
-                result=new ExportNaming(pattern.Text,length);
-                var sheet=new ComponentRow{Kind=ComponentKind.Part,Sheet=true,Material="Лист 3;Ст3",Marking="А.001",Name="Полка",Quantity=2};
-                var tube=new ComponentRow{Kind=ComponentKind.Part,Material="Труба 30х30х3;Ст3",Marking="А.002",Name="Стойка",Quantity=4};
-                string Sample(ComponentRow row,string ext)=>Path.Combine(folders.Folder("Изделие",row),result.Stem(row)+ext);
-                example.Text=Sample(sheet,".dxf")+Environment.NewLine+Sample(tube,".igs");
+                result=new ExportNaming(pattern.Text,length,shorten.Checked,stainless.Text,carbon.Text,lentil.Text);
+                string Sample(string material,string number,string name,int quantity)
+                {
+                    var row=new ComponentRow {Kind=ComponentKind.Part,Material=material,Marking=number,Name=name,Quantity=quantity};
+                    row.Sheet=row.Spec.Sheet;
+                    return Path.Combine(folders.Folder("Изделие",row),result.Stem(row)+(row.CanDxf ? ".dxf" : ".igs"));
+                }
+                example.Text=string.Join(Environment.NewLine,
+                    Sample("Лист 3;08Х18Н10(AISI 304)","А.001","Полка стенда",2),
+                    Sample("Лист 6;09Г2С","А.002","Ушко стенда",4),
+                    Sample("Лист с чечевичным рифлением-5х1000х2000 Сталь 08Х18Н10(AISI 304) ГОСТ 8568-77","А.003","Щиток стенда",1),
+                    Sample("Труба 30х30х3;Ст3","А.004","Ножка стенда",4));
                 ok.Enabled=true;
             }
-            catch (UserInputException ex) { example.Text=ex.Message;ok.Enabled=false; }
+            catch (UserInputException ex)
+            {
+                hint.ForeColor=Error;
+                SetLiveText(hint,ex.Message);
+                example.Clear();
+                ok.Enabled=false;
+            }
         }
-        pattern.TextChanged+=(_,_)=>Preview();
+        foreach (var field in new[]{pattern,stainless,carbon,lentil}) field.TextChanged+=(_,_)=>Preview();
         limit.TextChanged+=(_,_)=>Preview();
+        shorten.CheckedChanged+=(_,_)=>
+        {
+            if (!shorten.Checked && !ok.Enabled)
+            {
+                stainless.Text=result.Aliases.Stainless;
+                carbon.Text=result.Aliases.Carbon;
+                lentil.Text=result.Aliases.Lentil;
+            }
+            Preview();
+        };
         Preview();
         return ScaleWindow(form).ShowDialog(owner)==DialogResult.OK ? result : current;
     }

@@ -208,7 +208,7 @@ internal sealed class BlankReportRow
         }
         if (volume*row.Amount.DensityKgM3 is double kg && kg>0 && kg<double.PositiveInfinity)
             MassKg=kg;
-        else item.Issues.Add("Для расчёта массы заготовки нужна плотность материала модели");
+        else if (item.Row.CuttingTube==null) item.Issues.Add("Для расчёта массы заготовки нужна плотность материала модели");
     }
 }
 

@@ -67,6 +67,7 @@ internal sealed partial class KompasAssembly
                 return null;
             walls.Add(wall);
         }
-        return RoundBlank.Analyze(walls,levels,m3,flange);
+        return RoundBlank.Analyze(walls,levels,m3,flange,
+            flange && rim==null ? planes.Select(p=>p.Area).ToArray() : null);
     }
 }

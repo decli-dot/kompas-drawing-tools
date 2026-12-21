@@ -13,6 +13,7 @@ internal static partial class Program
         CheckChannelRules();
         CheckBendPreview();
         CheckMeasuredStock();
+        CheckNativeSheetStock();
         var blank=new CuttingDxf();
         blank.Line(0,0,100,0);
         blank.Arc(100,35,35,270,90,false);
@@ -91,6 +92,33 @@ internal static partial class Program
             !new ProductMaterial("Труба 40х3").FlatCandidate && !new ProductMaterial("").FlatCandidate,
             "Separate thickness groups and exclude other stock");
         Console.WriteLine("PASS: inward side, arc and spline reflection, edge labels, optional 90 degrees and flat materials.");
+    }
+
+    private static void CheckNativeSheetStock()
+    {
+        ComponentRow Bent(string text,double? t,bool folded=true)
+        {
+            var r=new ComponentRow { Kind=ComponentKind.Part,Sheet=true,Name="Опора",Material=text,
+                ModelThickness=t,HasBends=folded };
+            r.ConfirmBentSheet();
+            return r;
+        }
+        const string grade="Сталь 10 ГОСТ 1050-2013";
+        var plate=Bent(grade,3);
+        Check(plate.CanDxf && !plate.FromSolid && plate.Spec.MeasuredSheet && plate.Spec.Grade=="Сталь 10" &&
+            plate.Spec.Thickness==3 && plate.Spec.SheetSize==null && BendRules.MetalSheet(plate) &&
+            ExportFiles.Stem(plate).StartsWith("Лист 3 _ Сталь 10 _") &&
+            plate.Spec.StockKey!=Bent(grade,4).Spec.StockKey && plate.Material==grade &&
+            !Bent(grade,3,false).CanDxf && !Bent(grade,null).CanDxf && !Bent(grade,double.NaN).CanDxf &&
+            !Bent("Двутавр 10Б1",3).CanDxf && !BendRules.MetalSheet(Bent("ПВХ",3)),
+            "Require a native bent sheet with a real gauge, preserve grade and unknown stock format");
+        double[] m={1,0,0,0, 0,0,-1,0, 0,1,0,0, -64,3,-1056,1};
+        var original=(double[])m.Clone();
+        KompasAssembly.MirrorViewY(m);
+        var q=new PlateBlank.Plane(0,m).Project(64,3,0);
+        Check(q.X==128 && q.Y==-1056 && q.Z==0,"Mirror the view origin as well as the axis");
+        KompasAssembly.MirrorViewY(m);
+        Check(original.SequenceEqual(m),"Mirroring twice restores a translated frame");
     }
 
     private static void CheckBendRules()

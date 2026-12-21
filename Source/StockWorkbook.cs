@@ -364,7 +364,7 @@ internal static class StockWorkbook
             page.Num('D',all.Sum(i=>i.Quantity),11,$"SUBTOTAL(9,D4:D{last})");
             page.Num('F',Sum(all,i=>i.Row.Amount.Kg),12,$"SUBTOTAL(9,F4:F{last})");
             page.Num('G',plan.Sheets,11,$"SUM(G4:G{last})");page.Num('H',plan.Bars,11,$"SUM(H4:H{last})");
-            page.Num('J',Sum(all.Where(i=>i.Item.Row.CanIges),i=>i.Length),12,$"SUBTOTAL(9,J4:J{last})");
+            page.Num('J',Sum(all.Where(i=>i.Item.CuttingRow.Spec.Pipe),i=>i.Length),12,$"SUBTOTAL(9,J4:J{last})");
         }
         foreach (var n in plan.Notes.Where(n=>n.Omitted))
             page.Heading(n.Item.Row.Description+"   ·   "+n.Item.Row.Quantity+" шт.   ·   "+

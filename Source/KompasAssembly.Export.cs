@@ -336,7 +336,9 @@ internal sealed partial class KompasAssembly
                         throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
                     flat = check.Flange?.Build(options.HasFlag(ExportOptions.Allowance),result.Notes) ?? verified;
                     if (details) result.Solid = SolidMesh(selected, row);
-                    if (check.Flange==null) result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
+                    if (check.ProfileKey?.StartsWith("Chamfer/",StringComparison.Ordinal)==true)
+                        result.Notes.Add("Односторонние фаски оставлены для обработки после резки. Контур по полной грани.");
+                    else if (check.Flange==null) result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
                         "Контур реза по двум противоположным граням · толщина " + ProductMaterial.Mm(check.ModelThickness!.Value) + " мм"));
                 }
                 else

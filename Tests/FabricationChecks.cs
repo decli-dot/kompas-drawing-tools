@@ -165,11 +165,57 @@ internal static partial class Program
         Reject(()=>new CuttingDxf().EllipseArc(0,0,2,1,0,0,double.NaN,true));
     }
 
+    private static void CheckUnfoldBoundary()
+    {
+        var skin=new UnfoldBoundary();
+        skin.BeginFace(100,2);
+        skin.Line((0,0),(10,0));
+        skin.Line((10,0),(10,10));
+        skin.Line((10,10),(0,10));
+        skin.Line((0,10),(0,0));
+        skin.BeginFace(100,2);
+        skin.Line((10,10),(10,0));
+        skin.Line((10,0),(20,0));
+        skin.Line((20,0),(20,10));
+        skin.Line((20,10),(10,10));
+        var view=new CuttingDxf();
+        view.Line(0,0,10,0);
+        view.Line(20,0,10,0);
+        view.Line(20,0,20,10);
+        view.Line(20,10,10,10);
+        view.Line(10,10,0,10);
+        view.Line(0,10,0,0);
+        view.Line(3,1,14,1);
+        skin.RearLine((14,1),(3,1));
+        view.Bend(10,0,10,10);
+        var flat=skin.Outline(view);
+        skin.Verify(flat);
+        Check(flat.Closed && flat.Geometry.Count(c=>c.Style==CuttingDxf.Cut)==6 &&
+            flat.Geometry.Count(c=>c.Style==CuttingDxf.Fold)==1,"Retain the axis, discard only the shared seam");
+        Reject(()=>skin.Line((10,0),(10,10)));
+        Reject(()=>skin.BeginFace(1,2.01));
+        flat.Circle(15,5,1);
+        Reject(()=>skin.Verify(flat));
+        var cap=new CuttingDxf();
+        cap.Line(0,0,40,0);
+        cap.Line(40,0,40,10);
+        cap.Line(40,10,0,10);
+        cap.Line(0,10,0,0);
+        var points=new[]{(0d,0d),(40d,0d),(40d,10d),(0d,10d),(2d,1d)};
+        Check(KompasAssembly.CoversChamferedBody(cap,400,points) &&
+            !KompasAssembly.CoversChamferedBody(cap,398,points) &&
+            !KompasAssembly.CoversChamferedBody(cap,400,points.Append((40.5,1d)).ToArray()),
+            "Only a cap containing all the vertices can define one-sided chamfer stock");
+        cap.Circle(12,5,2);
+        Check(!KompasAssembly.CoversChamferedBody(cap,400-4*Math.PI,points),"Reject nested cuts in chamfer stock");
+    }
+
     private static void CheckSolidProfiles()
     {
         CheckEllipseArcs();
         CheckChamferProjection();
         CheckBendEdges();
+        CheckUnfoldBoundary();
         // The back face traverses the same lines and semicircle backwards.
         SolidProfile Make(bool reverse, double holeX = 15)
         {
@@ -200,6 +246,20 @@ internal static partial class Program
         Check(front.Check(back, area, area, 3, area * 2e-9) != "" &&
             front.Check(back, area, area, 3, null) != "", "Missing or inconsistent volume");
         Check(front.Check(back, area, area + 1, 3, area * 3e-9) != "", "Blind pocket");
+        var floor = new SolidProfile();
+        floor.Line((0,0),(1240,0));
+        floor.Line((1240,0),(1240,2474));
+        floor.Line((1240,2474),(0,2474));
+        floor.Line((0,2474),(0,0));
+        const double floorArea = 1240 * 2474, floorM3 = floorArea * 4e-9, otherM3 = 12128360e-9;
+        Check(floor.Check(floor, floorArea, floorArea, 4, otherM3, floorM3) == "" &&
+            floor.Check(floor, floorArea, floorArea, 4, otherM3) != "" &&
+            floor.Check(floor, floorArea, floorArea, 4, otherM3, otherM3) != "" &&
+            floor.Check(floor, floorArea, floorArea, 4, null, floorM3) != "" &&
+            floor.Check(floor, floorArea, floorArea, 3, otherM3, floorM3) != "" &&
+            floor.Check(floor, floorArea, floorArea - 1, 4, otherM3, floorM3) != "" &&
+            front.Check(Make(true, 16), area, area, 3, area * 2e-9, area * 3e-9) != "",
+            "Single-part volume only corroborates two matching faces and the measured depth");
         back.Line((100,100), (130,100));
         Check(front.Check(back, area, area, 3, area * 3e-9) != "", "Unclosed reverse face");
 

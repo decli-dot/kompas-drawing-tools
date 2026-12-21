@@ -21,7 +21,8 @@ internal static class BendRules
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static bool MetalStock(ComponentRow row) =>
-        (row.Spec.Sheet && !row.Spec.MeasuredSheet || row.Spec.Pipe || row.Spec.RoundBar) &&
+        (row.Spec.Sheet && (!row.Spec.MeasuredSheet || row.Sheet && !row.FromSolid) ||
+            row.Spec.Pipe || row.Spec.RoundBar) &&
         !NonMetal.IsMatch(row.ConfirmedProfile ?? row.Material);
 
     internal static bool MetalSheet(ComponentRow row) => row.Spec.Sheet && MetalStock(row);

@@ -16,6 +16,7 @@ internal static partial class Program
                 new Wall(39,0,0,4,5,4),new Wall(-39,0,0,4,5,4),new Wall(0,39,0,5,5,5) };
             return RoundBlank.Analyze(walls,new[]{0d,5d},Math.PI*5*(3600-bore*bore-57)*1e-9,true)!;
         }
+        CheckGroovedFlange();
         var taps=new[]{new MetricHole(39,0,10,1.5),new MetricHole(0,39,12,1.75)};
         var flange=new FlangeBlank(Annulus(20),null,taps);
         var stock=flange.Build(true);
@@ -158,6 +159,52 @@ internal static partial class Program
             "A partly visible allowance must remain under the sheet caption after filtering");
         host.Close();
         Console.WriteLine("PASS: stepped flange stock, flats, centre marks, thread pitch, 6H holes and flat sheet controls.");
+    }
+
+    private static void CheckGroovedFlange()
+    {
+        // Ø200 × 12, bore Ø90.5, eight Ø18 holes on Ø160 and a 7.5 × 5 face groove.
+        double annulus=Math.PI*(60.25*60.25-52.75*52.75);
+        double end=Math.PI*(100*100-45.25*45.25-8*9*9);
+        double volume=(12*end-5*annulus)*1e-9;
+        foreach (int sign in new[]{1,-1})
+        {
+            double z=12*sign, floor=7*sign;
+            var walls=new[]{
+                new Wall(0,0,0,100,z,100),new Wall(0,0,z,45.25,0,45.25),
+                new Wall(0,0,z,52.75,floor,52.75),new Wall(0,0,floor,60.25,z,60.25)
+            }.Concat(Enumerable.Range(0,8).Select(i=>
+                new Wall(80*Math.Cos(i*Math.PI/4),80*Math.Sin(i*Math.PI/4),0,9,z,9))).ToArray();
+            var planes=new[]{z,z,floor,0d};
+            var areas=new[]{Math.PI*(52.75*52.75-45.25*45.25),Math.PI*(100*100-60.25*60.25-8*9*9),annulus,end};
+            RoundBlank? Analyze() => RoundBlank.Analyze(walls,planes,volume,true,areas);
+            var shape=Analyze()!;
+            Check(shape!=null && shape.Openings==9 && shape.Depth==12 &&
+                RoundBlank.Analyze(walls.Reverse().ToArray(),planes,volume,true,areas)?.Key==shape.Key,
+                "An end groove on either face leaves exactly nine through holes");
+            var blank=new FlangeBlank(shape!,null,Array.Empty<MetricHole>());
+            foreach (bool extra in new[]{false,true})
+            {
+                var flat=blank.Build(extra);
+                Check(flat.Closed && flat.Geometry.All(c=>c.Kind=="CIRCLE") &&
+                    flat.Geometry.Select(c=>c.Points[2]).OrderBy(r=>r).SequenceEqual(
+                        Enumerable.Repeat(9d,8).Concat(new[]{extra ? 44.25 : 45.25, extra ? 101d : 100d})),
+                    "Face groove must not add circles to a cutting profile");
+            }
+            Check(RoundBlank.Analyze(walls,planes,volume,true)==null &&
+                RoundBlank.Analyze(walls,planes,12*end*1e-9,true,areas)==null,
+                "Require a measured floor and the net volume including the groove");
+            areas[2]+=1;
+            Check(Analyze()==null,"Inconsistent groove floor");
+            areas[2]=annulus;
+            walls[4]=new Wall(67,0,0,9,z,9);
+            Check(Analyze()==null,"A bolt hole cannot intersect the groove");
+            walls[4]=new Wall(80,0,0,9,z,9);
+            walls[2]=new Wall(0,0,z,52.75,0,52.75);
+            walls[3]=new Wall(0,0,z,60.25,0,60.25);
+            Check(RoundBlank.Analyze(walls,planes,12*(end-annulus)*1e-9,true,areas)==null,
+                "Even matching volume cannot turn a through annular slot into a groove");
+        }
     }
 
     private static void CheckAllowanceHistory(string folder,ComponentRow row)

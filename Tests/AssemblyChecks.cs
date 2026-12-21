@@ -247,6 +247,24 @@ internal static partial class Program
             !Plain(basis,basis,"МД") && !Plain(basis+" МД",basis+" МД","") &&
             !Plain(mirror,basis,"") && !Plain(mirror+".1",mirror,"") &&
             !Plain(basis,null,"") && !Plain(basis,basis,null), "Only an unchanged designation with a known empty code");
+        const string structured = basis + "$|-$|02$|$|$|$|";
+        Check(ExportFiles.CleanMarking(structured)==numbers[1] && Plain(structured,numbers[1],"") &&
+            ExportFiles.CleanMarking(basis+"$|-$|02$|.$|1$| $|МД")==numbers[1]+".1 МД" &&
+            ExportFiles.CleanMarking(basis+"$|-$|$|.$|$| $|ЭСБ")==basis+" ЭСБ" &&
+            ExportFiles.CleanMarking(basis+"$|-$|$|.$|$|$|ЭСБ")==basis+"ЭСБ" &&
+            ExportFiles.CleanMarking(basis+"$|/$|03$|.$|2$|$|")==basis+"/03.2" &&
+            !Plain(basis+"$|-$|02$|$|$| $|МД",numbers[1],"МД"),
+            "KOMPAS API delimiters are structural. Keep only the visible separators of populated fields");
+        const string spaced = basis + " - 02";
+        Check(Plain(spaced,numbers[1],"") && Plain(numbers[1],spaced,"") &&
+            Plain(basis+"\u00a0-\u202f02",numbers[1],"") && Plain(spaced+".1",numbers[1]+".1","") &&
+            !Plain(spaced,mirror,"") && !Plain(spaced+".1",numbers[1]+".2","") &&
+            !Plain("А - Б.001-02","А-Б.001-02","") && !Plain("ТСТ.0 01-02","ТСТ.001-02","") &&
+            !Plain(spaced,numbers[1],"МД") && !Plain(spaced,numbers[1],null) && !Plain(spaced,null,""),
+            "Compare spacing at the execution separator only, with a confirmed empty document code");
+        Check(Resolve(spaced,true,1,unchanged:true)==1 && Resolve(spaced,false,1,unchanged:true)==1,
+            "The private M3D must keep the inserted index even when its marking is compact");
+        Reject(() => Resolve(spaced,true,2,unchanged:true));
         Check(Resolve(basis,true,unchanged:true)==0 && Resolve(mirror,false,2,unchanged:true)==2 &&
             Resolve(mirror,true,2,unchanged:true)==2, "Reflection keeps the inserted M3D index in either orientation");
         Reject(() => Resolve(mirror,true,unchanged:true));
@@ -288,6 +306,32 @@ internal static partial class Program
             Check(data.PositionCount==1 && first.Item==second.Item && first.Item.Quantity==4 &&
                 first.Item.Occurrence!.Value.LeftHanded==reflectedFirst, "Repeated part and its reflection share one position");
         }
+        foreach (bool reflectedFirst in new[]{false,true})
+        foreach (string apiMarking in new[]{structured,spaced})
+        foreach (bool mixed in new[]{false,true})
+        {
+            var data = new AssemblyComposition();
+            var root = data.Add(new ComponentRow { Kind=ComponentKind.Product, Name="Учебный стенд" });
+            for(int k=0;k<12;k++)
+            {
+                bool reflected = k<6 ? reflectedFirst : !reflectedFirst;
+                string marking = ExportFiles.CleanMarking(mixed && k>=6 ? numbers[1] : apiMarking);
+                var item = new ComponentRow { Kind=ComponentKind.Part, Marking=marking, Name="Панель стенда",
+                    FileName="panel.m3d", Embodiment=1, PartPath=new[]{k},
+                    Occurrence=new PartOccurrence(marking,reflected,Plain(marking,numbers[1],"")) };
+                data.Add(item,root);
+            }
+            var node=data.UniqueComponents.Single();
+            var combined=node.Item;
+            Check(data.PositionCount==1 && combined.Quantity==12 && node.PartIndices?.Count==12 &&
+                combined.Marking==ExportFiles.CleanMarking(apiMarking) && combined.ExportMarking==combined.Marking &&
+                combined.Occurrence!.Value.LeftHanded==reflectedFirst,
+                "Six placements and six reflections must retain one original designation and all instances");
+            var separate=combined.ForBranch(1);
+            separate.FileName="another.m3d";
+            Check(separate.Key!=combined.Key,"A matching execution suffix in another M3D must stay separate");
+        }
+        Console.WriteLine("PASS: KOMPAS system separators, spaced execution numbers, 6 + 6 placements, both orders.");
         var other = left.ForBranch(1);
         other.Embodiment=2;
         Check(other.Key!=left.Key,"Different M3D indices stay independent");

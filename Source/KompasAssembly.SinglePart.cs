@@ -69,14 +69,13 @@ internal sealed partial class KompasAssembly
         using var section = Property(manager,doc,20d);
         using var format = Property(manager,doc,1d);
         var fields = new[] { material,section,format };
-        var optional = OptionalProperties(manager,doc);
-        using var length = optional.Length;
-        using var billet = optional.Billet;
+        using var optional = new StockFields();
+        ReadStockFields(manager,doc,optional);
         ReadFields(part,row,fields);
         if (!row.IsItem) throw new UserInputException("Для DXF нужна изготавливаемая деталь.");
-        ReadPartStock(part,row,billet,token);
+        ReadPartStock(part,row,optional.Billet,token);
         var bodies = new List<ComponentRow>();
-        if (!row.Spec.Billet) ReadStockGeometry(part,feature,row,bodies,true,fields,length,token);
+        if (!row.Spec.Billet) ReadStockGeometry(part,feature,row,bodies,true,fields,optional,token);
         RequireSingleSheet(row,bodies.Count);
         token.ThrowIfCancellationRequested();
         if (choose(row) is not { } output) return null;

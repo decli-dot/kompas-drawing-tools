@@ -48,6 +48,25 @@ internal static class StockChecks
         return $"Труба БЧ · размеры в сборке расходятся. В названии L = {ProductMaterial.Mm(given)} мм, по модели {ProductMaterial.Mm(actual)} мм";
     }
 
+    internal static (double Diameter,double Wall)? MeasureTube(SolidProfile front,SolidProfile back,
+        double area,double opposite,double length)
+    {
+        var edges=front.Flat.Geometry;
+        if (edges.Count!=2 || edges[0].Kind!="CIRCLE" || edges[1].Kind!="CIRCLE" || front.Key!=back.Key) return null;
+        var a=edges[0].Points;
+        var b=edges[1].Points;
+        double outer=Math.Max(a[2],b[2]), inner=Math.Min(a[2],b[2]);
+        double ring=Math.PI*(outer*outer-inner*inner);
+        if (!(length>2*outer && length<double.PositiveInfinity && inner>0 && ring>0 &&
+            Math.Abs(a[0]-b[0])<.00001 && Math.Abs(a[1]-b[1])<.00001 &&
+            Math.Abs(area-ring)<ring*1e-7 && Math.Abs(opposite-ring)<ring*1e-7)) return null;
+        return (outer*2,outer-inner);
+    }
+
+    internal static string MissingTubeStock((double Diameter,double Wall) tube,double length) =>
+        $"По геометрии труба Ø{ProductMaterial.Mm(tube.Diameter)} × {ProductMaterial.Mm(tube.Wall)} мм, " +
+        $"L = {ProductMaterial.Mm(length)} мм. Проверьте сортамент и марку материала. В раскрой труб не включена";
+
     internal static string PlateIssue(ComponentRow row, SheetLayout layout)
     {
         if (!row.NoDrawing || row.Plate is not { } plate) return "";
@@ -95,6 +114,9 @@ internal static class StockChecks
     {
         if (row.ProfileIssue.Length!=0) yield return new(row.ProfileIssue);
         if (row.ObliqueTubeCut) yield return new(ObliqueCut);
+        if (row.CuttingTube is { } tube)
+            yield return new($"Материал тела «{row.Material}» унаследован от сборки. В раскрое использована марка «{tube.Spec.Grade}» из свойств металлопроката. Проверьте марку и плотность");
+        if (row.MissingTubeStock.Length!=0) yield return new(row.MissingTubeStock);
         if (row.CaptionIssue.Length!=0) yield return new(row.CaptionIssue);
         var roll=RollingIssue(row);
         if (roll.Length!=0) yield return new(roll,RollingLevel(row.ModelThickness ?? row.Spec.Thickness,row.RollDiameter));

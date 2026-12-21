@@ -32,7 +32,69 @@ internal static partial class Program
         timer.Start();
         ProductionDialog.Settings(owner,new ProductionOptions());
         Check(accessible,"The file naming button must be fully visible and clear of the folder captions");
-        Console.WriteLine("PASS: file naming button in export settings.");
+        CheckNamingDialog(owner);
+        Console.WriteLine("PASS: file naming button, DXF aliases, preview, validation, reset and cancel.");
+    }
+
+    private static void CheckNamingDialog(Form owner)
+    {
+        ExportNaming Edit(ExportNaming current,bool cancel)
+        {
+            using var timer=new System.Windows.Forms.Timer { Interval=30 };
+            Exception? problem=null;
+            timer.Tick+=(_,_)=>
+            {
+                var dialog=Application.OpenForms.OfType<Form>().FirstOrDefault(f=>f.Text=="Имена файлов DXF, FRW и IGES");
+                if (dialog==null) return;
+                timer.Stop();
+                try
+                {
+                    var toggle=dialog.Controls.OfType<OptionCheck>().Single();
+                    var fields=Descendants(dialog).OfType<TextBox>().Where(t=>t.AccessibleName?.StartsWith("Сокращение для ")==true).ToArray();
+                    var sample=dialog.Controls.OfType<TextBox>().Single(t=>t.AccessibleName=="Примеры имён файлов");
+                    var apply=(Button)dialog.AcceptButton!;
+                    var back=(Button)dialog.CancelButton!;
+                    var reset=dialog.Controls.OfType<CommandButton>().Single(b=>b.Text=="По умолчанию");
+                    Check(fields.Length==3 && fields.All(f=>f.Enabled==current.ShortDxf) &&
+                        toggle.Checked==current.ShortDxf && apply.Right<=back.Left && reset.Right<=apply.Left &&
+                        sample.Bottom<apply.Top && dialog.Controls.Cast<Control>().Where(c=>c.Visible).All(c=>
+                            dialog.ClientRectangle.Contains(c.Bounds) && !dialog.Controls.Cast<Control>().Any(b=>
+                                b!=c && b.Visible && b.Bounds.IntersectsWith(c.Bounds))),
+                        "Naming dialog bounds, controls and enabled state");
+                    var stainless=fields.Single(t=>t.AccessibleName!.Contains("08Х18Н10"));
+                    if (cancel)
+                    {
+                        Check(stainless.Text=="inox" && sample.Text.Contains("inox"),"Saved alias on reopen");
+                        reset.PerformClick();
+                        Check(!toggle.Checked && !stainless.Enabled && stainless.Text=="нерж" &&
+                            sample.Text.Contains("08Х18Н10") && apply.Enabled,"Reset naming settings");
+                        back.PerformClick();
+                        return;
+                    }
+                    typeof(CheckBox).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!
+                        .Invoke(toggle,new object[]{EventArgs.Empty});
+                    Check(fields.All(f=>f.Enabled) && sample.Text.Contains("нерж") && sample.Text.Contains("черняга") &&
+                        sample.Text.Contains("чечевица") && sample.Lines.Last().Contains("Ст3") &&
+                        sample.Lines.Last().EndsWith(".igs"),"Live preview for three DXF classes and original IGES");
+                    stainless.Text=new string('А',500);
+                    Check(sample.ScrollBars==ScrollBars.Vertical,"Allow long previews to scroll");
+                    stainless.Text="каталог/имя";
+                    Check(!apply.Enabled && sample.TextLength==0,"Invalid alias may not introduce a path");
+                    stainless.Text="inox";
+                    Check(apply.Enabled && sample.Text.Contains("inox") && sample.ScrollBars==ScrollBars.None,
+                        "Recover valid preview without an idle scrollbar");
+                    apply.PerformClick();
+                }
+                catch (Exception ex) { problem=ex;dialog.DialogResult=DialogResult.Cancel; }
+            };
+            timer.Start();
+            var result=ProductionDialog.EditNaming(owner,current,new ProductionOptions());
+            if (problem!=null) throw problem;
+            return result;
+        }
+        var first=Edit(ExportNaming.Default,false);
+        Check(first.ShortDxf && first.Aliases.Stainless=="inox" && Edit(first,true)==first,
+            "Cancel discards draft aliases");
     }
 
     private static void CheckMirrorReview(ComponentRow product, ComponentRow part)

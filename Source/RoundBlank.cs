@@ -45,7 +45,8 @@ internal sealed class RoundBlank
 
     // Slice at every change of radius. The sum of signed frusta must match
     // the original B-rep volume BEFORE any machining allowance is restored.
-    internal static RoundBlank? Analyze(IReadOnlyList<Wall> walls, double[] planes, double? m3, bool allowPlain=false)
+    internal static RoundBlank? Analyze(IReadOnlyList<Wall> walls, double[] planes, double? m3,
+        bool allowPlain=false, double[]? planeAreas=null)
     {
         if (m3 is not > 0 || planes.Length < 2 || walls.Count == 0 || walls.Count > 512 ||
             planes.Any(z => !Finite(z)) || walls.Any(w => !Finite(w.X) || !Finite(w.Y) ||
@@ -64,14 +65,15 @@ internal sealed class RoundBlank
         for (int i=1;i<cuts.Length;i++)
         {
             double a=cuts[i-1], b=cuts[i];
-            var active=walls.Where(w=>w.A<=a && w.B>=b).OrderByDescending(w=>w.Radius((a+b)/2)).ToArray();
-            if (active.Length==0 || b-a<=Eps) return null;
+            var active=walls.Where(w=>w.A<=a && w.B>=b).OrderByDescending(w=>w.Radius((a+b)/2)).ToList();
+            if (active.Count==0 || b-a<=Eps) return null;
             var outside=active[0];
             if (outside.Distance(axis)>Eps || !ValidEnd(outside,true)) return null;
             volume+=outside.Volume(a,b);
             outer=Math.Max(outer,Math.Max(outside.Radius(a),outside.Radius(b)));
+            if (allowPlain && planeAreas!=null && !AccountForGrooves(active,a,b)) return null;
             Wall? inside=null;
-            for (int j=1;j<active.Length;j++)
+            for (int j=1;j<active.Count;j++)
             {
                 var h=active[j];
                 if (!ValidEnd(h,false) || h.Distance(axis)+h.Radius(a)>=outside.Radius(a)-Eps ||
@@ -112,6 +114,39 @@ internal sealed class RoundBlank
         }
         if (!profile.Flat.Closed) return null;
         return new RoundBlank(depth,outer*2,cones,openings.Count+(bore>0 ? 1 : 0),levels.Length>2,profile);
+
+        // In a radial section each concentric pair after the outside bounds
+        // an annular void. An unpaired innermost wall is the central bore.
+        // Remove only confirmed blind grooves from the list of through cuts.
+        bool AccountForGrooves(List<Wall> active, double a, double b)
+        {
+            var rings=active.Skip(1).Where(w=>w.Distance(axis)<=Eps).ToArray();
+            for (int i=0;i+1<rings.Length;i+=2)
+            {
+                var high=rings[i];
+                var low=rings[i+1];
+                if (high.Cone || low.Cone || high.A!=low.A || high.B!=low.B ||
+                    high.R<=low.R+Eps || (high.A==levels.First())==(high.B==levels.Last())) return false;
+                double floor=high.A==levels.First() ? high.B : high.A;
+                double area=Math.PI*(high.R*high.R-low.R*low.R);
+                if (planeAreas==null || planeAreas.Length!=planes.Length ||
+                    !Enumerable.Range(0,planes.Length).Any(k=>planes[k]==floor &&
+                        Math.Abs(planeAreas[k]-area)<=Math.Max(.00001,area*1e-7))) return false;
+                active.Remove(high);
+                active.Remove(low);
+                // Keep the entire groove clear of the bore, rim and bolt holes,
+                // including the ends of any chamfer in this slice.
+                foreach (var w in active)
+                {
+                    double d=w.Distance(axis);
+                    double min=Math.Min(w.Radius(a),w.Radius(b)), max=Math.Max(w.Radius(a),w.Radius(b));
+                    if (d<=Eps ? min<=high.R+Eps && max>=low.R-Eps :
+                        d-max<=high.R+Eps && d+max>=low.R-Eps) return false;
+                }
+                volume-=high.Volume(a,b)-low.Volume(a,b);
+            }
+            return true;
+        }
 
         bool ValidEnd(Wall w, bool external)
         {

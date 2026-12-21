@@ -91,21 +91,22 @@ internal sealed class ProductMaterial
         return null;
     }
 
-    private ProductMaterial(string raw,double depth)
+    private ProductMaterial(string raw,double depth,bool bent)
     {
         string token=Regex.Replace(raw.Replace("$d"," ").Replace("$","").Replace(';',' '),@"\s+"," ").Trim();
         string shortName=Standard.Replace(token,"").Trim();
         Grade=shortName.Length>0 ? shortName : token;
         MeasuredSheet=Sheet=true;
+        if (bent) Stock="Лист "+Mm(depth);
         Thickness=depth;
         StockKey="КОНТУР|"+token.ToUpperInvariant()+"|"+depth.ToString("R",CultureInfo.InvariantCulture);
     }
 
-    internal ProductMaterial Measured(string material,double depth)
+    internal ProductMaterial Measured(string material,double depth,bool bent=false)
     {
         if (!FlatCandidate || !(depth>0 && depth<double.PositiveInfinity))
             throw new UserInputException("Не подтверждён материал плоской детали.");
-        return new ProductMaterial(material,depth);
+        return new ProductMaterial(material,depth,bent);
     }
 
     // An occurrence may store the stock fraction as plain text even when its

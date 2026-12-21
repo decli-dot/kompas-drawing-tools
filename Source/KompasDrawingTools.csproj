@@ -13,7 +13,7 @@
     <AssemblyTitle>Инструменты для КОМПАС-3D</AssemblyTitle>
     <Deterministic>true</Deterministic>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Source</PathMap>
-    <Version>0.11.1</Version>
+    <Version>0.11.5</Version>
     <Authors>Павел П.</Authors>
     <Company>Павел П.</Company>
   </PropertyGroup>

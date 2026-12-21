@@ -5,22 +5,24 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.1/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.1/KompasDrawingTools-0.11.1-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.5/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.5/KompasDrawingTools-0.11.5-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.11.1"><strong>Версия 0.11.1</strong></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.11.5"><strong>Версия 0.11.5</strong></a>
   &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; .NET Framework 4.8 &nbsp; · &nbsp; <a href="#первый-запуск">Первый запуск</a>
 </p>
 
-## Новое в 0.11.1
+## Новое в 0.11.5
 
-**[Зеркальные вставки](docs/assembly.md#защита-исходных-моделей)** · Обычные и отражённые вхождения одного исполнения с неизменным обозначением, пустым кодом документа и одинаковыми свойствами теперь учитываются вместе. Например, для двух обычных и двух отражённых вставок программа создаёт один DXF с пометкой «4 шт.».
+**[Имена файлов DXF](docs/assembly.md#имена-файлов-выгрузки)** · В настройках выгрузки можно задать короткие названия материалов для деталей и листов раскроя. Например, вместо «08Х18Н10 (AISI 304)» в имени файла появится «нерж». В отчёте останется полная марка.
 
-**[Проверка изделия](docs/assembly.md#проверка-и-документы-для-производства)** · Для подтверждённых зеркальных исполнений с разными обозначениями программа создаёт отдельные DXF без лишнего предупреждения. Если исполнение определить не удалось, программа сообщает об этом и пропускает выгрузку этой позиции.
+**[Раскрой труб](docs/assembly.md#материал-исполнения)** · Если труба унаследовала материал сборки, программа проверяет профиль из библиотеки «Металлоконструкции». Когда сечение, марка и длина подтверждены, отрезок попадает в раскрой с маркой из профиля.
 
-[Все изменения версии 0.11.1](CHANGELOG.md)
+**[Контуры заготовок](docs/assembly.md#фланцы-и-припуски)** · Исправлены развёртки с лишними линиями обратной стороны и обработка односторонних фасок. У фланцев программа отличает глухую кольцевую проточку от сквозного выреза.
+
+[Все изменения версии 0.11.5](CHANGELOG.md)
 
 ## Проверка сборки
 

@@ -389,6 +389,7 @@ internal sealed partial class AssemblyPage
             Message($"Раскрой · {plan.Sheets} лист. · "+(window.Autosaved ? "создана автокопия" : "правки только в памяти"));
         if (decision!=DialogResult.OK || Target(data) is not string target) return;
         int? sheetNumber=window.RequestedSheet;
+        var naming=production.Naming;
         Run("Сверка состава перед выгрузкой раскроя…",token=>
         {
             var session = preview.Worker.Connect();
@@ -398,7 +399,7 @@ internal sealed partial class AssemblyPage
             Post(()=>Message(sheetNumber is int n ? $"Выгрузка листа № {n} в DXF…" :
                 $"Выгрузка раскроя в DXF · листов {plan.Sheets}…"));
             var result=new ProductionBatch(data.Product);
-            result.WritePreview(target,plan,token,sheetNumber,()=>session.CheckOutputSources(data,token));
+            result.WritePreview(target,plan,token,sheetNumber,()=>session.CheckOutputSources(data,token),naming);
             return result.Output;
         },result=>{ log.Clear(); ClearIssues(); CompleteFiles(result); });
     }
@@ -446,6 +447,7 @@ internal sealed partial class AssemblyPage
         bool check = output == null || output.Report;
         var options = CurrentOptions(data);
         var parameters = output ?? new ProductionOptions();
+        parameters.Naming=production.Naming;
         parameters.Formats=production.Formats;
         parameters.SheetGap=production.SheetGap;
         parameters.UseCutouts=production.UseCutouts;
@@ -467,7 +469,7 @@ internal sealed partial class AssemblyPage
             // Include unavailable leaf sheets in a full preview so that
             // the user can see which blanks could not be placed.
             options = options.Where(p => (selected.Count == 0 || selected.Contains(p.Key)) &&
-                (p.Key.CanDxf || parameters.Workbook && p.Key.CanIges ||
+                (p.Key.CanDxf || parameters.Workbook && (p.Key.CanIges || p.Key.CuttingTube!=null) ||
                  previewLayout && !parameters.Subset && p.Key.IsItem && p.Key.Spec.Sheet))
                 .ToDictionary(p=>p.Key,p=>p.Value);
             if (options.Count == 0) { Message(previewLayout ? "Нет листовых деталей для предпросмотра." :

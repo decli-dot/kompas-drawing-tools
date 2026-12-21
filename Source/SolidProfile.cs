@@ -60,7 +60,8 @@ internal sealed class SolidProfile
     private static bool Near(double actual, double expected) =>
         Math.Abs(actual - expected) <= Math.Max(1e-6, Math.Abs(expected) * 1e-7);
 
-    internal string Check(SolidProfile back, double frontArea, double backArea, double depth, double? m3)
+    internal string Check(SolidProfile back, double frontArea, double backArea, double depth, double? m3,
+        double? singlePartM3 = null)
     {
         if (edges.Count == 0 || !Flat.Closed || !back.Flat.Closed) return "Разомкнут контур грани";
         if (Key != back.Key) return "Контуры противоположных граней различаются. Проверьте сквозные отверстия";
@@ -68,7 +69,11 @@ internal sealed class SolidProfile
         if (FlatArea.Measure(Flat, rings) is not double area || rings.Count(r => !r.Hole) != 1 ||
             !Near(area * 1e6, frontArea) || !Near(area * 1e6, backArea))
             return "Площадь контура не совпадает с площадью граней";
-        if (m3 is not double volume || !Near(volume * 1e9, frontArea * depth))
+        // Both caps and their contours must agree first. Preview and export
+        // always recheck the selected M3D body without the occurrence fallback.
+        double expected = frontArea * depth;
+        if (m3 is not (> 0 and < double.PositiveInfinity) ||
+            !Near(m3.Value * 1e9, expected) && !(singlePartM3 is double part && Near(part * 1e9, expected)))
             return "Объём тела не подтверждает постоянную толщину";
         return "";
     }

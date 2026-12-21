@@ -6,8 +6,99 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckUnspecifiedTube()
+    {
+        SolidProfile End(double x)
+        {
+            var face=new SolidProfile();
+            face.Circle((0,0),13.45);
+            face.Circle((x,0),10.45);
+            return face;
+        }
+        double ring=Math.PI*(13.45*13.45-10.45*10.45);
+        var tube=StockChecks.MeasureTube(End(0),End(0),ring,ring,5860);
+        string issue=StockChecks.MissingTubeStock(tube!.Value,5860);
+        Check(issue.Contains("26,9 × 3") && issue.Contains("5860") &&
+            StockChecks.MeasureTube(End(0),End(1),ring,ring,5860)==null &&
+            StockChecks.MeasureTube(End(1),End(1),ring,ring,5860)==null &&
+            StockChecks.MeasureTube(End(0),End(0),ring,ring+2,5860)==null &&
+            StockChecks.MeasureTube(End(0),End(0),ring,ring,4)==null,
+            "Only two matching annular ends can identify possible tube stock");
+        var row=new ComponentRow { Kind=ComponentKind.Body,Name="Тело 91", Material="Сталь 10",
+            CreatedByEasySteel=true,Quantity=4,MissingTubeStock=issue };
+        var item=new ProductionItem(row);
+        var plan=StockPlan.Make(new[]{item},new[]{row},new ProductionOptions(),default);
+        Check(!row.CanIges && row.Material=="Сталь 10" && row.Marking=="" && item.Issues.Contains(issue) &&
+            plan.Missed==4 && plan.Bars==0,"Do not silently omit tubes or borrow another embodiment's stock");
+    }
+
+    private static void CheckInheritedTubes()
+    {
+        const string pipe=" Труба (бесшовная горячедеформированная) ГОСТ 8732-78";
+        const string grade="Сталь 08Х18Н10 ГОСТ 5632-2014";
+        const string inherited="Сталь 10 ГОСТ 1050-2013";
+        const string section="@13026,9x3";
+        TubeStock? Read(string size=section,string steel=grade,string length="5860",bool source=true) =>
+            TubeStock.FromProfile(source,pipe,size,steel,length);
+        var stock=Read()!;
+        Check(stock.Matches(26.9,3) && !stock.Matches(26,3) && !stock.Matches(26.9,2) &&
+            stock.Spec.Grade=="08Х18Н10" && stock.Spec.Stock=="Труба 26,9х3" &&
+            stock.Material.Contains("ГОСТ 8732-78") && stock.Material.Contains("ГОСТ 5632-2014"),
+            "Inherited tube stock must preserve both standards and decode the diameter glyph");
+        Check(Read(source:false)==null && Read(steel:"")==null && Read(steel:"ГОСТ 5632-2014")==null &&
+            Read("26,9x30")==null && Read("жесть")==null && Read(length:"не задано")==null &&
+            TubeStock.FromProfile(true,"Швеллер",section,grade,"5860")==null &&
+            Read("Ø26.9×3",length:"5,86 м")!.Matches(26.9,3) &&
+            Read("50х50х3")!.Spec.ProfileSection==(50,50),
+            "Require inherited material, a tube profile, plausible section and actual grade");
+
+        ComponentRow Body(int index) => new() { Kind=ComponentKind.Body,Name="Тело "+index,
+            BodyId=index-1,CreatedByEasySteel=true,Material=inherited,Embodiment=1,MissingTubeStock="Нет проката",
+            Amount=new MaterialAmount(17.5,.0022,7856) };
+        var other=Body(91);
+        stock.Confirm(other,5859);
+        Check(other.CuttingTube==null && other.MissingTubeStock!="","Different measured length must prevent substitution");
+        other.CreatedByEasySteel=false;
+        stock.Confirm(other,5860);
+        Check(other.CuttingTube==null,"Generic solids must never acquire steel library stock");
+        var batch=new ProductionBatch(new ComponentRow { Kind=ComponentKind.Product });
+        int index=91;
+        foreach(int mm in new[]{5860,5860,5860,5860,5123,4821,4821,4821})
+        {
+            var r=Body(index++);
+            string sourceKey=r.SourceKey;
+            Read(length:mm.ToString())!.Confirm(r,mm);
+            var item=new ProductionItem(r);
+            batch.Items.Add(item);
+            Check(r.Material==inherited && r.SourceKey==sourceKey && !r.CanIges && r.Marking=="" &&
+                !r.NoDrawing && r.Amount.DensityKgM3==7856 && r.MissingTubeStock=="" && item.Millimeters==mm &&
+                item.Issues.Ordered().Count(i=>i.Level==IssueLevel.Warning && i.Text.Contains(inherited) &&
+                    i.Text.Contains("08Х18Н10"))==1 && item.Issues.Contains("Нет обозначения"),
+                "The original model, marking, format and IGES eligibility must not change");
+        }
+        batch.PlanStock(new ProductionOptions(),default);
+        var group=batch.Plan!.Groups.Single();
+        var reports=new ProductionReports(batch,default);
+        Check(batch.Plan.Missed==0 && group.Bars.Count==8 && group.Pieces==8 &&
+            group.Bars.SelectMany(b=>b.Cuts).Sum(i=>i.Millimeters)==43026 &&
+            reports.Blanks.All(l=>l.Material.Contains("08Х18Н10") && l.MassKg==null &&
+                l.Kind==BlankKind.RoundTube && reports.Locations[l].Count==1),
+            "Place all eight cuts and never assign the assembly density to stainless stock");
+        var duplicate=Body(91);
+        Read(steel:"Сталь 12Х18Н10Т")!.Confirm(duplicate,5860);
+        Check(duplicate.Key!=batch.Items[0].Row.Key,"Keep body rows separate when profile grade differs");
+        var direct=new ComponentRow {Kind=ComponentKind.Body,CreatedByEasySteel=true,TubeLengthMm=94,
+            Material="Труба$d26,9x3 ГОСТ 8732-78;08Х18Н10(AISI 304) ГОСТ 8731-74$"};
+        batch.Items.Add(new ProductionItem(direct));
+        batch.PlanStock(new ProductionOptions(),default);
+        Check(batch.Plan.Groups.Count==2 && batch.Plan.Groups.Single(g=>g.Name.Contains("8731-74")).Pieces==1 &&
+            direct.CanIges && direct.CuttingTube==null,"Keep the directly assigned tube and its standard separate");
+    }
+
     private static void CheckStockPlan(string folder)
     {
+        CheckUnspecifiedTube();
+        CheckInheritedTubes();
         CheckLayoutFiles(folder);
         const string standard=" ГОСТ 19903-2015 08Х18Н10(AISI 304) ГОСТ 5582-75";
         const string known="Лист 1,5х1500х3000"+standard;
