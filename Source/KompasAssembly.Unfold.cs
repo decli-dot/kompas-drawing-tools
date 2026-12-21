@@ -105,11 +105,13 @@ internal sealed partial class KompasAssembly
             }
             using var geometry = As(view, "IDrawingContainer");
             dxf = ReadCurves(geometry);
-            if (!dxf.Closed && dxf.HasSplines)
+            if (!dxf.Closed && dxf.HasFreeformSplines)
                 dxf = ReadCurves(geometry, splines);
             // Pick the same side for the viewer, DXF, FRW and stock layouts, even without annotations.
             {
                 using var model = As(doc, "IKompasDocument3D");
+                if (body == null && splines.Count == 0 && dxf.HasBranches)
+                    dxf = CheckChamferLines(projection, model, part, dxf);
                 foreach (var line in dxf.Geometry.Where(c => c.Style == CuttingDxf.Fold))
                 {
                     try { bends.Add(LocateBend(projection, model, line.Points, row.ModelThickness)); }
@@ -118,7 +120,10 @@ internal sealed partial class KompasAssembly
             }
         }
         finally { CloseHidden(drawing, doc); }
-        if (splines.Count > 0)
+        int gaps = dxf.GapCount;
+        bool missingBendEdge = splines.Count == 0 && gaps > 0 && gaps <= 2*bends.Count &&
+            bends.Count == dxf.Geometry.Count(c => c.Style == CuttingDxf.Fold);
+        if (splines.Count > 0 || missingBendEdge)
         {
             using var embodiment = versions.RequireObject("CurrentEmbodiment");
             // The view mirrors Y for a left-handed embodiment. Its math
@@ -126,6 +131,9 @@ internal sealed partial class KompasAssembly
             if (embodiment.GetBool("LeftHandedCS"))
                 for (int i = 4; i < 7; i++) matrix[i] = -matrix[i];
             ReadFlatEdges(doc, parameters, matrix, dxf, splines, bodyId);
+            if (missingBendEdge) result.Notes.Add(gaps == 1
+                ? "Кромка у оси гиба подтверждена по развёрнутому телу."
+                : $"Кромки у осей гибов подтверждены по развёрнутому телу ({gaps}).");
         }
         dxf = PreferInward(dxf,result);
         if (angles)
@@ -200,7 +208,7 @@ internal sealed partial class KompasAssembly
     private CuttingDxf ReadCurves(ComDispatch geometry, List<double[]>? deferred = null)
     {
         var dxf = new CuttingDxf();
-        foreach (string collection in new[] { "Ellipses", "EllipseArcs", "Beziers", "NurbsesByPoints",
+        foreach (string collection in new[] { "Ellipses", "Beziers", "NurbsesByPoints",
                      "PolyLines2D", "DrawingContours", "ConicCurves", "MacroObjects", "Rectangles", "RegularPolygons" })
         {
             using var curves = geometry.RequireObject(collection);
@@ -208,7 +216,7 @@ internal sealed partial class KompasAssembly
                 throw new UserInputException("На развёртке есть неподдерживаемые кривые (" + collection + ").");
         }
 
-        foreach (string collection in new[] { "LineSegments", "Arcs", "Circles", "Nurbses" })
+        foreach (string collection in new[] { "LineSegments", "Arcs", "Circles", "EllipseArcs", "Nurbses" })
         {
             using var source = geometry.RequireObject(collection);
             using var curves = As(source, "I" + collection);
@@ -225,6 +233,9 @@ internal sealed partial class KompasAssembly
                 else if (collection == "LineSegments") dxf.Line(Value("X1"), Value("Y1"), Value("X2"), Value("Y2"));
                 else if (collection == "Arcs")
                     dxf.Arc(Value("Xc"), Value("Yc"), Value("Radius"), Value("Angle1"), Value("Angle2"), curve.GetBool("Direction"));
+                else if (collection == "EllipseArcs")
+                    dxf.EllipseArc((double)curve.GetById(1, "Xc")!, Value("Yc"), Value("SemiAxisA"), Value("SemiAxisB"),
+                        Value("Angle"), Value("T1"), Value("T2"), curve.GetBool("Direction"));
                 else if (collection == "Nurbses")
                 {
                     using var points = new ComDispatch.OutValue();
@@ -238,11 +249,80 @@ internal sealed partial class KompasAssembly
                     else deferred.Add(xy);
                 }
                 else
-                    // Xc in ICircle has a Cyrillic 'с' in the v23 dispatch table.
+                    // ICircle and IEllipseArc use a Cyrillic 'с' in Xc in the v23 dispatch table.
                     dxf.Circle((double)curve.GetById(1, "Xc")!, Value("Yc"), Value("Radius"));
             }
         }
         return dxf;
+    }
+
+    // FindFace works on the original associative view. A visible chamfer
+    // still bounds the blank when one side of its projected line is empty.
+    private HashSet<int> ActiveChamfers(ComDispatch part)
+    {
+        using var container = As(part,"IModelContainer");
+        using var operations = container.RequireObject("Chamfers");
+        var chamfers = new HashSet<int>();
+        for (int i=0; i<operations.GetInt("Count"); i++)
+        {
+            using var operation = operations.RequireObject("Item",i);
+            using var feature = As(operation,"IFeature7");
+            if (!feature.GetBool("Excluded") && !feature.GetBool("IsRollBacked") && feature.GetBool("Valid"))
+                chamfers.Add(operation.GetInt("Reference"));
+        }
+        return chamfers;
+    }
+
+    private CuttingDxf CheckChamferLines(ComDispatch projection, ComDispatch model, ComDispatch part, CuttingDxf flat)
+    {
+        var chamfers = ActiveChamfers(part);
+        if (chamfers.Count == 0) return flat;
+
+        bool Chamfer(ComDispatch item)
+        {
+            using var face = As(item,"IFace");
+            using var owner = face.GetObject("Owner");
+            if (owner == null) return false;
+            using var operation = As(owner,"IModelObject");
+            return chamfers.Contains(operation.GetInt("Reference"));
+        }
+        return flat.FilterChamfers((x1,y1,x2,y2) =>
+        {
+            using var left = projection.Call("FindFace",x1,y1,model) as ComDispatch;
+            if (left == null) return false;
+            using var right = projection.Call("FindFace",x2,y2,model) as ComDispatch;
+            return right != null && (Chamfer(left) || Chamfer(right));
+        });
+    }
+
+    // Work in model coordinates on the actual trimmed edge, not the preview
+    // polyline. The first pole supplies the depth in the unfold plane.
+    private static (double X,double Y) BendEndOn(CuttingDxf flat, ComDispatch curve,
+        double[] matrix, double[] xyz, double[] xy)
+    {
+        var view = new PlateBlank.Plane(0,matrix);
+        (double X,double Y)? match = null;
+        foreach (var axis in flat.Geometry.Where(c => c.Style == CuttingDxf.Fold))
+        for (int i=0;i<4;i+=2)
+        {
+            double x=axis.Points[i], y=axis.Points[i+1];
+            bool Near(double a,double b) => Math.Abs(x-a)<1e-5 && Math.Abs(y-b)<1e-5;
+            if (Near(xy[0],xy[1]) || Near(xy[xy.Length-2],xy.Last())) continue;
+            double Coordinate(int j) => xyz[j]+(x-xy[0])*matrix[j]+(y-xy[1])*matrix[4+j];
+            using var t = new ComDispatch.OutDouble();
+            if (!Convert.ToBoolean(curve.Call("NearPointProjection", Coordinate(0), Coordinate(1), Coordinate(2), t, false)) ||
+                t.Value <= curve.Get<double>("ParamMin") || t.Value >= curve.Get<double>("ParamMax")) continue;
+            using var a = new ComDispatch.OutDouble();
+            using var b = new ComDispatch.OutDouble();
+            using var c = new ComDispatch.OutDouble();
+            if (!Convert.ToBoolean(curve.Call("GetPoint",t.Value,a,b,c))) continue;
+            var p = view.Project(a.Value,b.Value,c.Value);
+            if (!Near(p.X,p.Y)) continue;
+            if (match != null)
+                throw new UserInputException("Кромке развёртки соответствуют несколько концов осей гиба.");
+            match = (x,y);
+        }
+        return match ?? throw new UserInputException("Ось гиба не совпадает с кромкой развёрнутого тела.");
     }
 
     // At a bend relief v23 sometimes projects splines from both skins, or
@@ -258,15 +338,19 @@ internal sealed partial class KompasAssembly
             throw new UserInputException("Не удалось проверить рёбра развёртки.");
         using var top = model.RequireObject("TopPart");
         using var feature = As(top, "IFeature7");
-        double Project(double[] xyz, int offset, int axis) =>
-            xyz[offset] * matrix[axis] + xyz[offset + 1] * matrix[axis + 1] + xyz[offset + 2] * matrix[axis + 2];
+        bool missing = deferred.Count == 0;
+        var candidates = new List<(CuttingDxf.Curve Edge, (double X,double Y) BendEnd)>();
+        // The view placement includes an origin as well as direction axes.
+        // Apply translation to points only, never to a face normal.
+        var view = new PlateBlank.Plane(0,matrix);
         foreach (var item in Objects(feature.Get<object>("ModelObjects", 6)))
         {
             using var face = As(item, "IFace");
             if (!face.GetBool("IsPlanar") || !MatchesBody(face, bodyId)) continue;
             using var surface = face.RequireObject("MathSurface");
             var plane = Matrix(surface);
-            double normal = Project(plane, 8, 8) * (face.GetBool("NormalOrientation") ? 1 : -1);
+            double normal = (plane[8]*matrix[8]+plane[9]*matrix[9]+plane[10]*matrix[10]) *
+                (face.GetBool("NormalOrientation") ? 1 : -1);
             if (normal < 1 - 1e-9) continue;
             foreach (var obj in Objects(face.Get<object>("LimitingEdges")))
             {
@@ -285,15 +369,26 @@ internal sealed partial class KompasAssembly
                 var xy = new double[xyz.Length / 3 * 2];
                 for (int i = 0; i < xyz.Length / 3; i++)
                 {
-                    xy[2 * i] = Project(xyz, 3 * i, 0);
-                    xy[2 * i + 1] = Project(xyz, 3 * i, 4);
+                    var p = view.Project(xyz[3*i],xyz[3*i+1],xyz[3*i+2]);
+                    xy[2*i] = p.X;
+                    xy[2*i+1] = p.Y;
                 }
                 if (!dxf.OpenEnd(xy[0], xy[1]) || !dxf.OpenEnd(xy[xy.Length - 2], xy.Last())) continue;
-                dxf.Spline(xy, w, u);
-                deferred.RemoveAll(other => SharedEnd(xy, other));
+                if (missing)
+                {
+                    if (dxf.Connection((xy[0],xy[1])) == dxf.Connection((xy[xy.Length-2],xy.Last()))) continue;
+                    var bendEnd = BendEndOn(dxf,curve,matrix,xyz,xy);
+                    candidates.Add((new CuttingDxf.Curve("SPLINE",CuttingDxf.Cut,xy,w,u),bendEnd));
+                }
+                else
+                {
+                    dxf.Spline(xy, w, u);
+                    deferred.RemoveAll(other => SharedEnd(xy, other));
+                }
             }
         }
-        if (deferred.Count != 0 || !dxf.HasSplines)
+        if (missing) dxf.RestoreBendEdges(candidates);
+        if (deferred.Count != 0 || !dxf.HasFreeformSplines)
             throw new UserInputException("Не удалось сопоставить сплайны с рёбрами развёртки.");
     }
 

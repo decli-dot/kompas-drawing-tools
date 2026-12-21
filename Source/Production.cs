@@ -63,7 +63,7 @@ internal sealed class ProductionItem
     internal string Geometry = "";
     internal string? VerifiedTube;
     internal ExportOptions LayoutOptions;
-    internal readonly List<string> Issues = new();
+    internal readonly ReviewIssues Issues = new();
     internal ExportResult? Layout;
     internal double? Area, OutsideArea, ProfileSectionMm2;
     internal ComponentRow? VerifiedStock;
@@ -82,20 +82,24 @@ internal sealed class ProductionItem
     }
 
     // Available immediately after reading the composition, before inspecting geometry.
-    internal static IEnumerable<string> ModelIssues(ComponentRow row)
+    internal static IEnumerable<ReviewIssue> ModelIssues(ComponentRow row)
     {
-        if (row.ReportProblem) yield return row.Problem;
+        if (row.ReportProblem) yield return new(row.Problem,IssueLevel.Error);
         var purchase = row.PurchaseIssue;
-        if (purchase.Length != 0) yield return purchase;
+        if (purchase.Length != 0) yield return new(purchase);
         if (row.Purchased || row.Section == SpecificationSection.Materials || row.Problem.Length != 0) yield break;
         var warning = row.Warning;
-        if (warning.Length != 0 && purchase.Length == 0) yield return warning;
+        if (warning.Length != 0 && purchase.Length == 0) yield return ModelNotice(row,warning);
         if (!row.IsItem) yield break;
-        foreach (var issue in StockChecks.Issues(row)) yield return issue;
-        if (row.Material.Length == 0) yield return "Не задан материал";
-        if (row.ExportMarking.Length == 0) yield return "Нет обозначения";
-        if (row.Spec.Sheet && !row.BaseDxf && row.FlatIssue == "") yield return "Нет листовой геометрии для развёртки";
+        foreach (var issue in StockChecks.Findings(row)) yield return issue;
+        if (row.Material.Length == 0) yield return new("Не задан материал");
+        if (row.ExportMarking.Length == 0) yield return new("Нет обозначения");
+        if (row.Spec.Sheet && !row.BaseDxf && row.FlatIssue == "") yield return new("Нет листовой геометрии для развёртки",IssueLevel.Error);
     }
+
+    internal static ReviewIssue ModelNotice(ComponentRow row,string text) => new(text,
+        text == StockChecks.SourceNotice ? IssueLevel.Recommendation :
+        row.FlatIssue.Length != 0 && text == row.FlatIssue ? IssueLevel.Error : IssueLevel.Warning);
 
     internal void SetLayout(ExportResult result)
     {
@@ -103,11 +107,11 @@ internal sealed class ProductionItem
         var flat = result.Preview!;
         Contours.Clear();
         Area = FlatArea.Measure(flat,Contours,out OutsideArea);
-        Issues.AddRange(result.Warnings.Except(Issues));
-        if (!Area.HasValue) Issues.Add("Не удалось определить площадь по замкнутым контурам");
-        Issues.AddRange(result.CheckBends(Row).Except(Issues));
+        Issues.AddRange(result.Warnings);
+        if (!Area.HasValue) Issues.Add("Не удалось определить площадь по замкнутым контурам",IssueLevel.Error);
+        Issues.AddRange(result.CheckSheet(Row));
         if (flat.Geometry.Any(c => c.Marking) && FlatArea.MarkIntersects(flat))
-            Issues.Add("Маркировка пересекает контур или гиб");
+            Issues.Add("Маркировка пересекает контур или гиб",IssueLevel.Error);
     }
 }
 
@@ -131,6 +135,23 @@ internal sealed class ProductionBatch
         foreach (var note in Plan.Notes.Where(n=>n.Omitted && !n.Item.Issues.Contains(n.Note))) note.Item.Issues.Add(note.Note);
     }
 
+    // One entry per position, including stock advice that does not prevent placement.
+    internal IEnumerable<(ProductionItem Item, ReviewIssue[] Issues)> Review()
+    {
+        var notes = Plan?.Notes.Where(n=>!n.Omitted).ToLookup(n=>n.Item,n=>n.Finding);
+        foreach (var item in Items)
+        {
+            if (notes == null || !notes.Contains(item)) yield return (item,item.Issues.Ordered());
+            else
+            {
+                var list = new ReviewIssues();
+                list.AddRange(item.Issues.Ordered());
+                list.AddRange(notes[item]);
+                yield return (item,list.Ordered());
+            }
+        }
+    }
+
     internal void CheckDuplicates()
     {
         var known = Items.Where(i => i.Row.IsItem && i.Geometry.Length > 0 && i.Row.ExportMarking.Length > 0).ToArray();
@@ -142,7 +163,7 @@ internal sealed class ProductionBatch
             foreach (var item in group)
                 item.Issues.Add("Одинаковое обозначение, разная геометрия · " +
                     string.Join(", ", group.Where(i => Shape(i) != Shape(item))
-                        .Select(i => i.Row.Description).Distinct().Take(5)));
+                        .Select(i => i.Row.Description).Distinct().Take(5)),IssueLevel.Error);
         }
         var sheets = Items.Where(i => i.Layout?.Preview != null && i.Row.ExportMarking.Length > 0 &&
             i.Row.Spec.StockKey.Length > 0 && i.Row.Spec.Thickness.HasValue && i.Row.Spec.Grade.Length > 0);
@@ -159,14 +180,22 @@ internal sealed class ProductionBatch
         foreach (var item in group)
         {
             var others = group.Where(i => !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase));
-            foreach (var matches in others.GroupBy(i => i.Row.Embodiment != item.Row.Embodiment &&
-                string.Equals(i.Row.FileName, item.Row.FileName, StringComparison.OrdinalIgnoreCase) &&
-                FlatComparison.Mirrored(item.Layout?.Preview, i.Layout?.Preview)))
+            string Reason(ProductionItem other)
             {
-                string reason = matches.Key ? "Зеркальные исполнения · сохраняйте раздельно" :
-                    "Совпадает геометрия при разных обозначениях";
-                item.Issues.Add(reason + " · " + string.Join(", ", matches.Select(i => i.Row.Description).Distinct().Take(5)));
+                if (string.Equals(other.Row.FileName, item.Row.FileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (other.Row.Embodiment != item.Row.Embodiment &&
+                        FlatComparison.Mirrored(item.Layout?.Preview, other.Layout?.Preview))
+                        return "Зеркальные исполнения · сохраняйте раздельно";
+                    // A mesh in part coordinates omits the reflection of the insertion.
+                    if (item.Row.Occurrence is PartOccurrence a && other.Row.Occurrence is PartOccurrence b &&
+                        a.LeftHanded != b.LeftHanded)
+                        return "Зеркальное размещение · сохраняйте раздельно";
+                }
+                return "Совпадает геометрия при разных обозначениях";
             }
+            foreach (var matches in others.GroupBy(Reason))
+                item.Issues.Add(matches.Key + " · " + string.Join(", ", matches.Select(i => i.Row.Description).Distinct().Take(5)));
         }
     }
 
@@ -320,7 +349,7 @@ internal sealed partial class KompasAssembly
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    if (check) i.Issues.Add("Проверка геометрии · " + ex.Message);
+                    if (check) i.Issues.Add("Проверка геометрии · " + ex.Message,IssueLevel.Error);
                 }
             }
             try
@@ -346,7 +375,7 @@ internal sealed partial class KompasAssembly
                     row.Spec.Sheet && !row.Sheet && !row.BaseDxf && row.ModelThickness!=null))
                     InspectBlankStock(data,i,token);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add(ex.Message); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add(ex.Message,IssueLevel.Error); }
         }
         if (check)
         {
@@ -393,7 +422,12 @@ internal static class FlatArea
     private static double TwiceArea(CuttingDxf.Curve c, (double X,double Y)[] vertices)
     {
         var p = c.Points;
-        if (c.EllipseArea is double ellipse) return 2 * ellipse;
+        if (c.EllipseArea is double ellipse)
+        {
+            var first = vertices[0];
+            var last = vertices[vertices.Length-1];
+            return first.X*last.Y - first.Y*last.X + 2*ellipse;
+        }
         if (c.Kind == "CIRCLE") return 2*Math.PI*p[2]*p[2];
         if (c.Kind == "ARC")
         {

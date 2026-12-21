@@ -5,24 +5,24 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.10.0/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.10.0/KompasDrawingTools-0.10.0-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.0/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.0/KompasDrawingTools-0.11.0-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.10.0"><strong>Версия 0.10.0</strong></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.11.0"><strong>Версия 0.11.0</strong></a>
   &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; .NET Framework 4.8 &nbsp; · &nbsp; <a href="#первый-запуск">Первый запуск</a>
 </p>
 
-## Новое в 0.10.0
+## Новое в 0.11.0
 
-**[Технологическая проработка](docs/assembly.md)** · Откройте сборку A3D или отдельную деталь M3D. Для подходящей листовой детали получите DXF, для трубы — IGES. При несохранённых изменениях можно [прочитать сборку с диска](docs/assembly.md#защита-исходных-моделей) в отдельном экземпляре КОМПАСа.
+**[Проверка изделия](docs/assembly.md#проверка-и-документы-для-производства)** · Нажмите на счётчик ошибок, предупреждений или рекомендаций, чтобы увидеть соответствующие позиции. Участки листа с внутренним радиусом от R30 мм программа проверяет как вальцовку.
 
-**[Выгрузка и заготовки](docs/assembly.md#имена-файлов-выгрузки)** · Настройте папки, шаблон и длину имён файлов. В ведомость заготовок можно добавить комплектующие и пересчитать EURO-лайт в пластины.
+**[Развёртки и фаски](docs/assembly.md#файлы-выгрузки)** · Внутренние линии фасок можно скрыть для каждой детали. По умолчанию они показаны тонкими линиями. **В CAM исключите слой `CHAMFER` из резки.**
 
-**[Рамка технических требований](docs/drawings.md#проверка-записи)** · Оставьте программу открытой, чтобы она подогнала рамку над штампом при сохранении чертежа сразу после правки списка.
+**[Исполнения и материалы](docs/assembly.md#материал-исполнения)** · Программа различает зеркальные исполнения, учитывает материал вхождения и предупреждает о косом резе у профильной трубы БЧ.
 
-[Все изменения версии 0.10.0](CHANGELOG.md)
+[Все изменения версии 0.11.0](CHANGELOG.md)
 
 ## Проверка сборки
 
@@ -72,7 +72,7 @@
 
 | Результат | Что можно подготовить |
 | --- | --- |
-| [DXF и FRW](docs/assembly.md#файлы-выгрузки) | Развёртки 1:1 с направлением гибов и маркировкой. Углы 90° можно скрыть. |
+| [DXF и FRW](docs/assembly.md#файлы-выгрузки) | Развёртки 1:1 с направлением гибов и маркировкой. Углы 90° и внутренние линии фасок можно скрыть независимо друг от друга. |
 | [IGES](docs/assembly.md#фаски-и-резьбы-при-экспорте-iges) | Трубные заготовки с исключением фасок и резьбы. Перед выгрузкой можно сравнить геометрию с исходной моделью. |
 | [PDF](docs/assembly.md#проверка-и-документы-для-производства) | Карты гибов с эскизом, номерами гибов, углами и радиусами. |
 | [Excel](docs/assembly.md#отчёты-в-программе) | Ведомость заготовок с раскроем листов и труб или сводный отчёт для ПДО. |

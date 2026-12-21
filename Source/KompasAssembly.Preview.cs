@@ -101,6 +101,7 @@ internal sealed partial class KompasAssembly
             }
             using var feature = As(part, "IFeature7");
             if (part.GetInt("Reference") != item.PartReference ||
+                item.Occurrence is PartOccurrence occurrence && part.GetBool("LeftHandedCS") != occurrence.LeftHanded ||
                 Convert.ToInt64(feature.Get<object>("UpdateStamp")) != item.Stamp)
                 throw new UserInputException(changed);
             read?.Invoke(part);

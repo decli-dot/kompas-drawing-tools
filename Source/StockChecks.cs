@@ -7,16 +7,17 @@ namespace KompasDrawingTools;
 
 internal static class StockChecks
 {
+    internal const string SourceNotice = "Сборочная обработка · заготовка по исходной M3D";
+
     internal static string SourceDifference(ComponentRow row,double? volume,double? installedLength)
     {
-        const string source="Сборочная обработка · заготовка по исходной M3D";
         if ((row.BarLengthMm ?? row.TubeLengthMm) is double original && installedLength is double assembly &&
             Math.Abs(assembly-original)>.001)
-            return source+" "+ProductMaterial.Mm(original)+" мм, в сборке "+ProductMaterial.Mm(assembly)+" мм";
+            return SourceNotice+" "+ProductMaterial.Mm(original)+" мм, в сборке "+ProductMaterial.Mm(assembly)+" мм";
         if (row.Amount.M3 is double before && volume is double after &&
             Math.Abs(before-after)>Math.Max(before*1e-6,1e-12))
-            return source+". Объём в сборке отличается";
-        return source;
+            return SourceNotice+". Объём в сборке отличается";
+        return SourceNotice;
     }
 
     // An unset section must be checked before the default "Детали" fallback.
@@ -33,12 +34,16 @@ internal static class StockChecks
             CultureInfo.InvariantCulture,out double value) && value>0 && value<1e8 ? value : null;
     }
 
+    internal const string ObliqueCut = "Труба БЧ · косой рез. Требуется чертёж. Снимите признак БЧ";
+    internal const string UnverifiedLength = "Не удалось проверить длину по геометрии";
+
     internal static string LengthIssue(ComponentRow row, double? geometry)
     {
-        if (!row.NoDrawing || !row.Spec.Pipe ||
-            (CaptionLength(row.BodyName) ?? CaptionLength(row.Name)) is not double given) return "";
+        if (!row.NoDrawing || !row.Spec.Pipe) return "";
+        if ((CaptionLength(row.BodyName) ?? CaptionLength(row.Name)) is not double given)
+            return geometry==null && row.Spec.ProfileSection!=null ? "Труба БЧ · "+UnverifiedLength : "";
         if (geometry is not double actual)
-            return $"Труба БЧ · в названии L = {ProductMaterial.Mm(given)} мм. Не удалось проверить длину по геометрии";
+            return $"Труба БЧ · в названии L = {ProductMaterial.Mm(given)} мм. {UnverifiedLength}";
         if (ProductMaterial.RoundDimension(given)==ProductMaterial.RoundDimension(actual)) return "";
         return $"Труба БЧ · размеры в сборке расходятся. В названии L = {ProductMaterial.Mm(given)} мм, по модели {ProductMaterial.Mm(actual)} мм";
     }
@@ -65,22 +70,38 @@ internal static class StockChecks
     internal static string RollingIssue(ComponentRow row)
     {
         if (!row.RolledShell || !BendRules.MetalSheet(row)) return "";
-        if ((row.ModelThickness ?? row.Spec.Thickness) is not double t || t<=0)
-            return "Обечайка · не определена толщина листа";
+        string issue=RollingDiameterIssue(row.ModelThickness ?? row.Spec.Thickness,row.RollDiameter);
+        return issue.Length==0 ? "" : "Обечайка · "+issue;
+    }
+
+    // Both native shells and rolled portions of a bent sheet use the same machine.
+    internal static string RollingDiameterIssue(double? thickness,double? diameter)
+    {
+        if (thickness is not double t || t<=0)
+            return "не определена толщина листа";
         if (t<1-1e-6) return "";
         double minimum=t>1+1e-6 ? 330 : 95;
-        if (row.RollDiameter is not double d || !(d>0))
-            return $"Обечайка · не определён внутренний диаметр вальцовки, минимум Ø{minimum} мм";
-        // This is the machine's minimum diameter. Tenth-mm rounding applies to bend spacing.
+        if (diameter is not double d || !(d>0))
+            return $"не определён внутренний диаметр вальцовки, минимум Ø{minimum} мм";
+        // The machine's minimum diameter has no bend distance allowance.
         return d >= minimum - 1e-6 ? "" :
-            $"Обечайка · внутренний диаметр вальцовки Ø{d.ToString("0.######", CultureInfo.GetCultureInfo("ru-RU"))} мм, минимум Ø{minimum} мм для листа {ProductMaterial.Mm(t)} мм";
+            $"внутренний диаметр вальцовки Ø{d.ToString("0.######", CultureInfo.GetCultureInfo("ru-RU"))} мм, минимум Ø{minimum} мм для листа {ProductMaterial.Mm(t)} мм";
+    }
+
+    internal static IssueLevel RollingLevel(double? thickness, double? diameter) =>
+        thickness > 0 && diameter > 0 ? IssueLevel.Error : IssueLevel.Warning;
+
+    internal static IEnumerable<ReviewIssue> Findings(ComponentRow row)
+    {
+        if (row.ProfileIssue.Length!=0) yield return new(row.ProfileIssue);
+        if (row.ObliqueTubeCut) yield return new(ObliqueCut);
+        if (row.CaptionIssue.Length!=0) yield return new(row.CaptionIssue);
+        var roll=RollingIssue(row);
+        if (roll.Length!=0) yield return new(roll,RollingLevel(row.ModelThickness ?? row.Spec.Thickness,row.RollDiameter));
     }
 
     internal static IEnumerable<string> Issues(ComponentRow row)
     {
-        if (row.ProfileIssue.Length!=0) yield return row.ProfileIssue;
-        if (row.CaptionIssue.Length!=0) yield return row.CaptionIssue;
-        var roll=RollingIssue(row);
-        if (roll.Length!=0) yield return roll;
+        foreach (var issue in Findings(row)) yield return issue.Text;
     }
 }

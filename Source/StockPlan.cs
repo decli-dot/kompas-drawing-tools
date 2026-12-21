@@ -40,6 +40,7 @@ internal readonly struct StockNote
     internal readonly ProductionItem Item;
     internal readonly string Note;
     internal readonly bool Omitted, FormatWarning, MissingSheetFormat;
+    internal ReviewIssue Finding => new(Note, Omitted ? IssueLevel.Warning : IssueLevel.Recommendation);
     internal StockNote(ProductionItem item,string note,bool omitted,bool formatWarning=false,bool missingSheetFormat=false) =>
         (Item,Note,Omitted,FormatWarning,MissingSheetFormat)=(item,note,omitted,formatWarning,missingSheetFormat);
 }

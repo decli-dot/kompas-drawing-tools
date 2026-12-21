@@ -98,7 +98,23 @@ internal static partial class Program
         batch.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part, Marking=one.Marking }){Geometry="b"});
         batch.CheckDuplicates();
         Check(batch.Items[0].Issues.Any(s=>s.Contains("разная геометрия")) &&
-            batch.Items[0].Issues.Any(s=>s.Contains("Совпадает геометрия")), "Conflicting codes or geometry");
+            batch.Items[0].Issues.Any(s=>s.Contains("Совпадает геометрия")) &&
+            batch.Items[0].Issues.Ordered().First().Level==IssueLevel.Error &&
+            batch.Items[0].Issues.Ordered().Single(i=>i.Text.Contains("Совпадает геометрия")).Level==IssueLevel.Warning,
+            "Conflicting codes are errors, a shared shape needs review");
+        var mirrors = new ProductionBatch(tree.Product);
+        foreach (bool left in new[] { false, true })
+        {
+            var r = one.ForBranch(1);
+            if (left) r.Marking += "-01";
+            r.Occurrence = new PartOccurrence(r.ExportMarking, left);
+            mirrors.Items.Add(new ProductionItem(r) { Geometry = "identical local mesh" });
+        }
+        mirrors.CheckDuplicates();
+        Check(mirrors.Items.All(i => i.Issues.Any(s => s.Contains("Зеркальное размещение")) &&
+            !i.Issues.Any(s => s.Contains("Совпадает геометрия")) &&
+            i.Issues.Ordered().Single(x=>x.Text.Contains("Зеркальное размещение")).Level==IssueLevel.Warning),
+            "Mirror without a readable flat contour");
         var nested = new ProductionOptions {Levels=new[]{1,3,1}};
         Check(one.CanDxf && nested.Folder(folder,one)==Path.Combine(folder,"DXF",one.Spec.Stock),"Repeated folder level");
         var flags = new Dictionary<ComponentRow,ExportOptions> { [one]=ExportOptions.Mark };

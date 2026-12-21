@@ -114,6 +114,8 @@ internal static partial class Program
             flat.Line(0,100,0,0);
             flat.Circle(30,40,5);
             flat.Ellipse(150,60,10,0,0,7);
+            flat.Line(0,2,200,2,chamfer:true);
+            flat.Arc(200,50,48,270,90,false,chamfer:true);
             flat.Bend(100,0,100,100);
             var result = new ExportResult { Preview = flat, Dimensions = new SheetLayout(flat).Dimensions };
             result.Bends.Add(new KompasAssembly.BendLocation(flat.Geometry.Last().Points,true,30,2.5,
@@ -140,8 +142,23 @@ internal static partial class Program
             row.SourceChanged = false;
             string before = Path.Combine(dir,"before.dxf"), after = Path.Combine(dir,"after.dxf");
             flat.Save(before);
+            var records=File.ReadAllLines(before);
+            Check(records.Count(s=>s=="CHAMFER")==3 && !records.Contains("BEND_ANGLES") &&
+                fresh!.Preview!.Geometry.Count(c=>c.Chamfer && c.Style==CuttingDxf.Thin)==2,
+                "Cached thin lines and arcs must not turn into bend angle annotations");
             fresh!.Preview!.Save(after);
             Check(File.ReadAllBytes(before).SequenceEqual(File.ReadAllBytes(after)), "Exact native contour after reload");
+            flat.HideChamferLines();
+            flat.Save(after);
+            Check(flat.Closed && flat.HasChamferLines && !flat.Geometry.Any(c=>c.Chamfer) &&
+                !File.ReadAllLines(after).Contains("CHAMFER") && flat.Geometry.Count(c=>c.Style==CuttingDxf.Fold)==1 &&
+                Math.Abs(FlatArea.Measure(flat)!.Value-FlatArea.Measure(fresh!.Preview!)!.Value)<1e-10,
+                "Hiding strokes must leave no layer and retain the cut, openings, bends and area");
+            result.FlatOptions=ExportOptions.HideChamferLines;
+            storage.Save(row,result);
+            Check(storage.Find(row)!.Preview!.Geometry.Count(c=>c.Chamfer)==2,
+                "A hidden export cannot replace the full preview on disk");
+            result.FlatOptions=ExportOptions.None;
             row.Stamp++;
             Check(storage.Find(row)==null,"Changed stamp");
             row.Stamp--;

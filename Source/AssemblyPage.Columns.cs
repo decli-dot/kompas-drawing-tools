@@ -15,6 +15,7 @@ internal sealed partial class AssemblyPage
     private static readonly Dictionary<string, ExportOptions> OptionFlags = new()
     {
         ["angles"] = ExportOptions.BendAngles, ["rightAngles"] = ExportOptions.RightAngles,
+        ["chamferLines"] = ExportOptions.HideChamferLines,
         ["marking"] = ExportOptions.Mark, ["frw"] = ExportOptions.DebugFragment,
         ["allowance"] = ExportOptions.Allowance,
         ["sheetChamfers"] = ExportOptions.RemoveChamfers,
@@ -39,7 +40,10 @@ internal sealed partial class AssemblyPage
         int label = TextRenderer.MeasureText(title + " ▾", this.UiFont(Small), Size.Empty,
             TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
         int width = Math.Max(table.HeaderPixels(44), label + table.HeaderPixels(11));
-        return name=="angles" ? Math.Max(width,table.HeaderPixels(112)) : width;
+        if (!HasModes(name)) return width;
+        int caption = TextRenderer.MeasureText(ModeCaption(name,ExportOptions.BendAngles) + "  ▾", this.UiFont(Small),
+            Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        return Math.Max(width,Math.Max(table.HeaderPixels(112),caption+table.HeaderPixels(20)));
     }
 
     private void AddCheckColumn(string name, string title, string explanation, string? group = null)
@@ -68,17 +72,17 @@ internal sealed partial class AssemblyPage
             {
                 var menu = new ContextMenuStrip { Renderer = new ChoiceMenuRenderer() };
                 menu.Items.Add((string)col.Tag).Enabled = false;
-                if (col.Name == "angles")
+                if (HasModes(col.Name))
                 {
-                    void Scope(string title, AngleScope scope)
+                    void Scope(string title, ModeScope scope)
                     {
                         var entry = new ToolStripMenuItem(title);
                         menu.Items.Add(entry);
-                        AddAngleChoices(entry.DropDownItems, null, mode => ApplyAngles(mode, scope));
+                        AddModeChoices(entry.DropDownItems, col.Name, null, mode => ApplyMode(col.Name, mode, scope));
                     }
-                    Scope("Для всех", AngleScope.All);
-                    Scope("Для найденных", AngleScope.Found);
-                    Scope("Для отмеченных", AngleScope.Marked);
+                    Scope("Для всех", ModeScope.All);
+                    Scope("Для найденных", ModeScope.Found);
+                    Scope("Для отмеченных", ModeScope.Marked);
                 }
                 else
                 {
@@ -207,11 +211,16 @@ internal sealed partial class AssemblyPage
         return (item.AvailableOptions & OptionFlags[column]) != 0;
     }
 
+    // The table and preview indicate visibility. Older projects have no hide flag.
+    internal static bool EnabledFor(ExportOptions options, ExportOptions flag) =>
+        flag == ExportOptions.HideChamferLines ? (options & flag) == 0 : (options & flag) != 0;
+
     private bool Checked(ComponentRow item, string column) =>
-        column == "select" ? selected.Contains(item) : (OptionsFor(item) & OptionFlags[column]) != 0;
+        column == "select" ? selected.Contains(item) : EnabledFor(OptionsFor(item), OptionFlags[column]);
 
     internal static ExportOptions SetAnnotation(ExportOptions current,ExportOptions flag,bool value)
     {
+        if (flag==ExportOptions.HideChamferLines) value=!value;
         var next=value ? current|flag : current&~flag;
         if (flag==ExportOptions.RightAngles && value) next|=ExportOptions.BendAngles;
         if (flag==ExportOptions.BendAngles && !value) next&=~ExportOptions.RightAngles;
@@ -258,9 +267,8 @@ internal sealed partial class AssemblyPage
         review.Remove(item);
         verified.Remove(item);
         operationIssues.Remove(item);
-        warnings.RemoveAll(issue => issue.Item == item);
+        notices.RemoveAll(issue => issue.Item == item);
         errors.RemoveAll(issue => issue.Item == item);
-        ShowIssues();
         item.PreviewProblem = "";
         RefreshPartCheck(item);
     }
@@ -318,8 +326,8 @@ internal sealed partial class AssemblyPage
             export.Enabled=!Busy && selected.Count>0;
             exportAll.Enabled=Busy || composition?.Rows.Any(r=>r.CanDxf || r.CanIges)==true;
         }
-        if (column != "select" && onlyIssues.Checked)
-            Post(() => { if (!IsDisposed && onlyIssues.Checked && !Busy) UpdateTree(); });
+        if (column != "select" && FilteringIssues)
+            Post(() => { if (!IsDisposed && FilteringIssues && !Busy) UpdateTree(); });
     }
 
     private void UpdateCheckHeaders()
@@ -334,7 +342,7 @@ internal sealed partial class AssemblyPage
                 count == total ? CheckBoxState.CheckedNormal : CheckBoxState.MixedNormal;
             int visible = FoundItems().Count(row => Eligible(row, col.Name));
             var menu = col.HeaderCell.ContextMenuStrip.Items;
-            if (col.Name == "angles")
+            if (HasModes(col.Name))
             {
                 int marked = selected.Count(row => Eligible(row, col.Name));
                 menu[2].Available = filtering;
@@ -393,6 +401,7 @@ internal sealed partial class AssemblyPage
             headings.Clear();
             matches.Clear();
             rowsByItem.Clear();
+            partIssues.Clear();
             table.Rows.Clear();
             if (data != null) Populate(data);
             beforeSearch = restore == null ? null : Occurrences(restore).FirstOrDefault();
@@ -412,7 +421,11 @@ internal sealed partial class AssemblyPage
         if (table.Columns["material"].DisplayIndex > table.Columns["size"].DisplayIndex)
             table.Columns["material"].DisplayIndex = table.Columns["size"].DisplayIndex;
         if (!Summary) AddNode(data.Root);
-        else foreach (var node in FlatOrder(data.UniqueComponents)) AddNode(node);
+        else
+        {
+            foreach (var node in FlatOrder(data.UniqueComponents)) AddNode(node);
+            CheckSummaryRoot();
+        }
     }
 
     private void ShowField(string key, bool visible)
@@ -432,7 +445,6 @@ internal sealed partial class AssemblyPage
         ShowField("drawing", separate);
         ShowField("local", separate && !Summary);
         table.Columns["name"].HeaderText = separate ? "Наименование" : "Деталь";
-        table.Columns["result"].DefaultCellStyle.WrapMode = separate ? DataGridViewTriState.True : DataGridViewTriState.False;
         foreach (string key in OptionFlags.Keys)
             ShowField(key, key!="rightAngles" && EditingParameters && items?.Any(item => Eligible(item, key)) == true);
         table.UpdateHeaderHeight();

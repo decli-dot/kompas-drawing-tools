@@ -77,6 +77,9 @@ internal static partial class Program
             "An unknown segment must not be silently omitted from the order");
 
         foreach (var (name,kind) in new[]{("Болт М16",BlankKind.Bolt),("Винт М6",BlankKind.Bolt),
+            ("Заклепка 4,0x10-A2/А2 DIN 7337",BlankKind.Rivet),("ЗАКЛЁПКА вытяжная",BlankKind.Rivet),
+            ("Заклёпки 4×10",BlankKind.Rivet),("PLib_Blind_Rivet_ISO_1400",BlankKind.Rivet),
+            ("Заклёпочник ручной",BlankKind.Unknown),("Заклепочная головка",BlankKind.Unknown),
             ("Шайба 16",BlankKind.Washer),("Гайка M8",BlankKind.Nut),("Отвод 90",BlankKind.Elbow),
             ("Тройник 1-76",BlankKind.Tee),("МУФТА 15",BlankKind.Coupling),("Хомут четырехболтовый",BlankKind.Unknown)})
         {
@@ -87,6 +90,9 @@ internal static partial class Program
             item.SectionName="Детали";
             Check(BlankTypes.Position(item)==BlankKind.Part,"No DXF or IGES must use the common symbol");
         }
+        var rivet=new ComponentRow { Kind=ComponentKind.Part, Standard=true, Name="4,8×12", Material="Заклёпка DIN 7337" };
+        Check(BlankTypes.Position(rivet)==BlankKind.Rivet && BlankIcons.Caption(BlankKind.Rivet)=="Заклёпка" &&
+            rivet.CountText(24,false)=="24" && !rivet.CanDxf && !rivet.CanIges,"Rivet symbol and quantity from standard hardware");
         foreach(var (name,kind) in new[]{("Мотор-редуктор KF 37",BlankKind.Motor),("Гидромотор MR160",BlankKind.Motor),
             ("ЭЛЕКТРОДВИГАТЕЛЬ АИР",BlankKind.Engine),("Двигатель Д-245",BlankKind.Engine),
             ("Насос шестеренный ТСТ-01",BlankKind.Pump),("Электронасос",BlankKind.Pump),

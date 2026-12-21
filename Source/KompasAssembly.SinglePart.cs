@@ -19,7 +19,7 @@ internal sealed partial class KompasAssembly
     // Keep the live document on this STA. Only the proposed name and the user's
     // destination cross the UI boundary. The converter works on its own copy.
     internal ExportResult? ExportActivePart(CancellationToken token,
-        Func<ComponentRow,(ExportTargets.Target Target, bool Mark)?> choose)
+        Func<ComponentRow,(ExportTargets.Target Target, ExportOptions Options)?> choose)
     {
         token.ThrowIfCancellationRequested();
         using var doc = application.GetObject("ActiveDocument");
@@ -82,7 +82,7 @@ internal sealed partial class KompasAssembly
         if (choose(row) is not { } output) return null;
         Verify();
         using var docs = application.RequireObject("Documents");
-        var choice = new ExportChoice(row,false,true,output.Mark ? ExportOptions.Mark : ExportOptions.None);
+        var choice = new ExportChoice(row,false,true,output.Options);
         var result = new ExportResult();
         output.Target.Publish(result,token,stem=>ExportComponent(docs,doc,choice,stem,result),Verify);
         result.Warnings.AddRange(StockChecks.Issues(row));

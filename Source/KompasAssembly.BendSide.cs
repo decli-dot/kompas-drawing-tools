@@ -34,21 +34,21 @@ internal sealed partial class KompasAssembly
                 bends[index]=bends[index].OtherSide(reverse.Geometry.Last().Points);
                 index++;
             }
-            else if (c.Style!=CuttingDxf.Cut)
+            else if (c.Style!=CuttingDxf.Cut && !c.Chamfer)
                 throw new UserInputException("Сторону развёртки нужно выбрать до нанесения надписей.");
             else switch (c.Kind)
             {
-                case "LINE": reverse.Line(-p[0],p[1],-p[2],p[3]); break;
+                case "LINE": reverse.Line(-p[0],p[1],-p[2],p[3],c.Chamfer); break;
                 case "CIRCLE": reverse.Circle(-p[0],p[1],p[2]); break;
                 case "ARC":
                     // Reflection reverses traversal, including arcs crossing 0°.
                     double Angle(double a) => ((180-a)%360+360)%360;
-                    reverse.Arc(-p[0],p[1],p[2],Angle(p[4]),Angle(p[3]),false);
+                    reverse.Arc(-p[0],p[1],p[2],Angle(p[4]),Angle(p[3]),false,c.Chamfer);
                     break;
                 case "SPLINE":
                     var xy=(double[])p.Clone();
                     for (int i=0;i<xy.Length;i+=2) xy[i]=-xy[i];
-                    reverse.Spline(xy,c.Weights,c.Knots,ellipseArea:c.EllipseArea);
+                    reverse.Spline(xy,c.Weights,c.Knots,ellipseArea:-c.EllipseArea);
                     break;
                 default: throw new UserInputException("Неизвестная кривая при выборе стороны развёртки.");
             }

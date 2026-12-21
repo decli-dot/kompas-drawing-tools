@@ -22,7 +22,7 @@ internal sealed partial class AssemblyPage
         if (error!=null) coverage="Последняя операция не завершена. Ниже показаны доступные данные предыдущих этапов.";
     }
 
-    internal AssemblyAnalysis Analyze() => new(composition,history,errors,warnings,
+    internal AssemblyAnalysis Analyze() => new(composition,history,errors,notices,
         review,results,OptionsFor,coverage,preview.Worker,sizeErrors,awaitingComposition);
 
     private void ShowAnalysisReport()

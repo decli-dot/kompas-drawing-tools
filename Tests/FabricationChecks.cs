@@ -10,8 +10,166 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckChamferProjection()
+    {
+        var d = new CuttingDxf();
+        d.Line(0,0,10,0);
+        d.Line(10,0,10,10);
+        d.Line(10,10,5,10);
+        d.Line(5,10,0,10);
+        d.Line(0,10,0,0);
+        // Projected crease across a corner, with a T junction on the right.
+        d.Line(5,10,10,5);
+        d.Line(1,1,2,1);
+        d.Line(2,1,2,2);
+        d.Line(2,2,1,2);
+        d.Line(1,2,1,1);
+        d.Bend(0,6,10,6);
+        Check(d.HasBranches && !d.Closed && d.GapCount==0, "Projection with a chamfer branch");
+        Check(d.FilterChamfers((a,b,c,e)=>false)==d,"Unconfirmed edges must remain");
+        bool Inside(double x,double y) => x>0 && x<10 && y>0 && y<10;
+        var clean = d.FilterChamfers((x,y,u,v)=>Inside(x,y) && Inside(u,v));
+        Check(clean.Closed && !d.Closed && clean.Geometry.Count(c=>c.Style==CuttingDxf.Fold)==1 &&
+            Math.Abs((FlatArea.Measure(clean)??0)*1e6-99)<1e-8, "Keep the outside, slot and bend axis");
+        var crease=clean.Geometry.Single(c=>c.Chamfer);
+        Check(crease.Style==CuttingDxf.Thin && crease.Layer=="CHAMFER" &&
+            crease.Points.SequenceEqual(new[]{5d,10,10,5}) && crease.Transform(45,2,3).Chamfer,
+            "Keep the full crease on the thin chamfer layer after rotation");
+
+        // Only the bottom 2 mm of the vertical segment lie inside the material.
+        var stepped=new CuttingDxf();
+        stepped.Line(0,0,10,0);
+        stepped.Line(10,0,10,3);
+        stepped.Line(10,3,10,5);
+        stepped.Line(10,5,5,5);
+        stepped.Line(5,3,5,10);
+        stepped.Line(5,10,0,10);
+        stepped.Line(0,10,0,0);
+        stepped.Line(5,3,10,3);
+        bool InStep(double x,double y) => Inside(x,y) && (x<5 || y<5);
+        var split=stepped.FilterChamfers((x,y,u,v)=>InStep(x,y) && InStep(u,v));
+        Check(split.Closed && split.Geometry.Count(c=>c.Chamfer)==2 &&
+            split.Geometry.Any(c=>c.Chamfer && c.Points.SequenceEqual(new[]{5d,3,5,5})) &&
+            split.Geometry.Any(c=>c.Style==CuttingDxf.Cut && c.Points.SequenceEqual(new[]{5d,5,5,10})) &&
+            Math.Abs((FlatArea.Measure(split)??0)*1e6-75)<1e-8,
+            "Split at the T junction without changing the cut or losing the inner segment");
+        var gap = new CuttingDxf();
+        gap.Line(0,0,20,0);
+        gap.Line(20,0,20,10);
+        gap.Line(20,10,0,10);
+        Check(gap.GapCount==1 && !gap.FilterChamfers((a,b,c,e)=>true).Closed,"Never bridge a gap");
+        gap.Line(3,2,5,6);
+        Check(gap.GapCount==2 && !gap.Closed, "Do not recover multiple unmatched pairs");
+
+        // Two branches joined by an internal circular arc crossing zero.
+        // Preserve the separate round cutout even if the probe reports metal.
+        var arc = new CuttingDxf();
+        arc.Line(0,0,10,0);
+        arc.Line(10,0,10,10);
+        arc.Line(10,10,0,10);
+        arc.Line(0,10,0,0);
+        arc.Arc(0,5,5,270,90,false);
+        arc.Arc(8,5,1,0,180,false);
+        arc.Arc(8,5,1,180,0,false);
+        Check(arc.FilterChamfers((x,y,u,v)=>Inside(x,y) && Inside(u,v) && y>=5)==arc,
+            "One-sided or partial evidence must keep the arc");
+        var kept = arc.FilterChamfers((x,y,u,v)=>Inside(x,y) && Inside(u,v));
+        Check(kept.Closed && kept.Geometry.Count(c=>c.Kind=="ARC" && c.Points[2]==1)==2 &&
+            Math.Abs((FlatArea.Measure(kept)??0)*1e6-(100-Math.PI))<1e-8, "Keep the circular cutout");
+        var inner=kept.Geometry.Single(c=>c.Chamfer);
+        Check(inner.Kind=="ARC" && inner.Style==CuttingDxf.Thin && inner.Points.SequenceEqual(new[]{0d,5,5,270,90}),
+            "Retain the exact circular arc on the chamfer layer");
+    }
+
+    private static void CheckBendEdges()
+    {
+        // The local X axis of this view points against model X. Its origin
+        // is shifted 15 mm along model X and depth must not change XY.
+        var plane = new PlateBlank.Plane(0,new double[]{-1,0,0,0, 0,0,1,0, 0,1,0,0, 15,0,0,1});
+        var point = plane.Project(-15,4,242);
+        Check(point.X==30 && point.Y==242 && point.Z==4, "Project into the translated unfold frame");
+
+        var d = new CuttingDxf();
+        d.Line(0,0,10,0);
+        d.Line(10,0,10,10);
+        d.Line(8,8,2,8);
+        d.Line(0,10,0,0);
+        d.Bend(1,0,1,8.5);
+        d.Bend(9,0,9,8.5);
+        CuttingDxf.Curve Edge(double a,double b) => new("SPLINE",CuttingDxf.Cut,
+            new[]{a,10,(a+b)/2,8,b,8},new[]{1d,1,1},new[]{0d,0,0,1,1,1});
+        var left = (Edge(0,2),(1d,8.5));
+        var right = (Edge(10,8),(9d,8.5));
+        Reject(()=>d.RestoreBendEdges(new[]{left}));
+        Reject(()=>d.RestoreBendEdges(new[]{left,right,left}));
+        Reject(()=>d.RestoreBendEdges(new[]{left,(Edge(0,8),right.Item2)}));
+        Reject(()=>d.RestoreBendEdges(new[]{left,(right.Item1,left.Item2)}));
+        Check(d.GapCount==2 && !d.HasFreeformSplines, "Reject incomplete or ambiguous matches together");
+        d.RestoreBendEdges(new[]{right,left});
+        Check(d.Closed && d.Geometry.Count(c=>c.Kind=="SPLINE")==2 &&
+            d.Geometry.Count(c=>c.Style==CuttingDxf.Fold)==2,"Two verified bend edges close the same outline");
+    }
+
+    private static void CheckEllipseArcs()
+    {
+        const double rad = Math.PI / 180;
+        // Independent v23 points on a projected bend relief and its mirror.
+        foreach (int side in new[] { -1, 1 })
+        {
+            var d = new CuttingDxf();
+            d.EllipseArc(791.728673055543, side*28.846522227504, 5.023125473256, 5, side*5.5,
+                side < 0 ? Math.PI/2 : 3*Math.PI/2, side < 0 ? 0 : 2*Math.PI, side > 0);
+            var curve = d.Geometry.Single();
+            var p = SheetLayout.Sample(curve).ToArray();
+            bool On((double X, double Y) point, double x, double y) =>
+                Math.Abs(point.X-x) < 1e-8 && Math.Abs(point.Y-side*y) < 1e-8;
+            Check(curve.Kind == "SPLINE" && curve.Weights.Length == 3 &&
+                Math.Abs(curve.Weights[1]-Math.Sqrt(.5)) < 1e-12 &&
+                On(p[0],792.207901818144,23.869541235668) &&
+                On(p[p.Length/2],795.603072869250,25.667698413012) &&
+                On(p.Last(),796.728673055543,29.327967468491) && !d.Closed,
+                "Rotated ellipse arc must pass through the native endpoints and midpoint");
+        }
+
+        foreach (var (start, end, sweep) in new[] { (330d,40d,70d), (330,40,-290), (30,280,250),
+                     (30,-80,-110), (0,180,180), (355,355.2,-359.8), (355,355.2,.2), (270,360,90) })
+        {
+            var flat = new CuttingDxf();
+            flat.EllipseArc(51.2,-28.5,24,7,23,start*rad,end*rad,sweep>0);
+            var curve = flat.Geometry.Single();
+            double c=Math.Cos(23*rad), s=Math.Sin(23*rad), previous=start*rad, travel=0;
+            foreach (var (x,y) in SheetLayout.Sample(curve))
+            {
+                double u=((x-51.2)*c+(y+28.5)*s)/24, v=(-(x-51.2)*s+(y+28.5)*c)/7;
+                double t=Math.Atan2(v,u);
+                travel+=Math.Atan2(Math.Sin(t-previous),Math.Cos(t-previous));
+                previous=t;
+                Check(Math.Abs(u*u+v*v-1)<1e-10,"Off-ellipse sample");
+            }
+            Check(Math.Abs(travel-sweep*rad)<1e-10 && curve.Weights.All(w=>w>=.707 && w<=1),
+                "Wrong direction, major arc or wrap at zero");
+            var points=curve.Points;
+            flat.Line(points[points.Length-2],points.Last(),points[0],points[1]);
+            double area=24*7*.5*Math.Abs(sweep*rad-Math.Sin(sweep*rad));
+            bool Correct(CuttingDxf f) => f.Closed && FlatArea.Measure(f) is double net && Math.Abs(net*1e6-area)<1e-8;
+            Check(Correct(flat),"Area of a translated elliptical segment");
+            flat.Bend(40,-31,42,-31);
+            var result=new ExportResult();
+            result.Bends.Add(new KompasAssembly.BendLocation(flat.Geometry.Last().Points,false,90,2,Vector3.Zero,Vector3.UnitX));
+            var reflected=KompasAssembly.PreferInward(flat,result);
+            Check(reflected!=flat && Correct(reflected),"Area after reflection of an elliptic arc");
+        }
+        Reject(()=>new CuttingDxf().EllipseArc(0,0,0,1,0,0,1,true));
+        Reject(()=>new CuttingDxf().EllipseArc(0,0,2,1,0,0,0,false));
+        Reject(()=>new CuttingDxf().EllipseArc(0,0,2,1,0,0,2*Math.PI,true));
+        Reject(()=>new CuttingDxf().EllipseArc(0,0,2,1,0,0,double.NaN,true));
+    }
+
     private static void CheckSolidProfiles()
     {
+        CheckEllipseArcs();
+        CheckChamferProjection();
+        CheckBendEdges();
         // The back face traverses the same lines and semicircle backwards.
         SolidProfile Make(bool reverse, double holeX = 15)
         {

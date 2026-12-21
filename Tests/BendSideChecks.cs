@@ -31,6 +31,8 @@ internal static partial class Program
         Fold(54,true,45);
         Check(KompasAssembly.PreferInward(blank,result)==blank && !result.Bends[0].Inward,
             "Equal counts keep the original side");
+        blank.Line(0,2,100,2,chamfer:true);
+        blank.Arc(100,35,33,270,90,false,chamfer:true);
         Fold(85,false,89.9);
         var turned=KompasAssembly.PreferInward(blank,result);
         var bends=result.Bends;
@@ -39,6 +41,10 @@ internal static partial class Program
             bends[0].To==Vector3.UnitY && bends[0].InnerRadius==3,"Reverse sides and preserve model correspondence");
         Check(bends[0].Label(false)=="" && bends[0].Label(true)=="90" &&
             bends[1].Label(false)=="135" && bends[2].Label(false)=="90,1","Included angles survive mirroring. Filter only displayed 90 degrees");
+        var seams=turned.Geometry.Where(c=>c.Chamfer).ToArray();
+        Check(seams.Length==2 && seams.All(c=>c.Style==CuttingDxf.Thin) &&
+            seams[0].Points.SequenceEqual(new[]{0d,2,-100,2}) &&
+            seams[1].Points.SequenceEqual(new[]{-100d,35,33,90,270}), "Reflect thin chamfers with the blank");
         var arc=turned.Geometry[1].Points;
         Check(arc.SequenceEqual(new[]{-100d,35,35,90,270}) && turned.Geometry[4].Points[0]==-20 &&
             turned.Geometry[5].Points[0]==-74 && turned.Geometry[5].Weights.SequenceEqual(blank.Geometry[5].Weights) &&
@@ -108,15 +114,15 @@ internal static partial class Program
             row.Material="Лист "+ProductMaterial.Mm(gauge)+";Ст3";
             Check(!Blank(edge,radius).CheckBends(row).Any() && !Blank(180-edge,radius+1e-8).CheckBends(row).Any(),
                 "Inclusive bend threshold or opposite datum "+gauge);
-            Check(!Blank(edge-.05,radius).CheckBends(row).Any() &&
-                !Blank(180-edge+.05,radius).CheckBends(row).Any() &&
-                !Blank(edge-.01,radius).CheckBends(row).Any(),
-                "Edge distances rounding to the required tenth must pass on both sides "+gauge);
-            Check(Blank(edge-.050001,radius).CheckBends(row).Single().Contains("до кромки") &&
-                Blank(edge-.1,radius).CheckBends(row).Single().Contains("до кромки") &&
-                Blank(edge-.01,radius+.01).CheckBends(row).Single().Contains("внутренний радиус"),
-                "Never round a deficient tenth up to a whole mm or apply the distance rule to radii "+gauge);
-            var bad=Blank(edge-.051,radius+.1);
+            Check(!Blank(edge-.25,radius).CheckBends(row).Any() &&
+                !Blank(180-edge+.25,radius).CheckBends(row).Any() &&
+                !Blank(edge-.249999,radius).CheckBends(row).Any(),
+                "Allow a 0.25 mm shortfall on either edge "+gauge);
+            Check(Blank(edge-.250001,radius).CheckBends(row).Single().Contains("до кромки") &&
+                Blank(180-edge+.26,radius).CheckBends(row).Single().Contains("до кромки") &&
+                Blank(edge-.25,radius+.01).CheckBends(row).Single().Contains("внутренний радиус"),
+                "Reject larger shortfalls and keep the radius check independent "+gauge);
+            var bad=Blank(edge-.26,radius+.1);
             var item=new ProductionItem(row);
             item.SetLayout(bad);
             Check(bad.CheckBends(row).Length==2 && item.Issues.Any(s=>s.Contains("минимум "+edge+" мм")) &&
@@ -124,21 +130,51 @@ internal static partial class Program
                 Blank(edge+1,radius-.1).CheckBends(row).Length==1,"Bend rule for "+gauge);
         }
         row.Material="Лист 4;Ст3";
-        var blade=Blank(24.989675,6);
+        var blade=Blank(24.75,6);
         var bladeItem=new ProductionItem(row);
         var modelIssues=bladeItem.Issues.ToArray();
         bladeItem.SetLayout(blade);
         Check(ProductMaterial.Dimension(24.989675)=="25,0" && ProductMaterial.Dimension(24.95)=="25,0" &&
             ProductMaterial.Dimension(24.949)=="24,9" && !blade.CheckBends(row).Any() &&
             bladeItem.Issues.SequenceEqual(modelIssues) && new AssemblyPreview.SheetPicture(blade,row).CurrentIssue==null &&
-            Blank(24.949,6).CheckBends(row).Single().Contains("24,949 мм, минимум 25 мм"),
-            "Rounded bend distance must agree in the preview, part check and production report");
+            !Blank(24.949,6).CheckBends(row).Any() &&
+            Blank(24.749999,6).CheckBends(row).Single().Contains("24,749999 мм, минимум 25 мм"),
+            "Edge allowance must agree in the preview, part check and production report");
         row.Material="Лист 1,5;Ст3";
+        var shortEdge=Blank(11.74,2.5);
+        var shortItem=new ProductionItem(row);
+        shortItem.SetLayout(shortEdge);
+        string warning=shortEdge.CheckBends(row).Single();
+        Check(!Blank(11.75,2.5).CheckBends(row).Any() &&
+            warning.Contains("до кромки 11,74 мм, минимум 12 мм") && shortItem.Issues.Contains(warning) &&
+            shortItem.Issues.Ordered().Single(i=>i.Text==warning).Level==IssueLevel.Error &&
+            new AssemblyPreview.SheetPicture(shortEdge,row).CurrentIssue?.Message==warning,
+            "At a 12 mm minimum accept 11.75 and flag 11.74 everywhere");
         row.ModelThickness=3;
         Check(Blank(13,2.5).CheckBends(row).Length==2,"Use actual model thickness before material text");
         row.ModelThickness=null;
+        // The rolling threshold is independent of the machine's minimum diameter.
+        row.Material="Лист 2;Ст3";
+        Check(Blank(30,29.999999).CheckBends(row).Single().Contains("требуется R2,5") &&
+            Blank(3,30).CheckBends(row).Single().Contains("диаметр вальцовки Ø60 мм, минимум Ø330 мм") &&
+            Blank(3,30-1e-9).CheckBends(row).Single().Contains("Ø60 мм"),
+            "R30 is inclusive, even at the edge, with only CAD noise at the boundary");
+        foreach (var (gauge,minRadius) in new[]{ (1d,47.5),(1.5,165d),(2d,165d),(7d,165d),(10d,165d) })
+        {
+            row.ModelThickness=gauge;
+            Check(!Blank(3,minRadius).CheckBends(row).Any() &&
+                Blank(3,minRadius-.005).CheckBends(row).Single().Contains("минимум Ø"+ProductMaterial.Mm(2*minRadius)+" мм"),
+                "Rolling uses the shell diameter limit without a bend allowance "+gauge);
+        }
+        row.ModelThickness=.8;
+        Check(!Blank(3,30).CheckBends(row).Any(),"No minimum rolling diameter below 1 mm");
+        row.ModelThickness=null;
+        row.Material="Лист 2;МБС-1";
+        Check(!Blank(3,30).CheckBends(row).Any(),"Non-metal sheet does not use the rolling machine");
+        row.Material="Лист 1,5;Ст3";
         var missing=Blank(12,null);
-        Check(missing.CheckBends(row).Single().Contains("не определён внутренний радиус"),"Missing radius");
+        Check(missing.CheckBends(row).Single().Contains("не определён внутренний радиус") &&
+            missing.CheckSheet(row).Single().Level==IssueLevel.Warning,"Missing radius is not a measured violation");
         var partial=Blank(15,2.5);
         partial.Bends.Clear();
         partial.Preview!.Bend(0,10,180,10);
@@ -203,17 +239,17 @@ internal static partial class Program
             row.Material="Лист "+ProductMaterial.Mm(gauge)+";Ст3";
             Check(!Pair(limit,radius).CheckBends(row).Any() && !Pair(limit+.01,radius).CheckBends(row).Any(),
                 "Channel minimum must be inclusive "+gauge);
-            Check(!Pair(limit-.05,radius).CheckBends(row).Any() &&
-                !Pair(limit-.01,radius).CheckBends(row).Any() &&
-                Pair(limit-.050001,radius).CheckBends(row).Single().Contains("между осями") &&
-                Pair(limit-.1,radius).CheckBends(row).Single().Contains("между осями"),
-                "Same tenth-mm threshold for channel pitch and edge distance "+gauge);
-            var bad=Pair(limit-.051,radius,angle:90.00000001);
+            Check(!Pair(limit-.25,radius).CheckBends(row).Any() &&
+                !Pair(limit-.249999,radius).CheckBends(row).Any() &&
+                Pair(limit-.250001,radius).CheckBends(row).Single().Contains("между осями") &&
+                Pair(limit-.26,radius).CheckBends(row).Single().Contains("между осями"),
+                "Same inclusive 0.25 mm allowance for channel pitch and edge distance "+gauge);
+            var bad=Pair(limit-.26,radius,angle:90.00000001);
             var item=new ProductionItem(row);
             item.SetLayout(bad);
             string warning=bad.CheckBends(row).Single();
             Check(warning.StartsWith("Гибы 1 и 2 · П-профиль") && item.Issues.Contains(warning) &&
-                warning.Contains("между осями "+ProductMaterial.Mm(limit-.051)+" мм, минимум "+limit+" мм"),
+                warning.Contains("между осями "+ProductMaterial.Mm(limit-.26)+" мм, минимум "+limit+" мм"),
                 "Channel pitch in production check "+gauge);
         }
         row.Material="Лист 3;Ст3";
@@ -227,10 +263,22 @@ internal static partial class Program
         Fold(rotated,80,40,200,130);
         Fold(rotated,194,138,74,48);
         Check(rotated.CheckBends(row).Single().Contains("между осями 10 мм"),"Perpendicular channel pitch");
+        var boundary=Panel();
+        Fold(boundary,80,40,200,130);
+        Fold(boundary,191.15,141.8,71.15,51.8);
+        Check(!boundary.CheckBends(row).Any(),"Rotated channel at 14.75 mm for a 15 mm minimum");
         var split=Panel();
         Fold(split,100,0,100,70); Fold(split,100,120,100,200);
         Fold(split,110,70,110,120); Fold(split,100,0,101,200);
         Check(!split.CheckBends(row).Any(),"Disjoint segments, touching endpoints and non-parallel folds");
+        var rolled=Pair(10,165,angle:120);
+        var fullRoll=new ProductionItem(row);
+        fullRoll.SetLayout(rolled);
+        Check(!rolled.CheckBends(row).Any() && new BlankReportRow(fullRoll).Operation=="Вальцовочный станок",
+            "Rolled axes skip the acute angle and channel checks");
+        var separated=Pair(10);
+        Fold(separated,105,0,105,200,radius:165);
+        Check(!separated.CheckBends(row).Any(),"Rolling interrupts a channel without becoming a flange");
         var interrupted=Pair(10);
         Fold(interrupted,105,0,105,200,angle:45);
         Check(!new BendRules.Report(row,interrupted).Messages.Any(),"Intervening 45 degree fold");
@@ -323,6 +371,25 @@ internal static partial class Program
         view=new AssemblyPreview.SheetPicture(clean,excluded);
         Draw();
         Check(view.CurrentIssue==null && !Red(54) && !Red(263) && !Red(301),"No stale warning on a different part");
+        // The support frame strap combines R103 rolling with a regular R2.5 bend.
+        row.Material="Лист 2;Ст3";
+        result=new ExportResult { Preview=flat=new CuttingDxf() };
+        flat.Line(0,0,160,0); flat.Line(160,0,160,100);
+        flat.Line(160,100,0,100); flat.Line(0,100,0,0);
+        Fold(10,true,103);
+        flat.Bend(20,0,20,100);
+        result.Bends.Add(new KompasAssembly.BendLocation(flat.Geometry.Last().Points,true,48,2.5,default,default));
+        var strap=new ProductionItem(row);
+        strap.SetLayout(result);
+        view=new AssemblyPreview.SheetPicture(result,row);
+        Draw();
+        var message=result.CheckBends(row).Single();
+        Check(message.StartsWith("Гиб 1 ·") && message.Contains("диаметр вальцовки Ø206 мм, минимум Ø330 мм") &&
+            strap.Issues.Contains(message) && view.CurrentIssue?.Message==message && Red(54) && !Red(92) &&
+            AssemblyPage.SummaryOf(row,message)=="Гиб 1 · вальцовка" && !row.RolledShell &&
+            new BlankReportRow(strap).Operation=="Гибка и вальцовка","Only the first axis of the mixed strap is undersize");
+        view.Hover(new Point(54,200),area,AssemblyPreview.Instrument.None);
+        Check(view.ToolCaption(AssemblyPreview.Instrument.None)!.Contains("Ø206"),"Hover includes the rolling diameter");
         Console.WriteLine("PASS: red bend preview, hover, rotation, multiple issues, missing faces and print isolation.");
     }
 

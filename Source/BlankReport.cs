@@ -10,7 +10,7 @@ internal enum BlankKind
 {
     Unknown, PlainPlate, Plate, BentSheet, ProfileTube, RoundTube, RoundBar, Shell, Billet,
     Part, Hose, Insulation, Bolt, Washer, Nut, Elbow, Tee, Coupling,
-    Motor, Engine, Pump, Camlock
+    Motor, Engine, Pump, Camlock, Rivet
 }
 
 // Both the assembly tree and the cutting report use the same stock rules.
@@ -23,7 +23,7 @@ internal static class BlankTypes
     private static readonly Regex Insulation = new(
         @"утеплител|[ВB][МM][\s\-‐‑‒–—−]*50(?!\d)|EURO[\s\-‐‑‒–—−]*лайт|изобокс[\s\-‐‑‒–—−]*инсайд",IgnoreCase);
     private static readonly Regex Hardware = new(
-        @"(?<!\p{L})(болт|винт|шайба|гайка|отвод|тройник|(?:полу)?муфта)(?!\p{L})",IgnoreCase);
+        @"(?<!\p{L})(болт|винт|закл[её]пк[аи]|rivets?|шайба|гайка|отвод|тройник|(?:полу)?муфта)(?!\p{L})",IgnoreCase);
     private static readonly Regex Equipment = new("мотор|двигатель|насос|камлок",IgnoreCase);
 
     internal static BlankKind MaterialKind(string name,string material,string body)
@@ -34,9 +34,10 @@ internal static class BlankTypes
         return Matches(Insulation) ? BlankKind.Insulation : Matches(Hose) ? BlankKind.Hose : BlankKind.Unknown;
     }
 
-    private static BlankKind Fitting(string name) => Hardware.Match(name).Value.ToLowerInvariant() switch
+    private static BlankKind Fitting(string name) => Hardware.Match(name).Value.ToLowerInvariant().Replace('ё','е') switch
     {
         "болт" or "винт" => BlankKind.Bolt,
+        "заклепка" or "заклепки" or "rivet" or "rivets" => BlankKind.Rivet,
         "шайба" => BlankKind.Washer,
         "гайка" => BlankKind.Nut,
         "отвод" => BlankKind.Elbow,
@@ -109,7 +110,7 @@ internal sealed class BlankReportRow
         {
             // The assembly groups by source. Identical stock can still occur
             // in two different bodies, e.g. with and without an @/L caption.
-            var same=new Dictionary<(string,string,string,int,double?,double,string),BlankReportRow>();
+            var same=new Dictionary<(string,string,string,string,double?,double,string),BlankReportRow>();
             foreach (var item in group.OrderBy(i=>i.Row.DisplayName,StringComparer.OrdinalIgnoreCase))
             {
                 token.ThrowIfCancellationRequested();
@@ -118,7 +119,7 @@ internal sealed class BlankReportRow
                     (line.Linear || item.Layout?.Preview!=null))
                 {
                     string cut=line.Linear ? "" : FlatComparison.CutKey(item.Layout!.Preview!);
-                    var key=(line.Detail,line.Material,line.Operation,item.Row.Embodiment,line.LengthMm,Math.Round(mass,9),cut);
+                    var key=(line.Detail,line.Material,line.Operation,item.Row.EmbodimentKey,line.LengthMm,Math.Round(mass,9),cut);
                     if (same.TryGetValue(key,out var previous))
                     {
                         previous.Quantity=checked(previous.Quantity+line.Quantity);
@@ -131,6 +132,13 @@ internal sealed class BlankReportRow
             }
         }
         return rows;
+    }
+
+    private static string SheetOperation(ProductionItem item)
+    {
+        var diameters=item.Layout?.BendReport(item.Row).RollDiameters;
+        if (diameters==null || !diameters.Any(d=>d.HasValue)) return "Гибочный станок";
+        return diameters.All(d=>d.HasValue) ? "Вальцовочный станок" : "Гибка и вальцовка";
     }
 
     internal BlankReportRow(ProductionItem item)
@@ -156,7 +164,7 @@ internal sealed class BlankReportRow
         }
         Operation=row.RolledShell ? "Вальцовочный станок" : spec.RoundBar ? "Токарный станок" :
             spec.Pipe ? (noDrawing ? "Лентопильный станок" : "Лазерный труборез") :
-            spec.Sheet ? (!noDrawing && Kind==BlankKind.BentSheet ? "Гибочный станок" : "-") : "н/д";
+            spec.Sheet ? (!noDrawing && Kind==BlankKind.BentSheet ? SheetOperation(item) : "-") : "н/д";
 
         if (row.Problem!="" || row.SourceChanged && !row.ChangeApproved) return;
         double? volume;
@@ -175,7 +183,7 @@ internal sealed class BlankReportRow
                 return;
             }
             if (spec.Pipe && !spec.RoundPipe && item.ProfileSectionMm2==null)
-                item.Issues.Add("Расчёт по номинальному сечению профильной трубы без радиусов углов");
+                item.Issues.Add("Расчёт по номинальному сечению профильной трубы без радиусов углов",IssueLevel.Recommendation);
             volume=(item.ProfileSectionMm2 ?? spec.SectionAreaMm2)*LengthMm*1e-9;
         }
         else if (spec.Sheet)

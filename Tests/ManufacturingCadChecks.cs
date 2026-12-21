@@ -70,7 +70,7 @@ internal static partial class Program
             var result=cad.ExportActivePart(default,row=>
             {
                 Check(row.Quantity==1 && row.CanDxf,"Active single sheet");
-                return (new ExportTargets.Target(stem,new List<string>{".dxf"},false),false);
+                return (new ExportTargets.Target(stem,new List<string>{".dxf"},false),ExportOptions.None);
             });
             Check(result!=null && !result.Errors.Any() && result.Files.Single()==stem+".dxf" &&
                 new FileInfo(stem+".dxf").Length>0 && before.SequenceEqual(File.ReadAllBytes(path)) &&

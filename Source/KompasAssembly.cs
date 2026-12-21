@@ -462,6 +462,8 @@ internal sealed partial class KompasAssembly : IDisposable
                 composition.Add(row,parent);
                 return;
             }
+            if (parent != null && row.Problem == "")
+                row.Occurrence = new PartOccurrence(row.ExportMarking, part.GetBool("LeftHandedCS"));
             if (parent != null && row.Problem=="" && row.Spec.CheckBody)
             {
                 // IPart7 exposes cuts local to this instance separately from
@@ -598,12 +600,18 @@ internal sealed partial class KompasAssembly : IDisposable
                     var target=detail && !multiple ? row : bodyRow;
                     var bounds=BodyBounds(body);
                     var spec=TubeProfile(row,bodyRow,target==row,bounds);
-                    double? measured=bounds is { } b ? spec.AxialMillimeters(b.X,b.Y,b.Z) : null;
+                    bool profile=target.NoDrawing && spec.ProfileSection!=null;
                     bool named=target.NoDrawing && (StockChecks.CaptionLength(target.BodyName) ??
                         StockChecks.CaptionLength(target.Name))!=null;
-                    if (named && measured==null) measured=ObliqueTubeLength(body,spec);
+                    // A mitre can leave the global bounds unchanged. Check both ends
+                    // even when the dimensions look right or the caption omits L.
+                    var cut=profile ? MeasureProfileTube(body,spec,token) : default;
+                    double? measured=profile ? cut.Length :
+                        bounds is { } b ? spec.AxialMillimeters(b.X,b.Y,b.Z) : null;
+                    if (!profile && named && measured==null) measured=ObliqueTubeLength(body,spec);
+                    target.ObliqueTubeCut=cut.Oblique;
                     target.CaptionIssue=StockChecks.LengthIssue(target,measured);
-                    SetTubeLength(bodyRow,named && measured!=null ? measured : ProfileLength(body,length,bodyRow,spec));
+                    SetTubeLength(bodyRow,(profile || named) && measured!=null ? measured : ProfileLength(body,length,bodyRow,spec));
                 }
                 if ((bodyRow.Spec.RoundBar || detail && !multiple && row.Spec.RoundBar) &&
                     ProfileLength(body,length,bodyRow,detail && !multiple ? row.Spec : bodyRow.Spec) is double mm)
@@ -635,7 +643,8 @@ internal sealed partial class KompasAssembly : IDisposable
         if (detail && row.Spec.Pipe && bodies.Count <= 1)
         {
             double? bodyLength=bodies.Count == 1 ? bodies[0].TubeLengthMm : null;
-            bool preferBody=row.ConfirmedProfile!=null || row.NoDrawing && StockChecks.CaptionLength(row.Name)!=null;
+            bool preferBody=row.ConfirmedProfile!=null || row.NoDrawing &&
+                (row.Spec.ProfileSection!=null || StockChecks.CaptionLength(row.Name)!=null);
             SetTubeLength(row,preferBody && bodyLength!=null ? bodyLength : ProfileLength(part, length, row) ?? bodyLength);
             if (row.RoundPart && bodies.Count == 1)
             {
@@ -656,6 +665,14 @@ internal sealed partial class KompasAssembly : IDisposable
         }
         if (bodies.Count>0 && (BendRules.MetalSheet(row) || bodies.Any(BendRules.MetalSheet)))
             ReadRolledShells(part,row,bodies,detail);
+        if (detail && bodies.Count == 1 && row.Sheet && row.CanDxf && !row.FromSolid && !row.RolledShell)
+        {
+            // An occurrence may not expose its operations. Keep the choice available
+            // in that case. The private projection always verifies the actual faces.
+            try { row.HasSheetChamfers = ActiveChamfers(part).Count > 0; }
+            catch (COMException ex) when (!AssemblyUnavailableException.Shared(ex)) { row.HasSheetChamfers = true; }
+            catch (InvalidCastException) { row.HasSheetChamfers = true; }
+        }
     }
 
     private bool CreatedByEasySteel(ComDispatch body)
@@ -685,7 +702,7 @@ internal sealed partial class KompasAssembly : IDisposable
         string raw = ReadProperty(keeper, material);
         return new ComponentRow
         {
-            Kind = ComponentKind.Body, FileName = owner.FileName, Embodiment = owner.Embodiment,
+            Kind = ComponentKind.Body, FileName = owner.FileName, Embodiment = owner.Embodiment, Occurrence = owner.Occurrence,
             FileTime = owner.FileTime, Stamp = owner.Stamp, BodyId = body.GetInt("BodyId"),
             BodyName = name, PartPath = owner.PartPath, PartReference = owner.PartReference,
             Name = name.Split(new[] { "@/" }, StringSplitOptions.None)[0].Trim(),

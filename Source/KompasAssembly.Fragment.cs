@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 
 namespace KompasDrawingTools;
 
@@ -20,6 +21,18 @@ internal sealed partial class KompasAssembly
             using var circles = geometry.RequireObject("Circles");
             using var arcs = geometry.RequireObject("Arcs");
             using var splines = geometry.RequireObject("Nurbses");
+            int chamferLayer=0;
+            if (flat.Geometry.Any(c=>c.Chamfer))
+            {
+                using var layers=view.RequireObject("Layers");
+                using var layer=layers.Call("Add") as ComDispatch ??
+                    throw new UserInputException("Не удалось создать слой фасок во фрагменте.");
+                layer.Set("Name",CuttingDxf.ChamferLayer);
+                if (!Convert.ToBoolean(layer.Call("Update")) ||
+                    layer.Get<string>("Name")!=CuttingDxf.ChamferLayer || layer.GetInt("LayerNumber")<=0)
+                    throw new UserInputException("КОМПАС не подтвердил слой фасок во фрагменте.");
+                chamferLayer=layer.GetInt("LayerNumber");
+            }
 
             foreach (var curve in flat.Geometry)
             {
@@ -33,6 +46,7 @@ internal sealed partial class KompasAssembly
                     throw new UserInputException("КОМПАС не создал кривую фрагмента.");
                 collection.BindDrawingItem(item);
                 item.Set("Style", curve.Style);
+                if (chamferLayer!=0) item.Set("LayerNumber",curve.Chamfer ? chamferLayer : 0);
                 switch (curve.Kind)
                 {
                     case "LINE":
@@ -54,7 +68,8 @@ internal sealed partial class KompasAssembly
                         item.Set("Direction", false);
                         break;
                 }
-                if (!Convert.ToBoolean(item.Call("Update")) || item.GetInt("Style") != curve.Style)
+                if (!Convert.ToBoolean(item.Call("Update")) || item.GetInt("Style") != curve.Style ||
+                    chamferLayer!=0 && item.GetInt("LayerNumber")!=(curve.Chamfer ? chamferLayer : 0))
                     throw new UserInputException("Ошибка построения во фрагменте · " + curve.Kind);
             }
             if (view.Get<double>("Scale") != 1 ||

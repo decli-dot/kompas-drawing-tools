@@ -184,6 +184,11 @@ internal sealed partial class AssemblyPage : TabPage
             search.Clear();
             return true;
         }
+        if (keyData == Keys.Escape && issueFilter is IssueLevel level && !Busy)
+        {
+            ToggleIssueFilter(level);
+            return true;
+        }
         if (keyData == Keys.Escape && onlyIssues.Checked && onlyIssues.Enabled)
         {
             onlyIssues.Checked = false;
@@ -226,6 +231,7 @@ internal sealed partial class AssemblyPage : TabPage
         void Sheet(string name, string label, string hint) => AddCheckColumn(name, label, hint, AssemblyGrid.SheetTitle);
         Sheet("angles", "Углы гиба", "Внутренний угол между полками. «Кроме 90°» оставляет стрелки на прямых гибах");
         Sheet("rightAngles", "Подписать 90°", "Показывать все углы гиба, включая 90°");
+        Sheet("chamferLines", "Линии фасок", "Скрыть внутренние линии фасок или показать их тонкими на слое CHAMFER. Контур реза сохраняется");
         Sheet("marking", "Маркировка", "Нанести обозначение детали на развёртку");
         Sheet("frw", "Фрагмент FRW", "Сохранить фрагмент КОМПАСа рядом с DXF");
         Sheet("allowance", "Припуск на Ø", "Фланцы. По диаметру снаружи +2 мм, в центре −2 мм. При отверстии меньше 40 мм снаружи без припуска. До М10 включительно только оси");
@@ -241,7 +247,12 @@ internal sealed partial class AssemblyPage : TabPage
         Column("size", "Габариты, мм");
         Column("material", "Материал");
         Column("result", "Проверка детали");
-        table.SizeChanged += (_, _) => AdjustWrappedColumns();
+        table.SizeChanged += (_, _) =>
+        {
+            AdjustWrappedColumns();
+            if (table.CurrentCell is ParameterCell cell && cell.Visible && HasModes(cell.OwningColumn.Name))
+                table.RevealOption(cell.OwningColumn);
+        };
         table.CellFormatting += FormatPosition;
         table.CellPainting += PaintPosition;
         table.RowPostPaint+=(_,e)=>
@@ -256,7 +267,7 @@ internal sealed partial class AssemblyPage : TabPage
         var check = table.Columns["result"];
         check.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
         SizeTable();
-        check.ToolTipText = "Ошибки и предупреждения. Для полной проверки выберите «Проверить → Проверить изделие».";
+        check.ToolTipText = "Ошибки, предупреждения и рекомендации. Для полной проверки выберите «Проверить → Проверить изделие».";
         table.Columns["mark"].DefaultCellStyle.WrapMode = DataGridViewTriState.True;
         table.Columns["drawing"].ToolTipText = "Без чертежа · тела металлоконструкций в сборке";
         table.Columns["local"].ToolTipText = "Количество в одном экземпляре родительской сборки";
@@ -506,6 +517,7 @@ internal sealed partial class AssemblyPage : TabPage
         collapsed.Clear();
         beforeSearch = null;
         filtering = false;
+        issueFilter = null;
         review.Clear();
         verified.Clear();
         onlyIssues.Checked = false;
@@ -629,8 +641,11 @@ internal sealed partial class AssemblyPage : TabPage
     {
         bool restore = filtering;
         string[] words = search.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        filtering = words.Length > 0 || onlyIssues.Checked || SpecificGroup;
+        filtering = words.Length > 0 || FilteringIssues || SpecificGroup;
         if (!restore && filtering) beforeSearch = table.CurrentRow;
+        filling = true;
+        table.SuspendLayout();
+        UpdateFilteredRoot();
         matches.Clear();
         var visible = new HashSet<ComponentNode>();
         var sections = new HashSet<DataGridViewRow>();
@@ -640,20 +655,19 @@ internal sealed partial class AssemblyPage : TabPage
             {
                 var node = Node(row);
                 var item = node.Item;
-                if (!InGroup(item)) continue;
-                if (onlyIssues.Checked && !HasIssue(row)) continue;
+                if (!InGroup(item) || !MatchesIssues(item)) continue;
                 string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle, item.Dimensions,
                     item.NoDrawing ? "БЧ" : "", item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "");
                 if (!words.All(word => fields.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 matches.Add(row);
-                for (ComponentNode? n = node; n != null && visible.Add(n); n = Summary || SpecificGroup ? null : n.Parent)
-                    if (!SpecificGroup && headings.TryGetValue(n, out var heading)) sections.Add(heading);
+                if (Summary || SpecificGroup || issueFilter.HasValue) visible.Add(node);
+                else
+                    for (ComponentNode? n = node; n != null && visible.Add(n); n = n.Parent)
+                        if (headings.TryGetValue(n, out var heading)) sections.Add(heading);
             }
         }
         // Searching opens only the paths to matches. It never alters which
         // branches were collapsed, or the independent export selection.
-        filling = true;
-        table.SuspendLayout();
         int hiddenBelow = int.MaxValue;
         foreach (DataGridViewRow row in table.Rows)
         {
@@ -713,7 +727,9 @@ internal sealed partial class AssemblyPage : TabPage
         {
             preview.SetItem(composition, null);
             string empty = filtering && matches.Count == 0
-                ? onlyIssues.Checked && search.TextLength == 0
+                ? issueFilter.HasValue && search.TextLength == 0
+                    ? "Нет позиций этой категории. Нажмите на счётчик ещё раз, чтобы снять фильтр."
+                    : onlyIssues.Checked && search.TextLength == 0
                     ? "Нет строк с замечаниями. Esc возвращает весь состав."
                     : SpecificGroup ? "В этой группе нет подходящих позиций." : "Совпадений нет. Нажмите Esc, чтобы очистить поиск."
                 : "";
@@ -724,8 +740,6 @@ internal sealed partial class AssemblyPage : TabPage
         var item = node.Item;
         preview.SetItem(composition, item, OptionsFor(item));
         var text = new List<string>();
-        if (table.CurrentRow.Cells["result"].Value is string problems && problems.Length > 0)
-            text.AddRange(problems.Split('\n'));
         if (Checked(item,"angles")) text.Add(Checked(item,"rightAngles") ?
             "Стрелки и все внутренние углы" : "У прямых гибов только стрелки. Для числа 90 выберите «Все» в столбце «Углы гиба».");
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
@@ -739,7 +753,9 @@ internal sealed partial class AssemblyPage : TabPage
         text.AddRange(StockChecks.Issues(item));
         if (item.Plate != null) text.Add("Пластина БЧ · в названии " + item.Plate.Description);
         else if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
-            text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " : "Длина трубы ") + item.Dimensions + " мм");
+            text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " :
+                item.CaptionIssue.Contains(StockChecks.UnverifiedLength) ? "Длина для расчёта без проверки " :
+                item.ObliqueTubeCut ? "Габаритная длина трубы " : "Длина трубы ") + item.Dimensions + " мм");
         if (item.Warning.Length > 0) text.Add(item.Warning);
         if (item.CanIges || item.CanDxf)
             text.Add(production.Naming.Stem(item) + (item.CanDxf ? ".dxf" : ".igs"));
@@ -765,8 +781,13 @@ internal sealed partial class AssemblyPage : TabPage
         if (item.ReportProblem) text.Add(item.Problem);
         if (item.MissingLink) text.Add("Выберите «Сборка → Восстановить связи…».");
         if (item.Variant.Length>0) text.Add(item.Variant);
+        if (partIssues.TryGetValue(item,out var issues))
+        {
+            text.RemoveAll(line=>issues.Any(i=>i.Text==line));
+            text.InsertRange(0,issues.Select(i=>i.Description));
+        }
         string information = string.Join("   ·   ", text.Distinct());
-        ShowPosition(node, PositionSummary(item), table.CurrentRow.Cells["result"].Value as string ?? "");
+        ShowPosition(node, PositionSummary(item), issues == null ? "" : table.CurrentRow.Cells["result"].ToolTipText);
         hints.SetToolTip(positionInfo, information);
         if (!dialog) return;
         string message = item.Description + "\r\n\r\n" + string.Join("\r\n", text.Distinct());
@@ -822,16 +843,29 @@ internal sealed partial class AssemblyPage : TabPage
         catch (Exception ex) { Message("Не удалось открыть папку. "+ex.Message,true); }
     }
 
+    internal static (string Title, ExportOptions Options)[] PartDxfModes(ComponentRow part)
+    {
+        if (!part.AvailableOptions.HasFlag(ExportOptions.HideChamferLines))
+            return new[]{ ("DXF без маркировки",ExportOptions.None), ("DXF с маркировкой",ExportOptions.Mark) };
+        return new[]{
+            ("DXF без маркировки · тонкие линии фасок",ExportOptions.None),
+            ("DXF с маркировкой · тонкие линии фасок",ExportOptions.Mark),
+            ("DXF без маркировки · скрыть линии фасок",ExportOptions.HideChamferLines),
+            ("DXF с маркировкой · скрыть линии фасок",ExportOptions.Mark | ExportOptions.HideChamferLines)
+        };
+    }
+
     private void ExportPart()
     {
-        (ExportTargets.Target Target, bool Mark)? Choose(ComponentRow part)
+        (ExportTargets.Target Target, ExportOptions Options)? Choose(ComponentRow part)
         {
             if (closeAfter || operation!.IsCancellationRequested) return null;
+            var modes = PartDxfModes(part);
             using var picker = new SaveFileDialog
             {
                 Title = "DXF из открытой детали · 1 шт.", DefaultExt = "dxf", OverwritePrompt = false,
                 InitialDirectory = Path.GetDirectoryName(part.FileName), FileName = production.Naming.Stem(part) + ".dxf",
-                Filter = "DXF без маркировки|*.dxf|DXF с маркировкой|*.dxf", RestoreDirectory = true
+                Filter = string.Join("|",modes.Select(m => m.Title+"|*.dxf")), RestoreDirectory = true
             };
             if (picker.ShowDialog(this) != DialogResult.OK) return null;
             if (!picker.FileName.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase))
@@ -840,10 +874,10 @@ internal sealed partial class AssemblyPage : TabPage
                 new List<string>{".dxf"},checkExisting:true);
             if (target.Previous.Count != 0 && !ContentDialog.Ask(this,"Заменить DXF?",picker.FileName,"Заменить"))
                 return null;
-            return (target,picker.FilterIndex == 2);
+            return (target,modes[picker.FilterIndex-1].Options);
         }
         Run("Выгрузка открытой детали…", token => preview.Worker.Connect(refresh:true).ExportActivePart(token,
-            part => ((ExportTargets.Target,bool)?)Invoke(new Func<ComponentRow,(ExportTargets.Target,bool)?>(Choose),part)),
+            part => ((ExportTargets.Target,ExportOptions)?)Invoke(new Func<ComponentRow,(ExportTargets.Target,ExportOptions)?>(Choose),part)),
             result =>
             {
                 if (result == null) { Message("Выгрузка отменена."); return; }
@@ -899,17 +933,18 @@ internal sealed partial class AssemblyPage : TabPage
         log.Clear();
         review.Clear();
         verified.Clear();
-        onlyIssues.Checked = false;
+        if (onlyIssues.Checked) onlyIssues.Checked = false;
+        else if (issueFilter is IssueLevel level) ToggleIssueFilter(level);
         ClearIssues();
         results.Clear();
         foreach (var choice in choices)
-            if (choice.Row.Warning.Length > 0) warnings.Add((choice.Row, choice.Row.Warning));
+            if (choice.Row.Warning.Length > 0) notices.Add((choice.Row, ProductionItem.ModelNotice(choice.Row,choice.Row.Warning)));
         if (all)
         {
             foreach (var skipped in data.Rows.Where(r => r.IsItem && (r.Spec.Sheet || r.Spec.Pipe) &&
                          !r.CanDxf && !r.CanIges))
             {
-                warnings.Add((skipped, skipped.Status));
+                notices.Add((skipped, new ReviewIssue(skipped.Status)));
                 log.Add("Пропущено · " + skipped.Description + " · " + skipped.Status);
             }
         }
@@ -918,10 +953,10 @@ internal sealed partial class AssemblyPage : TabPage
         {
             var component = choices[index].Row;
             if (result.Dimensions.Length != 0)
-                SetDimensions(component, result.Dimensions, "", result.CheckSheet(component));
+                SetLayoutDimensions(component, result.Dimensions, result);
             results[component] = result;
             foreach (var row in Occurrences(component)) ShowPartCheck(row);
-            foreach (var note in result.Warnings) warnings.Add((component, note));
+            foreach (var note in result.Warnings) notices.Add((component, new ReviewIssue(note)));
             foreach (var error in result.Errors) errors.Add((component, error));
             string auto = choices[index].Dxf && !component.FromSolid && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
             string warning = component.Warning.Length > 0 ? "\r\nВнимание! " + component.Warning : "";
@@ -1000,7 +1035,7 @@ internal sealed partial class AssemblyPage : TabPage
             if (result.Plan is { Sheets: >0 }) Remember(result.Plan);
             if (result.Reports!=null) AcceptReports(result.Reports);
             var notes = result.Plan?.ExportNotes(order, data.StandalonePart) ?? Array.Empty<StockNote>();
-            foreach (var note in notes) warnings.Add((note.Item.Row,note.Note));
+            foreach (var note in notes) notices.Add((note.Item.Row,note.Finding));
             var omitted = notes.Where(n => n.Omitted).ToArray();
             int missed = omitted.Sum(n => n.Item.Row.Quantity);
             if (missed == 0 && result.Plan?.Missed > 0) result.extra.StockSummary = "";
@@ -1047,7 +1082,13 @@ internal sealed partial class AssemblyPage : TabPage
         catch (InvalidOperationException) when (IsDisposed || Disposing) { }
     }
 
-    private void SetDimensions(ComponentRow component, string dimensions, string problem, string[] sheetIssues)
+    private void SetLayoutDimensions(ComponentRow component, string dimensions, ExportResult result)
+    {
+        if (result.Preview!=null) UpdateChamferLines(component,result.Preview.HasChamferLines);
+        SetDimensions(component,dimensions,"",result.CheckSheet(component));
+    }
+
+    private void SetDimensions(ComponentRow component, string dimensions, string problem, ReviewIssue[] sheetIssues)
     {
         component.Dimensions = dimensions;
         bool changed = sizeErrors.Remove(component) || !component.SheetIssues.SequenceEqual(sheetIssues);
@@ -1106,25 +1147,29 @@ internal sealed partial class AssemblyPage : TabPage
                 // for a higher-priority preview that needs the same thread.
                 while (Current() && preview.PendingPreview is { } wait) await wait;
                 if (!Current()) break;
-                var (size, problem, issues, kind) = await preview.Worker.InvokeAsync(() =>
+                var (size, problem, issues, kind, chamferLines) = await preview.Worker.InvokeAsync(() =>
                 {
                     token.ThrowIfCancellationRequested();
                     var session = preview.Worker.Connect();
                     try
                     {
                         var m = session.MeasureSheet(snapshot, row, token);
-                        return (m.Size, "", m.SheetIssues, m.Kind);
+                        return (m.Size, "", m.SheetIssues, m.Kind, m.ChamferLines);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException && !AssemblyUnavailableException.Shared(ex))
                     {
                         failed++;
                         if (failed <= 3) SessionDiagnostics.Finish("Габариты · позиция " + (completed + 1), measurementTime.Elapsed, ex);
-                        return ("н/д", ex.Message, Array.Empty<string>(), BlankKind.Unknown);
+                        return ("н/д", ex.Message, Array.Empty<ReviewIssue>(), BlankKind.Unknown, false);
                     }
                 });
                 if (Current())
                 {
-                    if (problem.Length==0) UpdatePositionKind(row,kind);
+                    if (problem.Length==0)
+                    {
+                        UpdatePositionKind(row,kind);
+                        UpdateChamferLines(row,chamferLines);
+                    }
                     SetDimensions(row, size, problem, issues);
                     dimensionsProgress.Report("Габариты",++completed,pending.Length);
                 }
@@ -1147,7 +1192,7 @@ internal sealed partial class AssemblyPage : TabPage
             if (Current())
             {
                 FitColumns("size", "result");
-                if (onlyIssues.Checked) UpdateTree(keepMessage:true);
+                if (FilteringIssues) UpdateTree(keepMessage:true);
                 if (sortBy == "result") SortTree();
             }
             job.Dispose();
@@ -1178,13 +1223,11 @@ internal sealed partial class AssemblyPage : TabPage
                 activity.Stop();
                 operation = null;
                 request.Dispose();
-                if (!keepTable) ShowIssues();
                 SetBusyState();
                 if (!keepTable)
                 {
                     RefreshChecks();
-                    if (onlyIssues.Checked) UpdateTree(keepMessage:true);
-                    else ShowDetail(false);
+                    if (!FilteringIssues) ShowDetail(false);
                     if (log.Count == 0 && composition != null && status.Text == message) ShowSelection();
                     FitColumns("size", "result");
                     if (sortBy == "result") SortTree();

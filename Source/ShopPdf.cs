@@ -129,10 +129,10 @@ internal static class ShopPdf
 
     internal static void Report(string path, ProductionBatch batch)
     {
-        var lines = batch.Items.SelectMany(i => i.Issues.Distinct().Select(issue => (i.Row, issue))).ToList();
+        var lines = batch.Review().SelectMany(r=>r.Issues.Select(issue=>(r.Item.Row,Issue:issue)))
+            .OrderBy(t=>t.Issue.Level).ToList();
+        var counts = new ReviewCounts(lines.Select(t=>t.Issue));
         var plan = batch.Plan;
-        if (plan != null)
-            lines.AddRange(plan.Notes.Where(n=>!n.Omitted).Select(n=>(n.Item.Row,n.Note)));
         int checks = Math.Max(1,(lines.Count+9)/10);
         int count = checks + ((plan?.Groups.Count ?? 0)+9)/10;
         Write(path,false,count,index =>
@@ -159,20 +159,28 @@ internal static class ShopPdf
                 return p.Encode();
             }
             p.Head("Проверка изделия",ExportFiles.Stem(batch.Product)+(batch.Product.Variant=="" ? "" : " · "+batch.Product.Variant),
-                $"Проверено позиций {batch.Items.Count}     ·     Требуют внимания {lines.Select(t=>t.Row).Distinct().Count()}" +
-                    (plan==null ? "" : "     ·     "+plan.Summary),
+                $"Проверено позиций {batch.Items.Count} · С замечаниями {lines.Select(t=>t.Row).Distinct().Count()}     |     "+counts.Summary+
+                    (plan==null ? "" : "\n"+plan.Summary),
                 batch.Product,index+1,count);
             p.Box(40,190,1160,34,Navy);
-            p.Text("Позиция",52,190,396,34,15,Color.White,true);
-            p.Text("Что проверить",460,190,725,34,15,Color.White,true);
+            p.Text("Категория",52,190,150,34,15,Color.White,true);
+            p.Text("Позиция",214,190,310,34,15,Color.White,true);
+            p.Text("Сообщение",540,190,646,34,15,Color.White,true);
             if (lines.Count == 0) p.Text("Замечаний нет",52,260,1100,40,19,Blue,true);
             for (int j=0;j<10 && j+10*index<lines.Count;j++)
             {
                 var entry = lines[j+10*index];
                 int y=224+55*j;
                 if (j%2==0) p.Box(40,y,1160,55,Wash);
-                p.Text(entry.Row.Description,52,y,392,54,15,Navy,true);
-                p.Text(entry.issue,460,y,725,54,15,Alert);
+                Color color = entry.Issue.Level switch
+                {
+                    IssueLevel.Error => Color.FromArgb(166,38,44),
+                    IssueLevel.Warning => Alert,
+                    _ => Blue
+                };
+                p.Text(entry.Issue.Caption,52,y,150,54,15,color,true);
+                p.Text(entry.Row.Description,214,y,310,54,15,Navy,true);
+                p.Text(entry.Issue.Text,540,y,646,54,15,Navy);
             }
             return p.Encode();
         });

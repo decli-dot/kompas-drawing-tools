@@ -49,7 +49,8 @@ internal static partial class Program
         var exact=Sheet(known,1490,2990);
         var fullWidthPair=Sheet(known,1243.5,1240,2);
         var alternative=Plan(fullWidthPair);
-        Check(alternative.FormatWarnings.Single().Note.Contains("1250 × 2500") &&
+        Check(alternative.FormatWarnings.Single().Finding.Level==IssueLevel.Recommendation &&
+            alternative.FormatWarnings.Single().Note.Contains("1250 × 2500") &&
             alternative.FormatWarnings.Single().Note.Contains("2 шт.") && alternative.Missed==0 &&
             alternative.Sheets==1 && alternative.Groups.Single().Format=="1500 × 3000" &&
             alternative.Groups.Single().Pieces==2 && fullWidthPair.Row.Material==known,
@@ -106,6 +107,38 @@ internal static partial class Program
         Check(size.SheetSize==(1500,3000) && size.Thickness==1.5 && size.Grade=="08Х18Н10 (AISI 304)" &&
             size.StockKey==new ProductMaterial("Лист$d1.5 x 3000 × 1500 ГОСТ 19903-2015;08Х18Н10 (AISI 304) ГОСТ 5582-75$").StockKey,
             "Sheet dimensions, grade or material normalization");
+        // A locally overridden occurrence can expose the same fraction as plain text.
+        const string native="Лист$d8 ГОСТ 19903-2015;09Г2С ГОСТ 6713-2021$";
+        const string local="Лист 8 ГОСТ 19903-2015/09Г2С ГОСТ 6713-2021";
+        var basic=Sheet(native,120,80);
+        var variant=Sheet(local,120,80);
+        basic.Row.FileName=variant.Row.FileName="panel.m3d";
+        variant.Row.Marking="ТСТ.001-01";
+        Check(variant.Row.Material==local && variant.Row.Spec.Grade=="09Г2С" && variant.Row.Spec.Thickness==8 &&
+            variant.Row.Warning=="" && variant.Row.FullMaterial==basic.Row.FullMaterial &&
+            variant.Row.Spec.StockKey==basic.Row.Spec.StockKey && variant.Row.Key!=basic.Row.Key &&
+            ExportFiles.Stem(variant.Row).StartsWith("Лист 8 _ 09Г2С _ ТСТ.001-01"),
+            "An override uses its own grade while retaining the raw source and occurrence identity");
+        var formatted=Sheet("Лист$d8х1000х2000 ГОСТ 19903-2015;09Г2С ГОСТ 6713-2021$",80,60);
+        var grouped=Plan(basic,variant,formatted);
+        Check(grouped.Missed==0 && grouped.Groups.Single().Pieces==3 && grouped.Sheets==1 &&
+            grouped.Notes.Count==2 && grouped.Notes.All(n=>n.Finding.Level==IssueLevel.Recommendation) &&
+            Plan(variant).Notes.Single(n=>n.MissingSheetFormat).Finding.Level==IssueLevel.Warning &&
+            SheetFormat.Missing(new[]{basic.Row,variant.Row},Array.Empty<SheetFormat>()).Length==1,
+            "Both material spellings share a sheet format and stock group");
+        var alternateGrade=Sheet(local.Replace("09Г2С","Ст3"),120,80);
+        alternateGrade.Row.Embodiment=1;
+        alternateGrade.Row.FileName=basic.Row.FileName;
+        Check(alternateGrade.Row.Spec.Grade=="Ст3" && Plan(alternateGrade,formatted).Missed==1 &&
+            Plan(Sheet(local.Replace("6713","19281"),120,80),formatted).Missed==1 &&
+            Plan(Sheet(local.Replace("19903","19904"),120,80),formatted).Missed==1,
+            "A different grade or either standard cannot inherit the base stock format");
+        var slashTube=new ProductMaterial("Труба 89х3,5 ГОСТ 9941-81 / 08Х18Н10 (AISI 304/304L) ГОСТ 5632-72");
+        Check(slashTube.Grade=="08Х18Н10 (AISI 304/304L)" && slashTube.RoundPipe &&
+            new ProductMaterial("Круг 20 ГОСТ 2590-2006/45 ГОСТ 1050-2013").Grade=="45" &&
+            new ProductMaterial("Лист 6 ГОСТ 19903-2015/").Grade=="" &&
+            new ProductMaterial("Лист 6;08Х18Н10 (AISI 304/304L)").Grade=="08Х18Н10 (AISI 304/304L)",
+            "Only the stock/grade separator changes, not slashes inside a grade or a missing grade");
         var plan=Plan(exact,Sheet(known,2990,1490.04));
         Check(plan.Sheets==1 && plan.Missed==1 && plan.Groups.Single().Usable=="1490 × 2990",
             "Sheet edge allowance and exact, unrounded dimensions");
@@ -247,7 +280,9 @@ internal static partial class Program
             "Diagonal placement inside a cutout");
         Check(Plan(parent,Sheet(stock.Replace("Ст3","Ст5"),20,20)).Nested==0,
             "An opening cannot mix grades");
-        CheckSheetDxf(folder,parent,insert,options);
+        var bevelled=Sheet(stock,30,60);
+        bevelled.Layout!.Preview!.Line(0,2,30,2,chamfer:true);
+        CheckSheetDxf(folder,parent,bevelled,options);
 
         var tight=new SheetEdits(exactNest);
         Check(!tight.Move(0,1,.1,0,0,out _) && !tight.Move(0,0,0,0,30,out string margin) &&
@@ -387,7 +422,7 @@ internal static partial class Program
             moved.Points.Skip(2).SequenceEqual(new[]{5d,50,105}) && arc.Points[3]==320,
             "Rotation must move centres and angles without scaling or editing the input");
         var spline=new CuttingDxf.Curve("SPLINE",CuttingDxf.Thin,new[]{2d,3,4,5,6,7},
-            new[]{1d,.8,1},new[]{0d,0,0,1,1,1},true);
+            new[]{1d,.8,1},new[]{0d,0,0,1,1,1},CuttingDxf.Detail.Marking);
         var text=spline.Transform(45,3,10);
         Check(text.Marking && text.Weights.SequenceEqual(spline.Weights) && text.Knots.SequenceEqual(spline.Knots) &&
             Math.Abs(text.Points[4]-(3-Math.Sqrt(.5)))<1e-9 && Math.Abs(text.Points[5]-(10+13*Math.Sqrt(.5)))<1e-9,
@@ -408,7 +443,8 @@ internal static partial class Program
                 "Export a single sheet without an Excel workbook. "+string.Join(", ",batch.Output.Errors));
             var path=batch.Output.Files.Single();
             var lines=File.ReadAllLines(path);
-            Check(lines.Count(l=>l=="LINE")==14 && lines.Count(l=>l=="BEND")==3 &&
+            Check(lines.Count(l=>l=="LINE")==15 && lines.Count(l=>l=="BEND")==3 &&
+                lines.Count(l=>l=="CHAMFER")==2 && !lines.Contains("BEND_ANGLES") &&
                 lines[Array.IndexOf(lines,"$INSUNITS")+2]=="4" &&
                 lines[Array.IndexOf(lines,"$LIMMAX")+2]=="110" && lines.Last()=="EOF",
                 "DXF sheet scale, folded axes and no extra stock outline");

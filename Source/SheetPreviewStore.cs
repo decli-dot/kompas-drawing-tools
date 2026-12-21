@@ -54,9 +54,10 @@ internal sealed class SheetPreviewStore
 
     internal void Save(ComponentRow row, ExportResult result)
     {
-        if (result.FromPreviewStore || result.Errors.Count != 0 || result.Warnings.Count != 0 ||
+        if (result.FromPreviewStore || result.FlatOptions != ExportOptions.None ||
+            result.Errors.Count != 0 || result.Warnings.Count != 0 ||
             result.Preview is not CuttingDxf flat || !flat.Closed || flat.Geometry.Count > 100000 ||
-            flat.Geometry.Any(c => c.Style != CuttingDxf.Cut && c.Style != CuttingDxf.Fold) ||
+            flat.Geometry.Any(c => c.Style != CuttingDxf.Cut && c.Style != CuttingDxf.Fold && !c.Chamfer) ||
             result.Bends.Count != flat.Geometry.Count(c => c.Style == CuttingDxf.Fold)) return;
         try
         {
@@ -154,6 +155,9 @@ internal sealed class SheetPreviewStore
             {
                 case ("LINE", CuttingDxf.Cut, 4): flat.Line(p[0],p[1],p[2],p[3]); break;
                 case ("LINE", CuttingDxf.Fold, 4): flat.Bend(p[0],p[1],p[2],p[3]); break;
+                // Chamfers are the only thin geometry allowed in this display-only cache.
+                case ("LINE", CuttingDxf.Thin, 4): flat.Line(p[0],p[1],p[2],p[3],chamfer:true); break;
+                case ("ARC", CuttingDxf.Thin, 5): flat.Arc(p[0],p[1],p[2],p[3],p[4],false,chamfer:true); break;
                 case ("CIRCLE", CuttingDxf.Cut, 3): flat.Circle(p[0],p[1],p[2]); break;
                 case ("ARC", CuttingDxf.Cut, 5): flat.Arc(p[0],p[1],p[2],p[3],p[4],false); break;
                 case ("SPLINE", CuttingDxf.Cut, _): flat.Spline(p,weights,knots,ellipseArea:area==0 ? null : area); break;

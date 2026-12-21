@@ -15,7 +15,10 @@ internal sealed class ProductMaterial
     private static readonly Regex Size = new(
         @"(?<![\p{L}\d.,])\d+(?:[.,]\d+)?(?:\s*[хx×*]\s*\d+(?:[.,]\d+)?){0,2}(?![\p{L}\d])",
         RegexOptions.IgnoreCase);
-    private static readonly Regex Standard = new(@"\s*\b(?:ГОСТ|ТУ|ОСТ|DIN|EN)\b.*$", RegexOptions.IgnoreCase);
+    private const string StandardName = @"\b(?:ГОСТ|ТУ|ОСТ|DIN|EN)\b";
+    private static readonly Regex Standard = new(@"\s*" + StandardName + @".*$", RegexOptions.IgnoreCase);
+    private static readonly Regex StockFraction = new(
+        @"(" + StandardName + @"\s+(?:Р\s+)?[\d.]+(?:[-–]\d+)+)\s*/\s*(?=[\p{L}\d])", RegexOptions.IgnoreCase);
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
     // A material like МБС-1 has no stock section. Its digits are part of
@@ -34,6 +37,7 @@ internal sealed class ProductMaterial
     internal double? SectionAreaMm2 { get; }
     internal double? OuterDiameter { get; }
     internal double? WallThickness { get; }
+    internal (double Width,double Height)? ProfileSection { get; }
     internal string Stock { get; } = "";
     internal string Grade { get; } = "";
     internal double? Thickness { get; }
@@ -41,8 +45,7 @@ internal sealed class ProductMaterial
     internal string StockKey { get; } = "";
     internal string ShortName => (Stock + " " + Grade).Trim();
     internal static string Mm(double value) => value.ToString("0.###", Ru);
-    // Use the same decimal midpoint for displayed and checked distances, even
-    // when subtracting CAD coordinates gives e.g. 24.94999999999999 mm.
+    // Keep displayed dimensions and pipe length checks consistent at decimal midpoints.
     internal static double RoundDimension(double mm) =>
         (double)Math.Round((decimal)mm, 1, MidpointRounding.AwayFromZero);
     internal static string Dimension(double mm) => RoundDimension(mm).ToString("0.0", Ru);
@@ -105,11 +108,22 @@ internal sealed class ProductMaterial
         return new ProductMaterial(material,depth);
     }
 
+    // An occurrence may store the stock fraction as plain text even when its
+    // M3D uses $d...;...$. Keep the original property for version and source checks.
+    internal static string UnpackFraction(string material)
+    {
+        string text = material.Replace("$d", " ").Replace("$", "");
+        // Only a slash after the stock standard is a separator. A grade may
+        // itself contain a slash (e.g. AISI 304/304L).
+        return text.Contains("/") && !text.Contains(";") && Prefix.IsMatch(text)
+            ? StockFraction.Replace(text, "$1;", 1) : text;
+    }
+
     internal ProductMaterial(string material)
     {
         // KOMPAS stores a fraction as $d<stock and standard>;<grade and standard>$.
         // In plain material designations the grade can precede the dimensions.
-        string raw = Regex.Replace(material.Replace("$d", " ").Replace("$", ""), @"\s+", " ").Trim();
+        string raw = Regex.Replace(UnpackFraction(material), @"\s+", " ").Trim();
         // A purchased/previously made blank can itself be named "Лист…" or
         // "Труба…". Its caption must never trigger contour recognition.
         if (BilletPrefix.IsMatch(raw))
@@ -182,6 +196,7 @@ internal sealed class ProductMaterial
                 {
                     // Nominal rectangular hollow section before corner radii.
                     SectionAreaMm2=2*tWall*(diameter+wall-2*tWall);
+                    ProfileSection=(diameter,wall);
                     WallThickness=tWall;
                 }
                 if (RoundPipe && dimensions.Length == 3)

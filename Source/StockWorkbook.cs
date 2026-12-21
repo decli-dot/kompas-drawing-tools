@@ -311,11 +311,9 @@ internal static class StockWorkbook
         if (plan.Notes.Count>0 || batch.Items.Any(i=>i.Issues.Count!=0))
         {
             page.Heading("Проверить перед заказом",3);
-            foreach (var note in plan.Notes)
-                page.Heading(note.Item.Row.Description+"  ·  "+note.Note,note.Omitted?13:2);
-            foreach (var item in batch.Items)
-            foreach (var issue in item.Issues.Distinct().Where(s=>!plan.Notes.Any(t=>t.Item==item && t.Note==s)))
-                page.Heading(item.Row.Description+"  ·  "+issue,13);
+            foreach (var (item,issues) in batch.Review())
+            foreach (var issue in issues)
+                page.Heading(item.Row.Description+"  ·  "+issue.Description,issue.Level==IssueLevel.Recommendation?2:13);
         }
         page.Heading("Координаты и схемы приведены на вкладках «Листы» и «Трубы». При изменении состава или количества выполните раскрой заново.",2,32);
         return page;

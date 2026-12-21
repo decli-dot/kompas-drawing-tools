@@ -16,7 +16,7 @@ internal static partial class Program
             ProductionItem Part(string id,string material,int count,double w,bool frame)
             {
                 var row=new ComponentRow { Kind=ComponentKind.Part,Marking=id,Name=id,FileName=id+".m3d",
-                    Sheet=true,Unfold=true,Material=material,ModelThickness=3,Quantity=count };
+                    Sheet=true,HasSheetChamfers=true,Unfold=true,Material=material,ModelThickness=3,Quantity=count };
                 tree.Add(row,tree.Root);
                 var item=new ProductionItem(row);
                 var d=new CuttingDxf();
@@ -34,7 +34,8 @@ internal static partial class Program
                 return item;
             }
             var frame=Part("ТСТ.001",stock,1,180,true);
-            frame.LayoutOptions=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark|ExportOptions.DebugFragment;
+            frame.LayoutOptions=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark|
+                ExportOptions.DebugFragment|ExportOptions.HideChamferLines;
             var pair=Part("ТСТ.002","Лист 3х110х110;Ст3",2,30,false);
             Part("ТСТ.003",stock,1,28,false); // outside selection
             return (tree,frame,pair,StockPlan.Make(new[]{frame,pair},tree.Rows,options,default));
@@ -125,7 +126,9 @@ internal static partial class Program
             var b=Fixture();
             var choices=file.Resolve(b.Tree);
             Check(file.Subset && file.Gap==3.2 && !file.AutomaticCutouts && choices.Count==2 &&
-                choices[b.Frame.Row]==(ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark),"Restore sheet options for the original selection");
+                choices[b.Pair.Row]==ExportOptions.None && choices[b.Frame.Row]==(ExportOptions.BendAngles|
+                    ExportOptions.RightAngles|ExportOptions.Mark|ExportOptions.HideChamferLines),
+                "Keep independent chamfer modes after restoring the original selection");
             SheetEdits.Open(b.Plan,file,path,default);
             var resumed=b.Plan.Edits!;
             Check(resumed.CheckSavedFile() && edits.CheckSavedFile(),"Verify saved and reopened file revisions");

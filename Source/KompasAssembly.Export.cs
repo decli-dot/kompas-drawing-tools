@@ -11,6 +11,8 @@ namespace KompasDrawingTools;
 internal enum ExportOptions
 {
     None = 0, BendAngles = 1, DebugFragment = 2, Mark = 4, RightAngles = 64,
+    // An absent flag in existing layouts keeps the original thin lines.
+    HideChamferLines = 256,
     Sheet = BendAngles | RightAngles | DebugFragment | Mark,
     RemoveChamfers = 8, RemoveThreads = 16, Tube = RemoveChamfers | RemoveThreads, MaxThickness = 32, Allowance = 128
 }
@@ -146,10 +148,10 @@ internal sealed partial class KompasAssembly
 
     // Use exactly the same private copy, embodiment and projection as export.
     // A null destination returns geometry to the viewer without publishing files.
-    internal (string Size, string[] SheetIssues, BlankKind Kind) MeasureSheet(AssemblyComposition snapshot, ComponentRow row, CancellationToken token = default)
+    internal (string Size, ReviewIssue[] SheetIssues, BlankKind Kind, bool ChamferLines) MeasureSheet(AssemblyComposition snapshot, ComponentRow row, CancellationToken token = default)
     {
         var flat = PreviewSheet(snapshot, row, ExportOptions.None, false, interactive: true, token: token);
-        return (flat.Dimensions, flat.CheckSheet(row), BlankTypes.For(row,flat.HasFolds));
+        return (flat.Dimensions, flat.CheckSheet(row), BlankTypes.For(row,flat.HasFolds), flat.Preview!.HasChamferLines);
     }
 
     internal ExportResult PreviewSheet(AssemblyComposition snapshot, ComponentRow row, ExportOptions options,
@@ -267,7 +269,7 @@ internal sealed partial class KompasAssembly
     {
         var row = choice.Row;
         var options = choice.Options;
-        WithComponentModel(docs,original,row,ExportSelected);
+        WithComponentModel(docs,original,row,ExportSelected,notes:result.Notes);
 
         void ExportSelected(ComDispatch doc,ComDispatch model,ComDispatch selected,ComDispatch feature,
             string source,bool privatePart)
@@ -360,6 +362,17 @@ internal sealed partial class KompasAssembly
                         else result.Notes.Add(location);
                     }
                 }
+                // Place lettering and arrows against the same projection in either mode.
+                // Only the finished, private flat is filtered, before caching or publishing.
+                if (flat.HasChamferLines)
+                {
+                    if (options.HasFlag(ExportOptions.HideChamferLines))
+                    {
+                        flat.HideChamferLines();
+                        result.Notes.Add("Внутренние линии фасок скрыты.");
+                    }
+                    else result.Notes.Add($"Внутренние линии фасок перенесены на слой {CuttingDxf.ChamferLayer} тонкой линией.");
+                }
                 // The order report uses exactly the contour sent to the
                 // converter, with no second opening of the part.
                 result.FlatOptions = SheetGeometryCache.Flags(options);
@@ -370,10 +383,31 @@ internal sealed partial class KompasAssembly
         }
     }
 
-    // Use one path for source stock inspection, preview and publishing: same
-    // saved M3D, same embodiment, no edits to the live document.
+    private static int ComponentEmbodiment(ComDispatch versions, ComponentRow row)
+    {
+        if (row.Occurrence is not PartOccurrence occurrence) return row.Embodiment;
+        // Only the private M3D exposes IEmbodiment objects for the full tree.
+        // Flag 7 keeps the embodiment and additional number, without the document code.
+        string Number(int i) => ExportFiles.CleanMarking(versions.Call("GetEmbodimentMarking", i, 7, false) as string ?? "");
+        bool LeftHanded(int i)
+        {
+            using var version = versions.RequireObject("Embodiment", i);
+            return version.GetBool("LeftHandedCS");
+        }
+        bool IsChild(int child, int parent)
+        {
+            using var version = versions.RequireObject("Embodiment", child);
+            using var owner = version.GetObject("Owner");
+            using var source = versions.RequireObject("Embodiment", parent);
+            return owner != null && owner.IsSameObject(source);
+        }
+        return occurrence.Resolve(row.Embodiment, versions.GetInt("EmbodimentCount"), Number, LeftHanded, IsChild);
+    }
+
+    // Inspect stock, preview and publish using the same private embodiment.
     private void WithComponentModel(ComDispatch docs, ComDispatch original, ComponentRow row,
-        Action<ComDispatch,ComDispatch,ComDispatch,ComDispatch,string,bool> inspect, bool readingStock = false)
+        Action<ComDispatch,ComDispatch,ComDispatch,ComDispatch,string,bool> inspect, bool readingStock = false,
+        List<string>? notes = null)
     {
         using var existing = docs.GetObject("Item", row.FileName);
         bool detail = string.Equals(Path.GetExtension(row.FileName), ".m3d", StringComparison.OrdinalIgnoreCase);
@@ -414,20 +448,51 @@ internal sealed partial class KompasAssembly
                 using var model = As(doc, "IKompasDocument3D");
                 using var part = model.RequireObject("TopPart");
                 using var versions = As(part, "IEmbodimentsManager");
-                if (versions.GetInt("CurrentEmbodimentIndex") != row.Embodiment)
+                int index = ComponentEmbodiment(versions, row);
+                void Select(ComDispatch manager, int target)
                 {
+                    if (manager.GetInt("CurrentEmbodimentIndex") == target) return;
                     if (scratch == null || !owned)
                         throw new UserInputException("В сборке выбрано другое исполнение. Проверьте его в КОМПАСе.");
-                    if (!Convert.ToBoolean(versions.Call("SetCurrentEmbodiment", row.Embodiment)) ||
-                        versions.GetInt("CurrentEmbodimentIndex") != row.Embodiment)
+                    if (!Convert.ToBoolean(manager.Call("SetCurrentEmbodiment", target)) ||
+                        manager.GetInt("CurrentEmbodimentIndex") != target)
                         throw new UserInputException("Не удалось открыть нужное исполнение.");
                     SaveCopy(doc, scratch);
                 }
 
+                string? insertedShape = null;
+                if (index == row.Embodiment) Select(versions, index);
+                else
+                {
+                    // A child can also have different holes or dimensions.
+                    // Check local meshes before accepting a change of handedness.
+                    Select(versions, row.Embodiment);
+                    using var inserted = model.RequireObject("TopPart");
+                    insertedShape = SolidMesh(inserted, row).Signature();
+                    using var manager = As(inserted, "IEmbodimentsManager");
+                    Select(manager, index);
+                }
+
                 using var selected = model.RequireObject("TopPart");
+                if (row.Occurrence is PartOccurrence occurrence)
+                {
+                    using var current = As(selected, "IEmbodimentsManager");
+                    if (current.GetInt("CurrentEmbodimentIndex") != index ||
+                        selected.GetBool("LeftHandedCS") != occurrence.LeftHanded ||
+                        index != row.Embodiment && !string.Equals(occurrence.Number,
+                            ExportFiles.CleanMarking(current.Call("GetCurrentEmbodimentMarking", 7, false) as string ?? ""),
+                            StringComparison.OrdinalIgnoreCase))
+                        throw new UserInputException("КОМПАС не подтвердил исполнение и зеркальность детали.");
+                }
                 using var feature = As(selected, "IFeature7");
                 if (!feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
                     throw new UserInputException("Проверьте модель и внешние ссылки компонента.");
+                if (insertedShape != null)
+                {
+                    if (SolidMesh(selected, row).Signature() != insertedShape)
+                        throw new UserInputException("Не удалось подтвердить совпадение геометрии зеркального исполнения и вставленной детали. Проверьте исполнение в сборке.");
+                    notes?.Add($"Зеркальное исполнение подтверждено. Индекс в сборке {row.Embodiment}, для выгрузки {index}.");
+                }
                 inspect(doc,model,selected,feature,source,scratch != null && owned);
                 if (!detail && owned) CheckSource(doc,row);
             }

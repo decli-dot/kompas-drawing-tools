@@ -91,14 +91,22 @@ internal sealed partial class AssemblyPage
         {
             int end = message.IndexOf('·');
             if (end > 0) return message.Substring(0,end).TrimEnd() +
-                (message.Contains("внутренний угол") ? " · угол < 90°" :
+                (message.Contains("диаметр вальцовки") ? " · вальцовка" :
+                message.Contains("внутренний угол") ? " · угол < 90°" :
                 message.Contains("радиус") ? " · радиус" : message.Contains("кромк") ? " · до края" : " · расстояние");
         }
         if (message.StartsWith("Обечайка · ")) return message.Contains("толщина") ? "Толщина листа" : "Диаметр вальцовки";
         if (message.StartsWith("Пластина БЧ · ")) return "Размеры БЧ и DXF";
+        if (message==StockChecks.ObliqueCut) return "Косой рез · нужен чертёж";
         if (message.StartsWith("Труба БЧ · ")) return "Длина трубы БЧ";
         if (message.StartsWith("Труба · в детали ")) return "Сечение трубы";
         if (message.StartsWith(StockPlan.FormatNotice,StringComparison.Ordinal)) return StockPlan.FormatNotice;
+        if (message == StockChecks.SourceNotice) return "Заготовка по M3D";
+        if (message.StartsWith("Подставлен единственный формат",StringComparison.Ordinal)) return "Автоподбор листа";
+        if (message.StartsWith("Не задан однозначный формат",StringComparison.Ordinal)) return "Задайте формат листа";
+        if (message.StartsWith("Зеркальное ",StringComparison.Ordinal) || message.StartsWith("Зеркальные ",StringComparison.Ordinal))
+            return "Зеркальная деталь";
+        if (message.StartsWith("Совпадает геометрия",StringComparison.Ordinal)) return "Одинаковая геометрия";
         if (message.StartsWith("Материал ") && message.Contains("модель")) return "Толщина";
         return message.Length <= 36 ? message : message.Substring(0, 34).TrimEnd() + "…";
     }
@@ -107,9 +115,15 @@ internal sealed partial class AssemblyPage
     // to use the original cells and component properties.
     private void FormatPosition(object? sender, DataGridViewCellFormattingEventArgs e)
     {
-        if (detailed.Checked || e.RowIndex < 0 || e.ColumnIndex < 0 ||
+        if (e.RowIndex < 0 || e.ColumnIndex < 0 ||
             table.Rows[e.RowIndex].Tag is not ComponentNode node) return;
         var item = node.Item;
+        if (detailed.Checked)
+        {
+            if (table.Columns[e.ColumnIndex].Name == "result" && partIssues.ContainsKey(item))
+                e.Value = table.Rows[e.RowIndex].Cells[e.ColumnIndex].ToolTipText;
+            return;
+        }
         switch (table.Columns[e.ColumnIndex].Name)
         {
             case "name":
@@ -124,7 +138,11 @@ internal sealed partial class AssemblyPage
                 break;
             case "result":
                 if (e.Value is string { Length: > 0 } text)
-                    e.Value = (e.CellStyle.ForeColor == Error ? "!  " : "⚠  ") + SummaryOf(item,text);
+                {
+                    if (partIssues.TryGetValue(item,out var issues))
+                        e.Value = issues.Length == 1 || item.MissingLink ? issues[0].Caption+"\n"+SummaryOf(item,text) :
+                            string.Join("\n",issues.GroupBy(i=>i.Level).Select(g=>ReviewIssue.Counter(g.Key,g.Count())));
+                }
                 else if (verified.Contains(item))
                 {
                     e.Value = "Проверено";
@@ -212,8 +230,7 @@ internal sealed partial class AssemblyPage
         positionTitle.Text = item == null ? "" : (item.DisplayName + "  " + item.Marking).Trim();
         hints.SetToolTip(positionTitle,positionTitle.Text);
         detail.Text = problems.Length != 0 ? problems : text;
-        detail.ForeColor = problems.Length == 0 ? Muted :
-            table.CurrentRow?.Cells["result"].Style.ForeColor == Error ? Error : Warning;
+        detail.ForeColor = problems.Length == 0 ? Muted : table.CurrentRow?.Cells["result"].Style.ForeColor ?? Ink;
         hints.SetToolTip(detail,detail.Text);
         positionInfo.Enabled = node != null;
         openModel.Enabled = !Busy && !FromDisk && node != null;

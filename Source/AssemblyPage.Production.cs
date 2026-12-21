@@ -17,7 +17,7 @@ internal sealed partial class AssemblyPage
     private readonly CommandButton productionMenu = new("Раскрой ▾", style:CommandStyle.Quiet);
     private readonly OptionCheck onlyIssues = new("С замечаниями") { AccessibleName = "Только с замечаниями" };
     private readonly ProductionOptions production = new() { FullWorkbook = true };
-    private readonly Dictionary<ComponentRow,List<string>> review = new();
+    private readonly Dictionary<ComponentRow,ReviewIssue[]> review = new();
     private readonly HashSet<ComponentRow> verified = new();
 
     private void ShowExportReport() =>
@@ -273,7 +273,7 @@ internal sealed partial class AssemblyPage
         int made = count + output.Files.Count - versions;
         Message((output.StockSummary.Length>0 ? output.StockSummary+" · " : "")+
             (made == 0 && versions != 0 ? "Версия сохранена" : $"Создано файлов {made}" +
-            (versions == 0 ? "" : " · Версия сохранена")) + $" · Ошибок {errors.Count}",errors.Count > 0);
+            (versions == 0 ? "" : " · Версия сохранена")) + $" · Ошибок записи {errors.Count}",errors.Count > 0);
     }
 
     private void ConfigureFormats()
@@ -290,7 +290,7 @@ internal sealed partial class AssemblyPage
         log.Clear();
         results.Clear();
         RefreshChecks();
-        UpdateTree();
+        if (!FilteringIssues) UpdateTree();
         if (InReports) CalculateReports();
         else Message("Габариты листа обновлены. Откройте предпросмотр раскроя для пересчёта.");
     }
@@ -338,17 +338,18 @@ internal sealed partial class AssemblyPage
             foreach (var pair in choices.Where(p=>p.Key.CanDxf))
             {
                 if (file.Subset) selected.Add(pair.Key);
-                SetCheck(pair.Key,"angles",(pair.Value&ExportOptions.BendAngles)!=0);
-                SetCheck(pair.Key,"rightAngles",(pair.Value&ExportOptions.RightAngles)!=0);
+                SetMode(pair.Key,"angles",pair.Value);
+                if (Eligible(pair.Key,"chamferLines")) SetMode(pair.Key,"chamferLines",pair.Value);
                 if (pair.Key.Flange!=null) SetCheck(pair.Key,"allowance",pair.Value.HasFlag(ExportOptions.Allowance));
                 SetCheck(pair.Key,"marking",(pair.Value&ExportOptions.Mark)!=0);
             }
             SyncChecks("select");
             SyncChecks("angles");
+            SyncChecks("chamferLines");
             SyncChecks("marking");
             SyncChecks("allowance");
             foreach (var item in batch.Items.Where(i=>i.Layout!=null))
-                SetDimensions(item.Row,item.Size,"",item.Layout!.CheckSheet(item.Row));
+                SetLayoutDimensions(item.Row,item.Size,item.Layout!);
             Remember(plan);
             Message(recovery ? $"Раскрой восстановлен · листов {plan.Sheets} · сохраните проект через Ctrl + S" :
                 $"Раскрой проверен · листов {plan.Sheets} · "+Path.GetFileName(path));
@@ -400,6 +401,38 @@ internal sealed partial class AssemblyPage
             result.WritePreview(target,plan,token,sheetNumber,()=>session.CheckOutputSources(data,token));
             return result.Output;
         },result=>{ log.Clear(); ClearIssues(); CompleteFiles(result); });
+    }
+
+    private void AcceptReview(ProductionBatch batch, bool check)
+    {
+        log.Clear();
+        ClearIssues();
+        if (check)
+        {
+            review.Clear();
+            verified.Clear();
+            results.Clear();
+            coverage=$"Проверка изделия · {DateTime.Now:HH:mm:ss} · позиций {batch.Items.Count} · " +
+                $"контуров {batch.Items.Count(i=>i.Layout!=null)} · вне раскроя {batch.Plan?.Missed}";
+        }
+        foreach (var (entry,issues) in batch.Review())
+        {
+            var row = entry.Row;
+            if (entry.Layout != null) SetLayoutDimensions(row,entry.Size,entry.Layout);
+            if (issues.Length == 0)
+            {
+                if (check) verified.Add(row);
+                continue;
+            }
+            if (check) review[row] = issues;
+            else foreach (var issue in issues) notices.Add((row,issue));
+            log.Add(row.Description + "\r\n" + string.Join("\r\n",issues.Select(i=>i.Description)));
+        }
+        if (check)
+        {
+            var counts = new ReviewCounts(review.Values.SelectMany(list=>list));
+            log.Insert(0,$"Проверено позиций {batch.Items.Count} · С замечаниями {review.Count}\r\n"+counts.Summary);
+        }
     }
 
     private void Review(ProductionOptions? output = null, bool previewLayout=false, ComponentRow? material=null, bool offerReport=false)
@@ -468,7 +501,7 @@ internal sealed partial class AssemblyPage
                 // Previewing must not replace the previous export report.
                 var plan=batch.Plan!;
                 foreach (var item in batch.Items.Where(i=>i.Layout!=null))
-                    SetDimensions(item.Row,item.Size,"",item.Layout!.CheckSheet(item.Row));
+                    SetLayoutDimensions(item.Row,item.Size,item.Layout!);
                 if (plan.Sheets==0)
                 {
                     Message("Нет размещённых заготовок. " + plan.Notes.FirstOrDefault().Note,true);
@@ -479,36 +512,11 @@ internal sealed partial class AssemblyPage
                 Post(()=>{ if (composition==data) ShowLayout(plan); });
                 return;
             }
-            log.Clear();
-            ClearIssues();
-            if (check)
-            {
-                review.Clear();
-                verified.Clear();
-                results.Clear();
-                coverage=$"Проверка изделия · {DateTime.Now:HH:mm:ss} · позиций {batch.Items.Count} · " +
-                    $"контуров {batch.Items.Count(i=>i.Layout!=null)} · вне раскроя {batch.Plan?.Missed}";
-            }
-            var notices=batch.Plan?.Notes.Where(n=>!n.Omitted).ToLookup(n=>n.Item,n=>n.Note);
-            foreach (var entry in batch.Items)
-            {
-                var row = entry.Row;
-                if (entry.Layout != null) SetDimensions(row,entry.Size,"",entry.Layout.CheckSheet(row));
-                var list = entry.Issues.Concat(notices?[entry] ?? Enumerable.Empty<string>()).Distinct().ToList();
-                if (check && list.Count == 0) verified.Add(row);
-                if (list.Count == 0) continue;
-                if (check) review[row] = list;
-                log.Add(row.Description + "\r\n" + string.Join("\r\n",list));
-                foreach (string issue in list) warnings.Add((row,issue));
-            }
-            if (check)
-            {
-                log.Insert(0,$"Проверено позиций {batch.Items.Count} · С замечаниями {review.Count}");
-            }
+            AcceptReview(batch, check);
             if (output == null)
             {
-                log.Insert(0,batch.Output.StockDetails);
-                Message(batch.Output.StockSummary+" · С замечаниями "+review.Count);
+                log.Insert(1,batch.Output.StockDetails);
+                Message(batch.Output.StockSummary);
             }
             else if (output.Cards && batch.Output.Files.Count == 0 && batch.Output.Errors.Count == 0)
                 Message("В выбранных деталях нет гибов.");

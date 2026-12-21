@@ -38,9 +38,11 @@ internal sealed class SheetGeometryCache
         internal bool Current => version==AssemblyGeometryCache.Key(Row);
     }
 
-    internal static ExportOptions Flags(ExportOptions options) =>
-        options & (ExportOptions.BendAngles | ExportOptions.RightAngles | ExportOptions.Mark | ExportOptions.Allowance |
-            ExportOptions.MaxThickness | ExportOptions.RemoveChamfers);
+    internal const ExportOptions ProjectionFlags = ExportOptions.BendAngles | ExportOptions.RightAngles |
+        ExportOptions.Mark | ExportOptions.Allowance | ExportOptions.MaxThickness | ExportOptions.RemoveChamfers |
+        ExportOptions.HideChamferLines;
+
+    internal static ExportOptions Flags(ExportOptions options) => options & ProjectionFlags;
 
     internal ExportResult? Find(ComponentRow row, ExportOptions options, bool detailed)
     {

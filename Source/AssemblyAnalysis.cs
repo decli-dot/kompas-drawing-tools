@@ -50,8 +50,8 @@ internal sealed class AssemblyAnalysis
     }
 
     internal AssemblyAnalysis(AssemblyComposition? data, IEnumerable<string> operations,
-        IEnumerable<(ComponentRow Item,string Text)> errors, IEnumerable<(ComponentRow Item,string Text)> warnings,
-        IReadOnlyDictionary<ComponentRow,List<string>> review, IReadOnlyDictionary<ComponentRow,ExportResult> results,
+        IEnumerable<(ComponentRow Item,string Text)> errors, IEnumerable<(ComponentRow Item,ReviewIssue Issue)> messages,
+        IReadOnlyDictionary<ComponentRow,ReviewIssue[]> review, IReadOnlyDictionary<ComponentRow,ExportResult> results,
         Func<ComponentRow,ExportOptions> options, string coverage, AssemblyWorker? worker = null,
         IReadOnlyDictionary<ComponentRow,string>? measurements = null, bool previousOnly = false)
     {
@@ -78,7 +78,7 @@ internal sealed class AssemblyAnalysis
         report.AppendLine($"Всего с учётом скрытых ветвей {tree.PositionCount} · потеряно связей {tree.Rows.Count(r=>r.MissingLink)} · из кэша {tree.Inspections.Hits} · результатов выгрузки {results.Count}");
         report.AppendLine($"Позиций {data.PositionCount} · исключено {data.Excluded} · DXF {data.Rows.Count(r=>r.CanDxf)} · IGES {data.Rows.Count(r=>r.CanIges)}");
         var failures=errors.ToLookup(e=>e.Item,e=>e.Text);
-        var notices=warnings.ToLookup(e=>e.Item,e=>e.Text);
+        var notices=messages.ToLookup(e=>e.Item,e=>e.Issue);
         var details=new StringBuilder();
         var counts=new Dictionary<string,int>();
         var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -99,7 +99,7 @@ internal sealed class AssemblyAnalysis
             if (row.Blank!=null && !row.PrepareBlank) Add("Настройки",row.BlankHint);
             var item=new ProductionItem(row);
             foreach (string issue in item.Issues) Add("Состав",issue);
-            foreach (string issue in row.SheetIssues) Add("Развёртка",issue);
+            foreach (var issue in row.SheetIssues) Add("Развёртка · "+issue.Caption,issue.Text);
             Add("Предпросмотр",row.PreviewProblem);
             if (results.TryGetValue(row,out var saved))
             {
@@ -108,8 +108,8 @@ internal sealed class AssemblyAnalysis
             }
             foreach (var reason in failures[row]) Add("Ошибка",reason);
             if (review.TryGetValue(row,out var found))
-                foreach (var reason in found) Add("Проверка изделия",reason);
-            foreach (var reason in notices[row]) Add("Предупреждение",reason);
+                foreach (var reason in found) Add("Проверка изделия · "+reason.Caption,reason.Text);
+            foreach (var reason in notices[row]) Add(reason.Caption,reason.Text);
             if (issues.Count==0) continue;
 
             if (!previousOnly)
@@ -118,7 +118,7 @@ internal sealed class AssemblyAnalysis
                 if (row.ReportProblem || row.PreviewProblem.Length != 0 || row.SheetIssues.Length > 0 ||
                     row.FlatIssue.Length > 0 || row.FeatureProblem.Length > 0 || failures[row].Any() ||
                     saved?.Errors.Count > 0 || measurements?.ContainsKey(row) == true ||
-                    found?.Any(note => !note.StartsWith(StockPlan.FormatNotice,StringComparison.Ordinal)) == true ||
+                    found?.Any(note => note.Level!=IssueLevel.Recommendation) == true ||
                     row.CaptionIssue.Length > 0)
                     Failures.Add(row);
             }
@@ -135,11 +135,16 @@ internal sealed class AssemblyAnalysis
             if (flags.HasFlag(ExportOptions.Mark)) modes.Add("маркировка");
             if (flags.HasFlag(ExportOptions.BendAngles))
                 modes.Add(flags.HasFlag(ExportOptions.RightAngles) ? "все углы гиба" : "углы гиба без 90°");
+            if (row.AvailableOptions.HasFlag(ExportOptions.HideChamferLines))
+                modes.Add(flags.HasFlag(ExportOptions.HideChamferLines) ? "линии фасок скрыты" : "тонкие линии фасок");
             if (flags.HasFlag(ExportOptions.DebugFragment)) modes.Add("FRW");
             if (row.IsItem)
             {
                 string mm=row.ModelThickness is double depth ? " · S тела "+ProductMaterial.Mm(depth)+" мм" : "";
-                details.AppendLine($"  {Clean(row.Spec.Stock)}{mm} · исполнение {row.Embodiment} · " +
+                string embodiment = row.Occurrence is PartOccurrence occurrence
+                    ? $"в сборке исполнение {row.Embodiment}" + (occurrence.LeftHanded ? " · левая система координат" : "")
+                    : $"исполнение {row.Embodiment}";
+                details.AppendLine($"  {Clean(row.Spec.Stock)}{mm} · {embodiment} · " +
                     (row.CanDxf ? "DXF" : row.CanIges ? "IGES" : "без выгрузки") +
                     (modes.Count>0 ? " · "+string.Join(", ",modes) : ""));
                 if (row.Blank!=null && row.PrepareBlank) details.AppendLine("  "+row.Blank.Description);

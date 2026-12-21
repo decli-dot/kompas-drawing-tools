@@ -10,47 +10,72 @@ namespace KompasDrawingTools;
 internal sealed partial class AssemblyPage
 {
     private readonly Dictionary<ComponentRow, ExportResult> results = new();
-    private readonly List<(ComponentRow Item, string Text)> warnings = new(), errors = new();
-    private readonly Dictionary<ComponentRow, (bool Error, string[] Messages)> operationIssues = new();
+    // File creation failures are kept separate from inspection errors. Only the former
+    // can make an export incomplete.
+    private readonly List<(ComponentRow Item, string Text)> errors = new();
+    private readonly List<(ComponentRow Item, ReviewIssue Issue)> notices = new();
+    private readonly Dictionary<ComponentRow, ReviewIssue[]> operationIssues = new();
+    private readonly Dictionary<ComponentRow, ReviewIssue[]> partIssues = new();
     private readonly Dictionary<ComponentRow, string> sizeErrors = new();
-    private readonly LinkLabel warningLink = new(), errorLink = new();
+    private readonly LinkLabel errorLink = new(), warningLink = new(), recommendationLink = new();
+    private bool showCounts, splitCounts;
+    private IssueLevel? issueFilter;
+    private bool FilteringIssues => issueFilter.HasValue || onlyIssues.Checked;
 
-    private TableLayoutPanel BuildFeedback()
+    private static Color IssueColor(IssueLevel level) => level switch
     {
-        var panel = Grid(4, 1);
-        Rows(panel, 0);
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        panel.Controls.Add(status, 0, 0);
-        void Add(LinkLabel link, int column, Color color, List<(ComponentRow Item, string Text)> list)
+        IssueLevel.Error => Error,
+        IssueLevel.Warning => Warning,
+        _ => SystemInformation.HighContrast ? Ink : Blue
+    };
+
+    private Panel BuildFeedback()
+    {
+        var panel = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        status.Dock = DockStyle.None;
+        panel.Controls.Add(status);
+        void Add(LinkLabel link, IssueLevel level)
         {
-            panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor = color;
             link.Font = Small;
             link.AutoSize = true;
-            link.Anchor = AnchorStyles.Right;
-            link.Margin = new Padding(6, 0, 8, 0);
             link.Visible = false;
-            link.LinkClicked += (_, _) =>
+            link.LinkClicked += (_, _) => ToggleIssueFilter(level);
+            link.KeyDown += (_, e) =>
             {
-                if (Busy || list.Count == 0) return;
-                if (list.Count == 1) { GoToIssue(list[0].Item); return; }
-                var menu = PrepareMenu();
-                foreach (var issue in list)
-                {
-                    string label = (issue.Item.Description + "  ·  " + issue.Text).Replace("&", "&&");
-                    menu.Items.Add(label, null, (_, _) => GoToIssue(issue.Item));
-                }
-                menu.Show(link, 0, link.Height);
+                if (e.KeyData != Keys.Space) return;
+                e.SuppressKeyPress = true;
+                ToggleIssueFilter(level);
             };
-            panel.Controls.Add(link, column, 0);
+            panel.Controls.Add(link);
         }
-        Add(warningLink, 1, Warning, warnings);
-        Add(errorLink, 2, Error, errors);
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        panel.Controls.Add(backToProduct, 3, 0);
+        Add(errorLink, IssueLevel.Error);
+        Add(warningLink, IssueLevel.Warning);
+        Add(recommendationLink, IssueLevel.Recommendation);
+        backToProduct.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        panel.Controls.Add(backToProduct);
         backToProduct.LinkClicked += (_, _) =>
         {
             if (composition != null) OpenInKompas(composition.Root, resume: true);
+        };
+        panel.Layout += (_,_) =>
+        {
+            int height = splitCounts ? panel.Height / 2 : panel.Height;
+            int right = panel.ClientSize.Width, gap = this.Dp(12);
+            void Place(LinkLabel link,int y)
+            {
+                if (!link.Visible) return;
+                right -= link.Width;
+                link.Location = new Point(right,y+(height-link.Height)/2);
+                right -= gap;
+            }
+            Place(backToProduct,0);
+            if (splitCounts) status.SetBounds(0,0,Math.Max(0,right),height);
+            int top = splitCounts ? height : 0;
+            if (splitCounts) right = panel.ClientSize.Width;
+            Place(recommendationLink,top);
+            Place(warningLink,top);
+            Place(errorLink,top);
+            if (!splitCounts) status.SetBounds(0,0,Math.Max(0,right),height);
         };
         return panel;
     }
@@ -58,79 +83,125 @@ internal sealed partial class AssemblyPage
     private void ClearIssues()
     {
         errors.Clear();
-        warnings.Clear();
+        notices.Clear();
         operationIssues.Clear();
-        errorLink.Visible = warningLink.Visible = false;
     }
 
     private void ShowIssues()
     {
-        warningLink.Text = $"⚠ Предупреждений {warnings.Count}";
-        warningLink.Visible = warnings.Count > 0;
-        errorLink.Text = $"Ошибок {errors.Count}";
-        errorLink.Visible = errors.Count > 0;
-    }
-
-    private void GoToIssue(ComponentRow item)
-    {
-        if (Busy) return;
-        if (SpecificGroup && !InGroup(item)) ChangeParameters(ParameterView.Off);
-        if (onlyIssues.Checked && !Occurrences(item).Any(HasIssue)) onlyIssues.Checked = false;
-        if (filtering && !FoundItems().Contains(item)) search.Clear();
-        var row = RowsInTable.Where(r => Node(r).Item == item).OrderByDescending(r => r.Visible).FirstOrDefault();
-        if (row == null) return;
-        if (!row.Visible)
+        bool show = partIssues.Count > 0 || verified.Count > 0 || issueFilter.HasValue;
+        var counts = new ReviewCounts(partIssues.Values.SelectMany(list=>list));
+        void Set(LinkLabel link,IssueLevel level,int n)
         {
-            for (var n = Node(row).Parent; n != null; n = n.Parent) collapsed.Remove(n);
-            UpdateTree();
+            bool active = issueFilter == level;
+            string title = ReviewIssue.Counter(level,n);
+            string action = active ? "Снять фильтр" : n > 0 ? "Показать позиции этой категории" : "Нет замечаний этой категории";
+            if (link.AccessibleName != title || link.AccessibleDescription != action)
+            {
+                link.Text = active ? title + "  ×" : title;
+                link.AccessibleName = title;
+                link.AccessibleDescription = action;
+                link.LinkBehavior = active ? LinkBehavior.AlwaysUnderline : LinkBehavior.HoverUnderline;
+                link.BackColor = active ? SelectedRow : Color.Transparent;
+                link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor =
+                    active && SystemInformation.HighContrast ? SelectedInk : IssueColor(level);
+                hints.SetToolTip(link,title + " · " + action);
+            }
+            // Editing a position can remove the last issue while the filter is still on.
+            link.Enabled = link.TabStop = n > 0 || active;
+            link.Visible = show;
         }
-        table.CurrentCell = row.Cells["result"];
-        table.Focus();
-        ShowDetail(false);
+        Set(errorLink,IssueLevel.Error,counts.Errors);
+        Set(warningLink,IssueLevel.Warning,counts.Warnings);
+        Set(recommendationLink,IssueLevel.Recommendation,counts.Recommendations);
+        if (showCounts != show)
+        {
+            showCounts = show;
+            resizeTools();
+        }
     }
 
-    private static bool HasIssue(DataGridViewRow row) => row.Cells["result"].Value is string { Length: > 0 };
+    private void ToggleIssueFilter(IssueLevel level)
+    {
+        if (Busy || composition == null) return;
+        if (InReports) SwitchReport(ReportTab.Details);
+        if (expandedPreview) preview.ToggleExpand();
+        table.EndEdit();
+        issueFilter = issueFilter == level ? null : level;
+        UpdateTree();
+    }
+
+    private bool MatchesIssues(ComponentRow item) => !FilteringIssues ||
+        partIssues.TryGetValue(item, out var issues) &&
+        (issueFilter is not IssueLevel level || issues.Any(i => i.Level == level));
+
+    // A summary normally omits the product, but a report error can belong to the product itself.
+    private void UpdateFilteredRoot()
+    {
+        if (!Summary || composition is not { StandalonePart: false } data) return;
+        bool include = FilteringIssues && MatchesIssues(data.Product);
+        if (rowsByItem.TryGetValue(data.Product, out var rows))
+        {
+            if (include) return;
+            table.Rows.Remove(rows[0]);
+            rowsByItem.Remove(data.Product);
+        }
+        else if (include) AddNode(data.Root);
+    }
 
     private void RefreshChecks()
     {
-        // Reports and cutting plans can add messages without producing an export file.
         operationIssues.Clear();
-        var failed = new HashSet<ComponentRow>(errors.Select(x => x.Item));
-        foreach (var group in errors.Concat(warnings).GroupBy(x => x.Item, x => x.Text))
-            operationIssues[group.Key] = (failed.Contains(group.Key), group.ToArray());
+        foreach (var group in notices.Concat(errors.Select(e=>(e.Item,Issue:new ReviewIssue(e.Text,IssueLevel.Error))))
+            .GroupBy(x=>x.Item,x=>x.Issue))
+            operationIssues[group.Key] = group.ToArray();
         foreach (var row in RowsInTable) ShowPartCheck(row);
-        UpdateIssueCount();
+        CheckSummaryRoot();
+        if (FilteringIssues) UpdateTree(keepMessage:true);
+        else UpdateIssueCount();
+    }
+
+    // A failed report belongs to the product even when the summary hides its root row.
+    private void CheckSummaryRoot()
+    {
+        if (Summary && composition is { StandalonePart: false } data) CollectIssues(data.Product);
+    }
+
+    private ReviewIssue[] CollectIssues(ComponentRow item)
+    {
+        var messages = new ReviewIssues();
+        if (results.TryGetValue(item, out var result)) messages.AddRange(result.Errors,IssueLevel.Error);
+        if (sizeErrors.TryGetValue(item, out var sizeError)) messages.Add(sizeError,IssueLevel.Error);
+        messages.Add(item.PreviewProblem,IssueLevel.Error);
+        if (operationIssues.TryGetValue(item, out var latest)) messages.AddRange(latest);
+        messages.AddRange(ProductionItem.ModelIssues(item));
+        messages.AddRange(item.SheetIssues);
+        if (review.TryGetValue(item,out var found)) messages.AddRange(found);
+        if (result != null) messages.AddRange(result.Warnings);
+
+        var issues = messages.Ordered();
+        if (issues.Length == 0) partIssues.Remove(item);
+        else partIssues[item] = issues;
+        return issues;
     }
 
     private void ShowPartCheck(DataGridViewRow row)
     {
         var item = Node(row).Item;
-        var messages = new List<string>();
-        if (results.TryGetValue(item, out var result)) messages.AddRange(result.Errors);
-        if (sizeErrors.TryGetValue(item, out var sizeError)) messages.Add(sizeError);
-        if (item.PreviewProblem.Length != 0) messages.Add(item.PreviewProblem);
-        bool failure = messages.Count != 0 || item.ReportProblem;
-        if (operationIssues.TryGetValue(item, out var latest))
-        {
-            failure |= latest.Error;
-            messages.AddRange(latest.Messages);
-        }
-        messages.AddRange(ProductionItem.ModelIssues(item));
-        messages.AddRange(item.SheetIssues);
-        if (review.TryGetValue(item, out var found)) messages.AddRange(found);
-        if (result != null) messages.AddRange(result.Warnings);
-
         var cell = row.Cells["result"];
-        string text = string.Join("\n", messages.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
+        var issues = CollectIssues(item);
+        string text = string.Join("\n", issues.Select(i=>i.Text));
+        cell.ToolTipText = issues.Length == 0 && verified.Contains(item) ? "Проверено без замечаний" :
+            string.Join("\n",issues.Select(i=>i.Description));
         if (!Equals(cell.Value, text)) cell.Value = text;
-        cell.ToolTipText = text.Length==0 && verified.Contains(item) ? "Проверено без замечаний" : text;
-        cell.Style.SelectionForeColor = cell.Style.ForeColor = failure ? Error : Warning;
+        cell.Style.ForeColor = issues.Length == 0 ? Ink : IssueColor(issues[0].Level);
+        cell.Style.SelectionForeColor = SystemInformation.HighContrast ? SelectedInk : cell.Style.ForeColor;
 
         // Keep successful files and regular dimensions out of the diagnostics column.
-        string details = result?.Details ?? "";
+        string details = results.TryGetValue(item,out var result) ? result.Details : "";
         row.Cells["select"].ToolTipText = details.Length != 0 ? details :
             item.CanDxf || item.CanIges ? production.Naming.Stem(item) + (item.CanDxf ? ".dxf" : ".igs") : item.BlankHint;
-        if (sizeError != null) row.Cells["size"].ToolTipText = sizeError;
+        if (sizeErrors.TryGetValue(item,out var sizeError)) row.Cells["size"].ToolTipText = sizeError;
         else if (item.Flange != null) row.Cells["size"].ToolTipText = item.Flange.Summary(Checked(item,"allowance"));
         else if (item.Blank != null && item.PrepareBlank) row.Cells["size"].ToolTipText = item.Blank.Description;
     }
@@ -179,7 +250,8 @@ internal sealed partial class AssemblyPage
 
     private void UpdateIssueCount()
     {
-        int count = rowsByItem.Count(p => p.Value.Any(HasIssue));
+        ShowIssues();
+        int count = partIssues.Count;
         string label = Width < this.Dp(600) ? "Замечания" : "С замечаниями";
         onlyIssues.Text = count > 0 ? label + " (" + count + ")" : label;
         onlyIssues.Size = new Size(TextRenderer.MeasureText(onlyIssues.Text,this.UiFont(Small)).Width+this.Dp(43),this.Dp(32));
@@ -194,8 +266,10 @@ internal sealed partial class AssemblyPage
         var items = some ? selected.ToList() : composition.Rows.Where(r => r.CanDxf || r.CanIges).ToList();
         var text = new List<string> { some ? $"Выбрано {items.Count}" :
             composition.StandalonePart ? "Деталь · 1 шт." : $"Вся сборка · {items.Count}" };
+        if (issueFilter.HasValue && !EditingParameters) text.Insert(0,totals.Text);
         int hidden = filtering ? selected.Except(FoundItems()).Count() : 0;
-        if (hidden > 0) text.Add(SpecificGroup ? $"вне списка {hidden}" : $"скрыто поиском {hidden}");
+        if (hidden > 0) text.Add(SpecificGroup ? $"вне списка {hidden}" :
+            FilteringIssues ? $"скрыто фильтром {hidden}" : $"скрыто поиском {hidden}");
         if (items.Any(r => r.CanDxf)) text.Add($"DXF {items.Count(r => r.CanDxf)}");
         int frw = items.Count(r => Checked(r, "frw"));
         if (frw > 0) text.Add($"FRW {frw}");

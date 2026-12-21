@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace KompasDrawingTools;
 
-// Shop requirements in mm. Only the specified gauges have a rule.
+// Press brake limits in mm apply only to the listed gauges. Rolling has its own limits.
 internal static class BendRules
 {
     private static readonly (double Thickness, double Minimum, double Radius)[] Rules =
@@ -27,7 +27,18 @@ internal static class BendRules
     internal static bool MetalSheet(ComponentRow row) => row.Spec.Sheet && MetalStock(row);
 
     private const double Epsilon = 1e-6; // Numerical noise in CAD coordinates, not a machining tolerance.
+    private const double RollingRadius = 30; // mm, inclusive. Classify each axis before checking the diameter.
+    private const double AllowedDistanceShortfall = 0.25; // mm, for edge distance and U-channel pitch only.
+
+    // Compare at the precision of the inspection report to absorb projection noise at the boundary.
+    private static bool TooShort(double distance, double minimum) =>
+        Math.Round(distance, 6, MidpointRounding.AwayFromZero) < minimum - AllowedDistanceShortfall;
+
     private static string Mm(double value) => value.ToString("0.######", CultureInfo.GetCultureInfo("ru-RU"));
+
+    private static double? RollingDiameter(KompasAssembly.BendLocation? bend) =>
+        bend?.InnerRadius is double r && r < double.PositiveInfinity &&
+        Math.Round(r, 6, MidpointRounding.AwayFromZero) >= RollingRadius ? 2 * r : null;
 
     // Numbers refer to the fold order in the 1:1 projection, including axes
     // for which KOMPAS could not identify the cylindrical face.
@@ -35,7 +46,9 @@ internal static class BendRules
     {
         internal readonly int First, Second;
         internal readonly string Detail;
-        internal Issue(string detail, int first = 0, int second = 0) => (Detail, First, Second) = (detail, first, second);
+        internal readonly IssueLevel Level;
+        internal Issue(string detail, int first = 0, int second = 0, IssueLevel level = IssueLevel.Error) =>
+            (Detail, First, Second, Level) = (detail, first, second, level);
         internal bool Affects(int number) => number > 0 && (First == number || Second == number);
         internal string Title => First == 0 ? "Проверка гибов" : Second == 0 ? $"Гиб {First}" : $"Гибы {First} и {Second}";
         internal string Description => char.ToUpperInvariant(Detail[0]) + Detail.Substring(1);
@@ -45,6 +58,7 @@ internal static class BendRules
     internal sealed class Report
     {
         internal readonly KompasAssembly.BendLocation?[] Locations;
+        internal readonly double?[] RollDiameters;
         internal readonly Issue[] Issues;
         internal readonly string[] Messages;
 
@@ -53,43 +67,54 @@ internal static class BendRules
             var axes = result.Preview?.Geometry.Where(c => c.Style == CuttingDxf.Fold)
                 .Select(c => c.Points).ToArray() ?? Array.Empty<double[]>();
             Locations = axes.Select(axis => result.Bends.FirstOrDefault(b => b.Axis == axis || b.Axis.SequenceEqual(axis))).ToArray();
-            Issues = Inspect(row, result, axes, Locations).ToArray();
+            bool inspect = axes.Length > 0 && MetalSheet(row) && !row.FromSolid && !row.RolledShell;
+            RollDiameters = inspect ? Locations.Select(RollingDiameter).ToArray() : new double?[axes.Length];
+            Issues = inspect ? Inspect(row, result, axes, this).ToArray() : Array.Empty<Issue>();
             Messages = Issues.Select(issue => issue.Message).ToArray();
         }
     }
 
     private static IEnumerable<Issue> Inspect(ComponentRow row, ExportResult result, double[][] axes,
-        KompasAssembly.BendLocation?[] bends)
+        Report report)
     {
-        if (axes.Length == 0 || !MetalSheet(row) || row.FromSolid || row.RolledShell) yield break;
-        for (int i = 0; i < bends.Length; i++)
-            if (bends[i] is { } bend && bend.IncludedAngle < 90 - Epsilon)
-                yield return new Issue($"внутренний угол {Mm(bend.IncludedAngle)}°, минимум 90° для гибочного станка", i+1);
+        var bends = report.Locations;
         double? gauge = row.ModelThickness > 0 ? row.ModelThickness : row.Spec.Thickness;
+        for (int i = 0; i < bends.Length; i++)
+        {
+            if (report.RollDiameters[i] is double diameter)
+            {
+                string issue = StockChecks.RollingDiameterIssue(gauge, diameter);
+                if (issue.Length != 0) yield return new Issue(issue, i + 1, level: StockChecks.RollingLevel(gauge,diameter));
+            }
+            else if (bends[i] is { } bend && bend.IncludedAngle < 90 - Epsilon)
+                yield return new Issue($"внутренний угол {Mm(bend.IncludedAngle)}°, минимум 90° для гибочного станка", i+1);
+        }
+        if (report.RollDiameters.All(d => d.HasValue)) yield break;
         if (!gauge.HasValue)
         {
-            yield return new Issue("Не определена толщина листа для проверки гибов");
+            yield return new Issue("Не определена толщина листа для проверки гибов", level: IssueLevel.Warning);
             yield break;
         }
         var rule = Rules.FirstOrDefault(r => Math.Abs(r.Thickness - gauge.Value) <= Epsilon);
         if (rule.Thickness == 0)
         {
             for (int i = 0; i < bends.Length; i++)
-                if (bends[i] is { InnerRadius: null }) yield return new Issue("не определён внутренний радиус", i + 1);
+                if (bends[i] is { InnerRadius: null }) yield return new Issue("не определён внутренний радиус", i + 1, level: IssueLevel.Warning);
             yield break;
         }
         var cuts = result.Preview!.Geometry.Where(c => c.Style == CuttingDxf.Cut)
             .Select(c => SheetLayout.Sample(c).ToArray()).ToArray();
         for (int i = 0; i < axes.Length; i++)
         {
+            if (report.RollDiameters[i].HasValue) continue;
             double? distance = SheetDimensions.EdgeDistance(axes[i], cuts);
             if (distance == null)
-                yield return new Issue("не удалось определить расстояние до кромки", i + 1);
-            else if (ProductMaterial.RoundDimension(distance.Value) < rule.Minimum)
+                yield return new Issue("не удалось определить расстояние до кромки", i + 1, level: IssueLevel.Warning);
+            else if (TooShort(distance.Value, rule.Minimum))
                 yield return new Issue($"до кромки {Mm(distance.Value)} мм, минимум {Mm(rule.Minimum)} мм", i + 1);
 
             if (bends[i]?.InnerRadius is not double radius || double.IsInfinity(radius))
-                yield return new Issue($"не определён внутренний радиус, требуется R{Mm(rule.Radius)} мм", i + 1);
+                yield return new Issue($"не определён внутренний радиус, требуется R{Mm(rule.Radius)} мм", i + 1, level: IssueLevel.Warning);
             else if (Math.Abs(radius - rule.Radius) > Epsilon)
                 yield return new Issue($"внутренний радиус R{Mm(radius)} мм, требуется R{Mm(rule.Radius)} мм", i + 1);
         }
@@ -101,7 +126,9 @@ internal static class BendRules
     internal static IEnumerable<(int First, int Second, double Distance)> ChannelPitches(
         double[][] axes, KompasAssembly.BendLocation?[] bends, (double X, double Y)[][] cuts, double minimum)
     {
-        var candidates = Enumerable.Range(0, axes.Length).Where(i => bends[i]?.IsRightAngle == true);
+        // A rolled section separates flanges but is never a channel flange itself.
+        var candidates = Enumerable.Range(0, axes.Length)
+            .Where(i => bends[i]?.IsRightAngle == true && !RollingDiameter(bends[i]).HasValue);
         foreach (var family in candidates.GroupBy(i => SheetDimensions.BendFamily(axes[i])))
         {
             if (family.Count() < 2) continue;
@@ -120,7 +147,7 @@ internal static class BendRules
                 var (first, a) = lines[i];
                 var (second, b) = lines[j];
                 double pitch = b.U - a.U;
-                if (ProductMaterial.RoundDimension(pitch) >= minimum) break;
+                if (!TooShort(pitch, minimum)) break;
                 if (pitch <= Epsilon || bends[first]!.Inward != bends[second]!.Inward) continue;
                 // Keep actual intervals for split axes, but report their common pitch only once.
                 if (reported.Any(r => Math.Abs(r.Left - a.U) <= Epsilon && Math.Abs(r.Right - b.U) <= Epsilon)) continue;

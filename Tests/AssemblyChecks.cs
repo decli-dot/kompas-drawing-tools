@@ -107,11 +107,15 @@ internal static partial class Program
         (T)typeof(AssemblyPage).GetField(name, System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.NonPublic)!.GetValue(page)!;
 
+    private static void ActivateCounter(LinkLabel link) =>
+        typeof(LinkLabel).GetMethod("OnLinkClicked", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.Invoke(link, new object[] { new LinkLabelLinkClickedEventArgs(link.Links[0]) });
+
     private static void CheckPartMessages(AssemblyPage page, List<DataGridViewRow> rows)
     {
         var item = ((ComponentNode)rows[0].Tag).Item;
         var results = PageField<Dictionary<ComponentRow,ExportResult>>(page,"results");
-        var review = PageField<Dictionary<ComponentRow,List<string>>>(page,"review");
+        var review = PageField<Dictionary<ComponentRow,ReviewIssue[]>>(page,"review");
         void Refresh() => typeof(AssemblyPage).GetMethod("RefreshChecks", System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.NonPublic)!.Invoke(page,null);
         var saved = results[item] = new ExportResult();
@@ -119,22 +123,36 @@ internal static partial class Program
         Refresh();
         Check(rows.All(r=>Equals(r.Cells["result"].Value,"") && r.Cells["select"].ToolTipText == saved.Details),
             "File names and success markers must stay out of the part check");
+        int CounterValue(LinkLabel link) => int.Parse(link.Text.Split(' ').Last());
+        var errorLink = PageField<LinkLabel>(page,"errorLink");
+        var warningLink = PageField<LinkLabel>(page,"warningLink");
+        int oldErrors = CounterValue(errorLink), oldWarnings = CounterValue(warningLink);
         saved.Errors.Add("Не создан файл");
         saved.Warnings.Add("Не определён радиус");
-        review[item] = new List<string>{"Не определён радиус","Не замкнут контур"};
+        review[item] = new[]{new ReviewIssue("Не определён радиус"),new ReviewIssue("Не замкнут контур",IssueLevel.Error)};
         item.PreviewProblem="Ошибка построения";
         Refresh();
+        Check(CounterValue(errorLink)==oldErrors+3 && CounterValue(warningLink)==oldWarnings+1,
+            "Do not double count repeated occurrences or reports of the same message");
         int flagged = rows[0].DataGridView.Rows.Cast<DataGridViewRow>()
             .Where(r => r.Tag is ComponentNode && r.Cells["result"].Value is string { Length: > 0 })
             .Select(r => ((ComponentNode)r.Tag).Item).Distinct().Count();
         Check(PageField<OptionCheck>(page,"onlyIssues").Text.EndsWith($"({flagged})"),
             "Refresh must immediately count distinct components with issues");
+        var grid = rows[0].DataGridView;
+        var visibleBefore = grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible).ToList();
+        ActivateCounter(warningLink);
+        Check(rows.All(r=>r.Visible) && grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible).All(r =>
+            r.Tag is ComponentNode n && PageField<Dictionary<ComponentRow,ReviewIssue[]>>(page,"partIssues")[n.Item]
+                .Any(i=>i.Level==IssueLevel.Warning)), "Match every occurrence by any issue, without unrelated parents");
+        ActivateCounter(warningLink);
+        Check(visibleBefore.SequenceEqual(grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible)), "Restore tree after category filter");
         foreach (var row in rows)
         {
             var cell=row.Cells["result"];
             var lines=((string)cell.Value).Split('\n');
             Check(lines.Length==4 && lines[0]==saved.Errors[0] && lines.Contains(item.PreviewProblem) &&
-                review[item].All(lines.Contains) && cell.ToolTipText.Equals(cell.Value) &&
+                review[item].All(i=>lines.Contains(i.Text) && cell.ToolTipText.Contains(i.Description)) &&
                 cell.Style.ForeColor == InterfaceStyle.Error, "Missing or duplicated issues on repeated part");
         }
         rows[0].Cells["marking"].Value = true;
@@ -144,19 +162,19 @@ internal static partial class Program
         var dimensions = typeof(AssemblyPage).GetMethod("SetDimensions", System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.NonPublic)!;
         string original = item.Dimensions;
-        dimensions.Invoke(page,new object[]{item,"н/д","Ошибка измерения",Array.Empty<string>()});
+        dimensions.Invoke(page,new object[]{item,"н/д","Ошибка измерения",Array.Empty<ReviewIssue>()});
         Check(rows.All(r=>Equals(r.Cells["result"].Value,"Ошибка измерения")), "Missing measurement error");
-        dimensions.Invoke(page,new object[]{item,original,"",Array.Empty<string>()});
+        dimensions.Invoke(page,new object[]{item,original,"",Array.Empty<ReviewIssue>()});
         Check(rows.All(r=>Equals(r.Cells["result"].Value,"")), "Corrected measurement left a stale issue");
         string bend="Гиб 1 · до кромки 10 мм, минимум 15 мм";
-        dimensions.Invoke(page,new object[]{item,original,"",new[]{bend}});
-        review[item]=new List<string>{bend};
+        dimensions.Invoke(page,new object[]{item,original,"",new[]{new ReviewIssue(bend,IssueLevel.Error)}});
+        review[item]=new[]{new ReviewIssue(bend,IssueLevel.Error)};
         Refresh();
         Check(rows.All(r=>Equals(r.Cells["result"].Value,bend)), "Bend issue missing or duplicated on repeated parts");
         rows[0].Cells["marking"].Value=true;
         Check(rows.All(r=>Equals(r.Cells["result"].Value,bend)), "Changing marking lost the measured bend issue");
         rows[0].Cells["marking"].Value=false;
-        dimensions.Invoke(page,new object[]{item,original,"",Array.Empty<string>()});
+        dimensions.Invoke(page,new object[]{item,original,"",Array.Empty<ReviewIssue>()});
         Check(rows.All(r=>Equals(r.Cells["result"].Value,"")), "Corrected bend left a stale issue");
     }
 
@@ -208,10 +226,47 @@ internal static partial class Program
         .ThenBy(row => row.Amount.Kg ?? double.MaxValue)
         .First();
 
+    private static void CheckPartOccurrences()
+    {
+        const string basis = "999.00.000.000.001", mirror = basis + "-01";
+        // Suffixes need not coincide with the API indices. The -02 here
+        // is an ordinary right-handed embodiment at index 1.
+        string[] numbers = { basis, basis + "-02", mirror, mirror + ".1" };
+        int Resolve(string number, bool left, int inserted = 0, int parent = 0) =>
+            new PartOccurrence(number, left).Resolve(inserted, numbers.Length,
+                i => numbers[i], i => i >= 2, (child, source) => child >= 2 && source == parent);
+        Check(Resolve(basis, false) == 0 && Resolve(numbers[1], false, 1) == 1 &&
+            Resolve(mirror, true, 2) == 2, "Native M3D embodiment");
+        Check(Resolve(ExportFiles.WithoutCode(mirror + "$|МД"), true) == 2 &&
+            Resolve(mirror + ".1", true) == 3, "Mirrored base occurrence and additional number");
+        Check(Resolve("Местное обозначение-01", false) == 0 && Resolve("", true, 2) == 2,
+            "An unrelated local designation cannot select an embodiment");
+        Reject(() => Resolve(mirror, false));
+        Reject(() => Resolve(numbers[1], true));
+        Reject(() => Resolve(mirror, true, parent: 1));
+        Reject(() => Resolve(basis, true));
+        Reject(() => Resolve("Без пары-01", true));
+        Reject(() => Resolve("", true));
+        Reject(() => Resolve(basis, false, 7));
+        numbers[3] = mirror;
+        Reject(() => Resolve(mirror, true));
+        Check(Resolve(mirror, true, 2) == 2, "Do not guess when the actual index is known");
+
+        var right = new ComponentRow { Kind = ComponentKind.Part, Marking = mirror, FileName = "part.m3d",
+            SourceDigest = "test", PartReference = 5,
+            Occurrence = new PartOccurrence(mirror, false) };
+        var left = right.ForBranch(1);
+        left.Occurrence = new PartOccurrence(mirror, true);
+        Check(right.Embodiment == left.Embodiment && right.Key != left.Key &&
+            ComponentInspections.Identity(right) != ComponentInspections.Identity(left),
+            "Opposite placements must not share inspection results or a quantity");
+    }
+
     private static void CheckAssemblyModel(string folder)
     {
         CheckComponentOpening(folder);
         CheckAssemblyConnection();
+        CheckPartOccurrences();
         CheckAssemblyActivity();
         CheckAssemblyWorkspace();
         CheckProductionModel(folder);
@@ -311,6 +366,7 @@ internal static partial class Program
         Check(result.Files.Count == 1 && result.Errors.Count == 2 && !File.Exists(stem + ".igs") &&
             File.ReadAllText(stem + ".dxf").Replace("\r", "") == contents, "Overwritten or partial output");
         File.Delete(stem + ".dxf");
+        leaf.Item.HasSheetChamfers=true;
         using var page = new AssemblyPage();
         page.Display(data);
         var grid = Descendants(page).OfType<DataGridView>().Single();
@@ -323,6 +379,10 @@ internal static partial class Program
             grid.Rows.Cast<DataGridViewRow>().All(r => r.Cells[0].Value is not true), "Initial export selection");
         repeated[1].Cells[0].Value = true;
         Check(repeated[0].Cells[0].Value is true, "Repeated selection did not propagate");
+        repeated[0].Cells["chamferLines"].Value=false;
+        Check(repeated[1].Cells["chamferLines"].Value is false,"Hide strokes for every occurrence");
+        repeated[1].Cells["chamferLines"].Value=true;
+        Check(repeated[0].Cells["chamferLines"].Value is true,"Restore strokes for every occurrence");
         repeated[0].Cells["angles"].Value=true;
         Check(repeated[1].Cells["angles"].Value is true && repeated[1].Cells["rightAngles"].Value is false,
             "Right angle text is optional");
@@ -505,7 +565,7 @@ internal static partial class Program
         page.ChangeParameters(AssemblyPage.ParameterView.Off);
         Check(assemblyGrid.GroupHeaderHeight==0 && assemblyGrid.GroupHeaderBounds("Листовые заготовки").IsEmpty &&
             assemblyGrid.GroupHeaderBounds("Трубные заготовки").IsEmpty &&
-            new[]{"angles","rightAngles","marking","frw","allowance","sheetChamfers","chamfers","threads","maximum"}.All(c=>!grid.Columns[c].Visible) &&
+            new[]{"angles","rightAngles","chamferLines","marking","frw","allowance","sheetChamfers","chamfers","threads","maximum"}.All(c=>!grid.Columns[c].Visible) &&
             grid.Columns["select"].Visible && grid.CurrentRow==firstTube && grid.CurrentCell.OwningColumn.Name=="name",
             "Collapse only the optional columns and keep the current component");
         modes.SelectedIndex=1;
@@ -1010,22 +1070,20 @@ internal static partial class Program
                 !r.Cells[0].ReadOnly);
             if (problem != null)
             {
-                var link = Descendants(page).OfType<LinkLabel>().Single(l => l.Text.Contains("Предупреждений"));
-                Check(link.Visible, "No warning navigation");
-                var menu = PageField<ContextMenuStrip>(page, "commandMenu");
                 var item = ((ComponentNode)problem.Tag).Item;
-                typeof(LinkLabel).GetMethod("OnLinkClicked", System.Reflection.BindingFlags.NonPublic |
-                    System.Reflection.BindingFlags.Instance)!.Invoke(link, new object[] { new LinkLabelLinkClickedEventArgs(link.Links[0]) });
-                // Export and stock planning can add warnings to the ones read from the model.
-                if (menu.Visible)
-                {
-                    string label = (item.Description + "  ·  " + item.Warning).Replace("&", "&&");
-                    menu.Items.OfType<ToolStripMenuItem>().First(i => i.Text == label).PerformClick();
-                }
-                Check(grid.CurrentRow.Tag is ComponentNode current && current.Item == item && grid.CurrentRow.Displayed,
-                    "Warning did not reveal the component");
+                var level = ProductionItem.ModelNotice(item,item.Warning).Level;
+                var link = PageField<LinkLabel>(page,level==IssueLevel.Warning ? "warningLink" :
+                    level==IssueLevel.Error ? "errorLink" : "recommendationLink");
+                Check(link.Visible && link.Enabled, "No issue filter");
+                ActivateCounter(link);
+                var issues = PageField<Dictionary<ComponentRow,ReviewIssue[]>>(page,"partIssues");
+                Check(problem.Visible && grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible)
+                    .All(r=>r.Tag is ComponentNode n && issues[n.Item].Any(i=>i.Level==level)),
+                    "The counter must show only positions matching the chosen category");
+                grid.CurrentCell = problem.Cells["result"];
                 Preview(true);
                 Capture("warning", 1720, 915);
+                ActivateCounter(link);
             }
             var sampleSheet = SampleSheet(data);
             // The form reads the active assembly independently of the reference snapshot.
@@ -1181,6 +1239,7 @@ internal static partial class Program
                 int labels = Math.Max(0, records.Count(s => s == "BEND_ANGLES") - 1);
                 int marks = Math.Max(0, records.Count(s => s == "MARKING") - 1);
                 int centers = Math.Max(0, records.Count(s => s == "HOLE_CENTERS") - 1);
+                int chamfers = Math.Max(0, records.Count(s => s == CuttingDxf.ChamferLayer) - 1);
                 bool native = file.Extension == ".frw";
                 Check(!records.Contains("TEXT") && !records.Contains("MTEXT") &&
                     (bends == 0 ? labels == 0 : !requireBendLabels || labels > 8 * bends), "Missing bend arrows or text splines");
@@ -1216,7 +1275,7 @@ internal static partial class Program
                             if (role == 2) thinCount++;
                         }
                     }
-                    Check(found == bends && thinCount == labels + marks + centers, "Changed bend lines, labels or hole centers in " + file.Name);
+                    Check(found == bends && thinCount == labels + marks + centers + chamfers, "Changed bend lines or thin geometry in " + file.Name);
                 }
                 finally
                 {

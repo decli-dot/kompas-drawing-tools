@@ -86,6 +86,22 @@ internal sealed class AssemblyGrid : WorkshopGrid
         return right > left ? Rectangle.FromLTRB(left, 0, right, height) : Rectangle.Empty;
     }
 
+    // Resizing does not reselect the current cell, so WinForms can leave
+    // part of a selected mode beyond the right edge of the viewport.
+    internal void RevealOption(DataGridViewColumn column)
+    {
+        int start = 0;
+        int space = ClientSize.Width - (VerticalScrollBar.Visible ? VerticalScrollBar.Width : 0);
+        foreach (DataGridViewColumn other in Columns)
+        {
+            if (!other.Visible) continue;
+            if (other.Frozen) space -= other.Width;
+            else if (other.DisplayIndex < column.DisplayIndex) start += other.Width;
+        }
+        if (!column.Frozen && space >= column.Width)
+            HorizontalScrollingOffset = Math.Min(start, Math.Max(HorizontalScrollingOffset, start + column.Width - space));
+    }
+
     internal Rectangle GroupHeaderBounds(string title) => groups.TryGetValue(title, out var columns)
         ? HeaderSpan(columns[0], columns.Sum(c => c.Width), GroupHeaderHeight) : Rectangle.Empty;
 

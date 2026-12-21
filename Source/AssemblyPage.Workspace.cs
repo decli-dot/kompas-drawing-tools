@@ -115,7 +115,12 @@ internal sealed partial class AssemblyPage
         var tools = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Surface };
         tools.Controls.AddRange(new Control[] { searchLabel, query, resetSearch, onlyIssues, viewMenu, parameters });
         layout.Controls.Add(tools, 0, 2);
-        onlyIssues.CheckedChanged += (_,_) => { if (!filling) UpdateTree(); };
+        onlyIssues.CheckedChanged += (_,_) =>
+        {
+            if (filling) return;
+            issueFilter = null;
+            UpdateTree();
+        };
         onlyIssues.Font = Small;
         int ArrangeSearch(int width)
         {
@@ -215,7 +220,7 @@ internal sealed partial class AssemblyPage
             if (item.PreviewProblem == message) return;
             item.PreviewProblem = message;
             RefreshPartCheck(item);
-            if (onlyIssues.Checked) UpdateTree(keepMessage:true);
+            if (FilteringIssues) UpdateTree(keepMessage:true);
             else UpdateIssueCount();
             if (sortBy == "result") SortTree();
         };
@@ -315,7 +320,7 @@ internal sealed partial class AssemblyPage
         footer.Layout += (_, _) =>
         {
             // Size the split action as one group from the right edge. The message never spans button columns.
-            int top = wrap ? this.Dp(28) : 0;
+            int top = wrap ? this.Dp(splitCounts ? 52 : 28) : 0;
             int y = top + (footer.Height - top - this.Dp(34)) / 2;
             int right = footer.ClientSize.Width;
             void PlaceRight(CommandButton button)
@@ -409,13 +414,14 @@ internal sealed partial class AssemblyPage
                 footer.BackColor=loaded ? Color.Transparent : Surface;
                 UpdateReportTabs(width);
                 messages.Visible=!Busy;
-                wrap = loaded && !Busy && (width < this.Dp(940) || warningLink.Visible || errorLink.Visible || inspectingModel);
+                wrap = loaded && !Busy && (width < this.Dp(940) || showCounts || inspectingModel);
+                splitCounts = wrap && showCounts && small;
                 exportSettings.Visible = details && !ReviewOnly;
                 destinationLink.Visible = !editFolder;
                 exportSettings.Enabled = destinationLink.Enabled = !Busy;
                 Strip(sourceBar, 7, loaded ? (SplitDestination(width) ? 72 : 36) : 0);
                 sourceBar.PerformLayout();
-                Strip(footer,8,Busy ? 54 : wrap ? 73 : 46);
+                Strip(footer,8,Busy ? 54 : splitCounts ? 97 : wrap ? 73 : 46);
                 CaptionButton(open,FromDisk ? "С диска ▾" : composition==null ? "Модель ▾" :
                     composition.StandalonePart ? "Деталь ▾" : "Сборка ▾");
                 CaptionButton(refresh,"");

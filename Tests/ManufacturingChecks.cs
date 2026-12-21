@@ -7,8 +7,77 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckProfileTubeCuts()
+    {
+        // A translated, oblique frame. Reverse each normal independently
+        // and change the order of faces on the second end.
+        double[] u={.8,-.6,0}, v={.48,.64,-.6}, axis={.36,.48,.8};
+        double[] Plane(double[] n,double x,double y,double z)
+        {
+            var m=new double[16];
+            for (int i=0;i<3;i++)
+            {
+                m[8+i]=n[i];
+                m[12+i]=120000*(i-1)+x*u[i]+y*v[i]+z*axis[i];
+            }
+            return m;
+        }
+        ProfileTubeEnd End(double z,double a=0,double b=0,double height=50,bool rounded=false)
+        {
+            double scale=Math.Sqrt(1+a*a+b*b);
+            var n=Enumerable.Range(0,3).Select(i=>(axis[i]-a*u[i]-b*v[i])*(z==0 ? -1 : 1)/scale).ToArray();
+            double area=6*(50+height-6)-(rounded ? (4-Math.PI)*(36-9) : 0);
+            var e=new ProfileTubeEnd(Plane(n,0,0,z),area*scale);
+            foreach (int sign in new[]{-1,1})
+            foreach (double inset in new[]{0d,3})
+            {
+                e.Walls.Add(Plane(u.Select(t=>sign*t).ToArray(),sign*(25-inset),10,125));
+                e.Walls.Add(Plane(v.Select(t=>sign*t).ToArray(),-12,sign*(height/2-inset),-5));
+                if (rounded) e.Corners.AddRange(new[]{6d,3});
+            }
+            if (z>0) e.Walls.Reverse();
+            return e;
+        }
+        var tube=new ComponentRow { Kind=ComponentKind.Body,NoDrawing=true,Marking="Т.001",Name="Труба",
+            BodyName="Труба@/L = 1555 мм",Material="Труба 50х50х3;08Х18Н10 (AISI 304)" };
+        void Expect(ProfileTubeEnd one,ProfileTubeEnd two,double mm,bool oblique)
+        {
+            var check=ProfileTubeEnd.Measure(tube.Spec,new[]{two,one});
+            Check(check.Length is double length && Math.Abs(length-mm)<1e-6 && check.Oblique==oblique,
+                "Profile tube envelope and cut type must be independent of placement");
+            tube.ObliqueTubeCut=check.Oblique;
+            tube.CaptionIssue=StockChecks.LengthIssue(tube,check.Length);
+        }
+        Expect(End(0),End(1555),1555,false);
+        Check(!StockChecks.Issues(tube).Any(),"1555 and 1555.0 are the same length");
+        Expect(End(0),End(1554),1554,false);
+        Check(tube.CaptionIssue.Contains("1554") && !tube.ObliqueTubeCut,"Measured length differs from caption");
+        Expect(End(0),End(1530,1),1555,true);
+        Check(tube.CaptionIssue=="" && ProductionItem.ModelIssues(tube).Any(i=>i.Text==StockChecks.ObliqueCut && i.Level==IssueLevel.Warning) &&
+            AssemblyPage.SummaryOf(tube,StockChecks.ObliqueCut).Contains("чертёж") && tube.NoDrawing,
+            "A mitre requires a drawing even when overall length agrees");
+        tube.BodyName="Труба";
+        Expect(End(0,-.5),End(1517.5,1),1555,true);
+        Check(StockChecks.Issues(tube).Single()==StockChecks.ObliqueCut,"Two mitres without a caption");
+        tube.Material="Труба 50х30х3;09Г2С";
+        Expect(End(0,0,0,30,true),End(1542.7,.3,.4,30,true),1555,true);
+        Expect(End(0,0,0,30,true),End(12,0,0,30,true),12,false);
+        var flat=End(0,0,0,30);
+        var broken=End(500,0,0,30);
+        broken.Walls.RemoveAt(0);
+        var partial=ProfileTubeEnd.Measure(tube.Spec,new[]{broken,End(0,.5,0,30)});
+        Check(partial.Length==null && partial.Oblique,"One confirmed mitre needs a drawing even without a full length");
+        Check(ProfileTubeEnd.Measure(tube.Spec,new[]{flat,broken}).Length==null &&
+            ProfileTubeEnd.Measure(tube.Spec,new[]{flat,End(500)}).Length==null &&
+            ProfileTubeEnd.Measure(tube.Spec,new[]{flat,End(500,0,0,30),End(10,0,0,30)}).Length==null &&
+            ProfileTubeEnd.Measure(new ProductMaterial("Труба 50х30х4"),new[]{flat,End(500,0,0,30)}).Length==null &&
+            StockChecks.LengthIssue(tube,null).Contains(StockChecks.UnverifiedLength),
+            "An incomplete end, wrong wall, wrong section or ambiguous caps cannot confirm a length");
+    }
+
     private static void CheckManufacturing(string folder)
     {
+        CheckProfileTubeCuts();
         var axis=new[]{.6,.8,0};
         KompasAssembly.CylinderSkin SkinAt(double radius,double t,double length,int sign=1)=>
             new(radius,new[]{.6*t,.8*t,0},new[]{.6*sign,.8*sign,0},length);
@@ -61,7 +130,7 @@ internal static partial class Program
             sheet.RollDiameter=pair.Item2;
             Check(StockChecks.RollingIssue(sheet)=="","Inclusive rolling diameter");
             sheet.RollDiameter-=.01;
-            Check(ProductionItem.ModelIssues(sheet).Any(s=>s.Contains("минимум Ø"+pair.Item2)),"Undersize shell");
+            Check(ProductionItem.ModelIssues(sheet).Any(s=>s.Text.Contains("минимум Ø"+pair.Item2) && s.Level==IssueLevel.Error),"Undersize shell");
         }
         sheet.ModelThickness=.8;
         Check(StockChecks.RollingIssue(sheet)=="","No diameter limit below 1 mm");
@@ -94,7 +163,7 @@ internal static partial class Program
             "Plate rotation");
         var wrong=StockChecks.PlateIssue(body,new SheetLayout(PlateBlank.Parse("БЧ@/660×1918 S=1")!.Outline()));
         Check(wrong.Contains("1938") && wrong.Contains("1918") && wrong.Contains("DXF"), "Compare actual outline with caption");
-        Check(new ExportResult { PlateWarning=wrong }.CheckSheet(body).Single()==wrong, "Show discrepancy during background measurement");
+        Check(new ExportResult { PlateWarning=wrong }.CheckSheet(body).Single().Text==wrong, "Show discrepancy during background measurement");
         body.Material="Труба 30х30х2";
         body.BodyName="Профиль@/Труба 30х30х2@/L = 629,5 мм";
         Check(StockChecks.LengthIssue(body,629.49)=="" && StockChecks.LengthIssue(body,630).Contains("629,5") &&
@@ -108,7 +177,7 @@ internal static partial class Program
             StockChecks.ConfirmProfile(tube,body,(40,40,210))==210 && tube.Material.Contains("40х20") &&
             StockPlan.Material(tube).Contains("40х40") && ExportFiles.Stem(tube).Contains("40х40") &&
             new BlankReportRow(new ProductionItem(tube)).Material.Contains("40х40") &&
-            ProductionItem.ModelIssues(tube).Any(s=>s.Contains("40х20")),"One verified profile across all outputs");
+            ProductionItem.ModelIssues(tube).Any(s=>s.Text.Contains("40х20")),"One verified profile across all outputs");
         var square=new ComponentRow { Kind=ComponentKind.Part, Sheet=true, ModelThickness=3,
             Material="Труба 30х30х3;Ст3", Quantity=2 };
         var solid=new ComponentRow { Kind=ComponentKind.Body, Material="Труба 40х20х3;Ст3" };

@@ -19,36 +19,71 @@ internal sealed partial class AssemblyPage
     }
 
     private const ExportOptions AnglesMask=ExportOptions.BendAngles|ExportOptions.RightAngles;
-    private static string AngleCaption(ExportOptions flags) =>
-        (flags & ExportOptions.BendAngles)==0 ? "Скрыть" :
-        (flags & ExportOptions.RightAngles)==0 ? "Кроме 90°" : "Все";
+    private static bool HasModes(string key) => key is "angles" or "chamferLines";
+    private static ExportOptions ModeMask(string key) => key=="angles" ? AnglesMask : ExportOptions.HideChamferLines;
 
-    private static void AddAngleChoices(ToolStripItemCollection items, ExportOptions? current,Action<ExportOptions> apply)
+    private static string ModeCaption(string key,ExportOptions flags) => key=="chamferLines"
+        ? flags.HasFlag(ExportOptions.HideChamferLines) ? "Скрыть" : "Тонкие линии"
+        : (flags & ExportOptions.BendAngles)==0 ? "Скрыть" :
+          (flags & ExportOptions.RightAngles)==0 ? "Кроме 90°" : "Все";
+
+    private static void AddModeChoices(ToolStripItemCollection items,string key,ExportOptions? current,Action<ExportOptions> apply)
     {
-        foreach (var mode in new[]{ExportOptions.None,ExportOptions.BendAngles,AnglesMask})
+        var choices=key=="chamferLines"
+            ? new[]{ExportOptions.HideChamferLines,ExportOptions.None}
+            : new[]{ExportOptions.None,ExportOptions.BendAngles,AnglesMask};
+        foreach (var mode in choices)
         {
-            var item=new ToolStripMenuItem(AngleCaption(mode)) { Checked=current==mode };
+            var item=new ToolStripMenuItem(ModeCaption(key,mode)) { Checked=current==mode };
             item.Click+=(_,_)=>apply(mode);
             items.Add(item);
         }
     }
 
-    private void SetAngles(ComponentRow row,ExportOptions mode)
+    private void SetMode(ComponentRow row,string key,ExportOptions flags)
     {
-        SetCheck(row,"angles",mode!=ExportOptions.None);
-        SetCheck(row,"rightAngles",mode==AnglesMask);
+        SetCheck(row,key,EnabledFor(flags,OptionFlags[key]));
+        if (key=="angles") SetCheck(row,"rightAngles",flags.HasFlag(ExportOptions.RightAngles));
     }
 
-    private enum AngleScope { All, Found, Marked }
+    private enum ModeScope { All, Found, Marked }
 
-    private void ApplyAngles(ExportOptions mode,AngleScope scope)
+    private void ApplyMode(string key,ExportOptions mode,ModeScope scope)
     {
         if (Busy || composition==null) return;
         table.EndEdit();
-        var targets=scope==AngleScope.Marked ? selected.ToArray() :
-            scope==AngleScope.Found ? FoundItems().ToArray() : composition.Rows.ToArray();
-        foreach (var item in targets.Where(r=>Eligible(r,"angles"))) SetAngles(item,mode);
-        SyncChecks("angles");
+        var targets=scope==ModeScope.Marked ? selected.ToArray() :
+            scope==ModeScope.Found ? FoundItems().ToArray() : composition.Rows.ToArray();
+        foreach (var item in targets.Where(r=>Eligible(r,key))) SetMode(item,key,mode);
+        SyncChecks(key);
+    }
+
+    internal void UpdateChamferLines(ComponentRow item,bool present)
+    {
+        const string key="chamferLines";
+        if (!item.Sheet || item.Kind!=ComponentKind.Part || item.FromSolid || item.RolledShell) return;
+        bool before=Eligible(item,key);
+        item.ProjectedChamfers=present;
+        bool available=Eligible(item,key);
+        if (available==before) return;
+        if (!available && optionsByItem.TryGetValue(item,out var flags))
+            optionsByItem[item]=flags & ~ExportOptions.HideChamferLines;
+        bool previous=filling;
+        filling=true;
+        try
+        {
+            foreach (var row in Occurrences(item))
+            {
+                var cell=row.Cells[key];
+                cell.ReadOnly=!available;
+                cell.Value=available && Checked(item,key);
+                cell.ToolTipText=available ? (string)table.Columns[key].Tag : "На развёртке нет внутренних линий фасок";
+                table.InvalidateCell(cell);
+            }
+        }
+        finally { filling=previous; }
+        UpdateCheckHeaders();
+        if (EditingParameters) ShowApplicableColumns();
     }
 
     private void EditParameter(DataGridViewCell cell)
@@ -56,18 +91,18 @@ internal sealed partial class AssemblyPage
         if (Busy || cell is not ParameterCell || cell.ReadOnly || cell.OwningRow.Tag is not ComponentNode node) return;
         var key=cell.OwningColumn.Name;
         var item=node.Item;
-        if (key!="angles")
+        if (!HasModes(key))
         {
             SetCheck(item,key,!Checked(item,key));
             SyncChecks(key,item);
             return;
         }
         var menu=PrepareMenu();
-        AddAngleChoices(menu.Items,OptionsFor(item)&AnglesMask,mode=>
+        AddModeChoices(menu.Items,key,OptionsFor(item)&ModeMask(key),mode=>
         {
-            if (Busy || !rowsByItem.ContainsKey(item)) return;
-            SetAngles(item,mode);
-            SyncChecks("angles",item);
+            if (Busy || !rowsByItem.ContainsKey(item) || !Eligible(item,key)) return;
+            SetMode(item,key,mode);
+            SyncChecks(key,item);
         });
         var rect=table.GetCellDisplayRectangle(cell.ColumnIndex,cell.RowIndex,true);
         menu.Show(table,new Point(rect.Left,rect.Bottom));
@@ -77,9 +112,9 @@ internal sealed partial class AssemblyPage
     {
         var g=e.Graphics;
         var r=e.CellBounds;
-        if (key=="angles")
+        if (HasModes(key))
         {
-            string label=AngleCaption(OptionsFor(item));
+            string label=ModeCaption(key,OptionsFor(item));
             int h=Math.Min(r.Height-table.HeaderPixels(4),table.HeaderPixels(25));
             var area=new Rectangle(r.Left+table.HeaderPixels(5),r.Y+(r.Height-h)/2,r.Width-table.HeaderPixels(10),h);
             using var shape=Rounded(area,table.HeaderPixels(5));

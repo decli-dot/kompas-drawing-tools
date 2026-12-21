@@ -29,6 +29,8 @@ internal static partial class Program
             cache.Find(row,ExportOptions.Mark|ExportOptions.DebugFragment,true)==full &&
             cache.Find(row,ExportOptions.None,true)==null &&
             cache.Find(row,ExportOptions.Mark,false)==null &&
+            cache.Find(row,ExportOptions.HideChamferLines,false)==null &&
+            cache.Find(row,ExportOptions.Mark|ExportOptions.HideChamferLines,true)==null &&
             cache.Find(row,ExportOptions.Sheet,true)==null &&
             new AssemblyComposition().Flats.Find(row,ExportOptions.None,false)==null,
             "Mixing stamps, debug setting, assembly or details in the flat cache");

@@ -19,7 +19,7 @@ internal static partial class Program
             FileName = Path.Combine(folder, "узел.A3D") }, root);
         var part = data.Add(new ComponentRow { Kind = ComponentKind.Part, Name = "Планка", Marking = "А.01-01",
             Sheet = true, Dimensions = "100 × 30", Material = "Лист 3;Ст3", Embodiment = 1,
-            FileName = Path.Combine(folder, "планка.m3d"), SheetIssues = new[] { "Гиб 1 · до кромки 10 мм" } }, branch);
+            FileName = Path.Combine(folder, "планка.m3d"), SheetIssues = new[] { new ReviewIssue("Гиб 1 · до кромки 10 мм",IssueLevel.Error) } }, branch);
         var body = data.Add(new ComponentRow { Kind = ComponentKind.Body, Name = "Тело", BodyId = 3,
             FileName = part.Item.FileName }, part);
         var local = data.Add(new ComponentRow { Kind = ComponentKind.Part, Name = "Местная",

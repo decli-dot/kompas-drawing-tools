@@ -68,6 +68,46 @@ internal readonly struct MaterialAmount
     }
 }
 
+// An occurrence can be mirrored in the assembly while still referencing the
+// base M3D embodiment. Its local designation is independent of that reference.
+internal readonly struct PartOccurrence
+{
+    internal readonly string Number;
+    internal readonly bool LeftHanded;
+
+    internal PartOccurrence(string number, bool leftHanded) => (Number, LeftHanded) = (number, leftHanded);
+
+    internal int Resolve(int inserted, int count, Func<int,string> number, Func<int,bool> leftHanded,
+        Func<int,int,bool> isChild)
+    {
+        const string conflict = "Обозначение и зеркальность детали не совпадают с исполнениями M3D. Проверьте вставку в сборке.";
+        if (inserted < 0 || inserted >= count) throw new UserInputException(conflict);
+        bool sameSide = leftHanded(inserted) == LeftHanded;
+        if (sameSide && (count == 1 || Number.Length == 0)) return inserted;
+        int match = -1;
+        if (Number.Length != 0)
+        {
+            if (string.Equals(number(inserted), Number, StringComparison.OrdinalIgnoreCase))
+            {
+                if (sameSide) return inserted;
+                throw new UserInputException(conflict);
+            }
+            for (int i = 0; i < count; i++)
+            {
+                if (i == inserted || !string.Equals(number(i), Number, StringComparison.OrdinalIgnoreCase)) continue;
+                if (match >= 0) throw new UserInputException("В M3D несколько исполнений с обозначением «" + Number + "».");
+                match = i;
+            }
+        }
+        // A free local name is allowed. Only a unique, opposite-handed child
+        // of the actual insertion may substitute for it in a private M3D.
+        if (sameSide && match < 0) return inserted;
+        if (sameSide || match < 0 || leftHanded(match) != LeftHanded || !isChild(match, inserted))
+            throw new UserInputException(conflict);
+        return match;
+    }
+}
+
 internal sealed class ComponentRow
 {
     internal string SectionName = "", Variant = "";
@@ -82,6 +122,9 @@ internal sealed class ComponentRow
     internal RoundBlank? Blank;
     internal FlangeBlank? Flange;
     internal bool HasBends = true;
+    internal bool HasSheetChamfers;
+    // The first flat distinguishes internal strokes from chamfers cut into the perimeter.
+    internal bool? ProjectedChamfers;
     internal bool FlangePart => !RolledShell && Spec.Sheet && (!Sheet || !HasBends) &&
         Regex.IsMatch(Name, @"\bфлан(?:ец|цы)\b", RegexOptions.IgnoreCase);
     internal bool PrepareBlank;
@@ -95,7 +138,7 @@ internal sealed class ComponentRow
     internal bool MissingLink, PartiallyLoaded;
     internal bool ReportProblem => Problem.Length!=0 && (MissingLink || !Purchased && Section!=SpecificationSection.Materials);
     internal string Dimensions = "", PreviewProblem = "";
-    internal string[] SheetIssues = Array.Empty<string>();
+    internal ReviewIssue[] SheetIssues = Array.Empty<ReviewIssue>();
     internal double? TubeLengthMm;
     internal double? BarLengthMm;
     internal MaterialAmount Amount;
@@ -126,7 +169,7 @@ internal sealed class ComponentRow
         _ => "Комплекты"
     };
     internal string FullMaterial => Purchased && !(Kind == ComponentKind.Body && Spec.Pipe) ? "" :
-        (ConfirmedProfile ?? Material).Replace("$d", " ").Replace("$", "").Replace(";", "\n");
+        ProductMaterial.UnpackFraction(ConfirmedProfile ?? Material).Replace(";", "\n");
     internal string MaterialKey => Regex.Replace(Material, @"\s+", " ").ToUpperInvariant();
     internal BlankKind SupplyKind => Section == SpecificationSection.Materials
         ? BlankTypes.MaterialKind(Name,Material,BodyName) : BlankKind.Unknown;
@@ -177,6 +220,7 @@ internal sealed class ComponentRow
     internal string? ConfirmedProfile { get; private set; }
     internal string ProfileIssue { get; private set; } = "";
     internal string CaptionIssue = "";
+    internal bool ObliqueTubeCut;
     internal bool AssemblyMachining;
     internal string StockIssue = "";
     internal string InvalidOperation = "";
@@ -204,8 +248,9 @@ internal sealed class ComponentRow
     internal ExportOptions AvailableOptions => Blank!=null && BaseDxf ?
         Blank.Flag | ExportOptions.Mark | ExportOptions.DebugFragment :
         Flange!=null && CanDxf ? ExportOptions.Allowance | ExportOptions.Mark | ExportOptions.DebugFragment :
-        (FromSolid || !HasBends) && CanDxf ? ExportOptions.Mark | ExportOptions.DebugFragment :
-        CanDxf ? ExportOptions.Sheet :
+        CanDxf ? (FromSolid || !HasBends ? ExportOptions.Mark | ExportOptions.DebugFragment : ExportOptions.Sheet) |
+            ((ProjectedChamfers ?? HasSheetChamfers) && Sheet && !FromSolid && !RolledShell && Kind == ComponentKind.Part
+                ? ExportOptions.HideChamferLines : ExportOptions.None) :
         !RoundPart ? ExportOptions.None :
         (TubeFeatures.Chamfers > 0 ? ExportOptions.RemoveChamfers : 0) |
         (TubeFeatures.Threads > 0 ? ExportOptions.RemoveThreads : 0);
@@ -236,6 +281,9 @@ internal sealed class ComponentRow
         }
     }
     internal int Embodiment, Quantity = 1;
+    internal PartOccurrence? Occurrence;
+    internal string EmbodimentKey => Embodiment + (Occurrence?.LeftHanded == true ? "L" : "") +
+        (Kind == ComponentKind.Body && Occurrence.HasValue ? "\0" + Occurrence.Value.Number : "");
     internal long Stamp;
     internal string? SourceDigest;
     internal DateTime FileTime;
@@ -285,7 +333,7 @@ internal sealed class ComponentRow
     // solid bodies are scoped to their parent, even when their names match.
     // Material quantities are per occurrence. A shared caption does not imply
     // that two stock bodies have equal lengths, mass or volume.
-    internal string SourceKey => string.Join("\0", Kind, FileName, Embodiment, Marking, Name, Standard, Section, Material, BodyName);
+    internal string SourceKey => string.Join("\0", Kind, FileName, EmbodimentKey, Marking, Name, Standard, Section, Material, BodyName);
 
     // Equal planar contours can come from different thicknesses of the same
     // material. Include the measured stock before aggregating occurrences.
@@ -377,6 +425,7 @@ internal sealed partial class AssemblyComposition
             existing.AssemblyMachining |= row.AssemblyMachining;
             if (existing.StockIssue.Length==0) existing.StockIssue=row.StockIssue;
             existing.Unfold &= row.Unfold;
+            existing.HasSheetChamfers |= row.HasSheetChamfers;
             if (existing.Blank?.Key != row.Blank?.Key || existing.ProfileKey != row.ProfileKey || existing.Rectangle != row.Rectangle ||
                 existing.NoDrawing != row.NoDrawing && (existing.Plate != null || row.Plate != null))
             {
@@ -387,6 +436,8 @@ internal sealed partial class AssemblyComposition
                 existing.ProfileKey = null;
                 existing.FlatIssue = "Вхождения не подтверждают общий контур. Проверьте тела";
             }
+            existing.ObliqueTubeCut |= row.ObliqueTubeCut;
+            if (row.Spec.Pipe && existing.CaptionIssue.Length==0) existing.CaptionIssue=row.CaptionIssue;
             existing.NoDrawing &= row.NoDrawing;
             row = existing;
         }
@@ -462,10 +513,12 @@ internal sealed partial class AssemblyComposition
                 row.BodyId == other.BodyId && row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
                 row.ConfirmedProfile == other.ConfirmedProfile && row.CaptionIssue == other.CaptionIssue &&
+                row.ObliqueTubeCut == other.ObliqueTubeCut &&
                 row.AssemblyMachining == other.AssemblyMachining && row.StockIssue == other.StockIssue &&
                 row.RolledShell == other.RolledShell && row.RollDiameter == other.RollDiameter &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
+                row.HasSheetChamfers == other.HasSheetChamfers &&
                 row.HasBends == other.HasBends && row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
                 row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold &&
                 row.TubeLengthMm == other.TubeLengthMm && row.BarLengthMm == other.BarLengthMm &&
@@ -509,8 +562,11 @@ internal sealed class ExportResult
     internal string PlateWarning = "";
     internal bool FromPreviewStore, SourceUnfolded;
     internal ExportOptions FlatOptions;
-    internal string[] CheckSheet(ComponentRow row) => PlateWarning.Length == 0 ? CheckBends(row) :
-        CheckBends(row).Concat(new[] { PlateWarning }).ToArray();
+    internal ReviewIssue[] CheckSheet(ComponentRow row)
+    {
+        var issues = BendReport(row).Issues.Select(i => new ReviewIssue(i.Message,i.Level));
+        return PlateWarning.Length == 0 ? issues.ToArray() : issues.Append(new ReviewIssue(PlateWarning)).ToArray();
+    }
     internal string Dimensions = "";
     internal readonly List<string> Files = new(), Errors = new(), Notes = new(), Warnings = new();
     internal string Summary => string.Join(" · ", Files.Select(Path.GetExtension)

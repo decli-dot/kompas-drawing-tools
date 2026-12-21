@@ -23,6 +23,7 @@ internal static class BlankIcons
         BlankKind.Hose=>"Рукав / шланг",
         BlankKind.Insulation=>"Утеплитель",
         BlankKind.Bolt=>"Болт / винт",
+        BlankKind.Rivet=>"Заклёпка",
         BlankKind.Washer=>"Шайба",
         BlankKind.Nut=>"Гайка",
         BlankKind.Elbow=>"Отвод",
@@ -44,7 +45,7 @@ internal static class BlankIcons
             BlankKind.ProfileTube or BlankKind.Hose => Positive,
             BlankKind.RoundTube or BlankKind.Elbow or BlankKind.Tee or BlankKind.Coupling
                 or BlankKind.Pump or BlankKind.Camlock => Tube,
-            BlankKind.RoundBar or BlankKind.Bolt or BlankKind.Washer or BlankKind.Nut => Violet,
+            BlankKind.RoundBar or BlankKind.Bolt or BlankKind.Rivet or BlankKind.Washer or BlankKind.Nut => Violet,
             BlankKind.Shell => Shell,
             _ => Blue
         };
@@ -137,6 +138,22 @@ internal static class BlankIcons
                     Facet(face,new(-9,-12),new(-4,-15),new(4,-15),new(9,-12),new(4,-9),new(-4,-9));
                     g.DrawLine(edge,-4,-9,-4,-3);
                     g.DrawLine(edge,4,-9,4,-3);
+                    break;
+                case BlankKind.Rivet:
+                    g.TranslateTransform(16,16);
+                    g.RotateTransform(42);
+                    using (var pin=new Pen(ink,2.5f) {EndCap=LineCap.Round})
+                        g.DrawLine(pin,0,4,0,16.5f);
+                    Oval(wall,-9.5f,1,19,8);
+                    using (var shank=new GraphicsPath())
+                    {
+                        shank.AddArc(-4.5f,-16,9,6,180,180);
+                        shank.AddArc(-4.5f,0,9,5,0,180);
+                        shank.CloseFigure();
+                        g.FillPath(face,shank);
+                        g.DrawPath(edge,shank);
+                    }
+                    g.DrawArc(edge,-4.5f,-14,9,5,0,180);
                     break;
                 case BlankKind.Washer:
                     using (var ring=new GraphicsPath())

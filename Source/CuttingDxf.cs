@@ -13,21 +13,28 @@ namespace KompasDrawingTools;
 internal sealed class CuttingDxf
 {
     internal const int Cut = 1, Thin = 2, Fold = 8;
+    internal const string ChamferLayer = "CHAMFER";
+    internal enum Detail { None, Marking, Centre, Chamfer }
     internal sealed class Curve
     {
         internal readonly string Kind;
         internal readonly int Style;
-        internal readonly bool Marking, Centre;
+        internal readonly Detail Role;
+        internal bool Marking => Role == Detail.Marking;
+        internal bool Centre => Role == Detail.Centre;
+        internal bool Chamfer => Role == Detail.Chamfer;
+        internal string Layer => Style == Cut ? "0" : Style == Fold ? "BEND" :
+            Chamfer ? ChamferLayer : Centre ? "HOLE_CENTERS" : Marking ? "MARKING" : "BEND_ANGLES";
+        // Signed area between an elliptic arc and its chord, or the area of a full ellipse.
         internal readonly double? EllipseArea;
         internal readonly double[] Points, Weights, Knots;
         internal Curve(string kind, int style, double[] points, double[]? weights = null, double[]? knots = null,
-            bool marking = false, double? ellipseArea = null, bool centre = false)
+            Detail role = Detail.None, double? ellipseArea = null)
         {
             EllipseArea = ellipseArea;
             Kind = kind;
             Style = style;
-            Marking = marking;
-            Centre = centre;
+            Role = role;
             Points = points;
             Weights = weights ?? Array.Empty<double>();
             Knots = knots ?? Array.Empty<double>();
@@ -47,12 +54,14 @@ internal sealed class CuttingDxf
                 p[3]=((p[3]+degrees)%360+360)%360;
                 p[4]=((p[4]+degrees)%360+360)%360;
             }
-            return new Curve(Kind,Style,p,Weights,Knots,Marking,EllipseArea,Centre);
+            return new Curve(Kind,Style,p,Weights,Knots,Role,EllipseArea);
         }
     }
 
     // One snapshot supplies the DXF and its optional native diagnostic fragment.
     internal bool DiagonalMark { get; set; }
+    // Remember their presence even if the user hides them in the finished file.
+    internal bool HasChamferLines { get; private set; }
     private readonly List<Curve> geometry = new();
     internal IReadOnlyList<Curve> Geometry => geometry;
     private readonly List<(int Code, string Value)> entities = new();
@@ -60,7 +69,7 @@ internal sealed class CuttingDxf
     private readonly HashSet<string> curves = new(StringComparer.Ordinal);
     private int handle = 0x100;
     private int cutCount;
-    internal bool HasSplines { get; private set; }
+    internal bool HasFreeformSplines { get; private set; }
     internal bool Closed => endpoints.Values.All(count => count == 2);
     // KOMPAS v23 dwgdxfExp maps styles 1 and 8 to these exact DXF linetypes.
     // DXF group 370 is in hundredths of a millimetre. The production
@@ -77,8 +86,9 @@ internal sealed class CuttingDxf
 
     private void Add(Curve curve, string key)
     {
-        if (!curves.Add(curve.Kind + curve.Style + key)) throw new UserInputException("В развёртке есть повторяющиеся линии.");
+        if (!curves.Add(curve.Kind + curve.Layer + key)) throw new UserInputException("В развёртке есть повторяющиеся линии.");
         if (curve.Style == Cut) cutCount++;
+        if (curve.Chamfer) HasChamferLines = true;
         geometry.Add(curve);
     }
 
@@ -90,7 +100,7 @@ internal sealed class CuttingDxf
         entities.Add((5, (handle++).ToString("X")));
         entities.Add((330, "A")); // *Model_Space
         entities.Add((100, "AcDbEntity"));
-        entities.Add((8, style == Fold ? "BEND" : curve.Centre ? "HOLE_CENTERS" : curve.Marking ? "MARKING" : style == Thin ? "BEND_ANGLES" : "0"));
+        entities.Add((8, curve.Layer));
         entities.Add((6, style == Fold ? DashTwoDots : style == Thin ? ThinLine : Basic));
         entities.Add((62, style == Cut ? "150" : "7"));
         if (style == Cut) entities.Add((420, "33023")); // KOMPAS basic line, RGB 0,128,255
@@ -135,12 +145,14 @@ internal sealed class CuttingDxf
         return (ix, iy);
     }
 
-    internal void Line(double x1, double y1, double x2, double y2)
+    internal void Line(double x1, double y1, double x2, double y2, bool chamfer = false)
     {
-        var a = Endpoint(x1, y1);
-        var b = Endpoint(x2, y2);
+        // A seam on the stock may end on a cut or have a free end of its own.
+        var a = Endpoint(x1, y1, !chamfer);
+        var b = Endpoint(x2, y2, !chamfer);
         if (a == b) throw new UserInputException("Нулевая длина отрезка в развёртке.");
-        Add(new Curve("LINE", Cut, new[] { x1, y1, x2, y2 }), a.CompareTo(b) < 0 ? $"{a}/{b}" : $"{b}/{a}");
+        Add(new Curve("LINE", chamfer ? Thin : Cut, new[] { x1, y1, x2, y2 },
+            role: chamfer ? Detail.Chamfer : Detail.None), a.CompareTo(b) < 0 ? $"{a}/{b}" : $"{b}/{a}");
     }
 
     // Fold axes are open by design. Never count them as edges of the cut.
@@ -155,7 +167,7 @@ internal sealed class CuttingDxf
 
     internal void HoleCentre(double x,double y,double arm)
     {
-        void Axis(double dx,double dy) => Add(new Curve("LINE",Thin,new[]{x-dx,y-dy,x+dx,y+dy},centre:true),
+        void Axis(double dx,double dy) => Add(new Curve("LINE",Thin,new[]{x-dx,y-dy,x+dx,y+dy},role:Detail.Centre),
             $"centre/{Number(x)}/{Number(y)}/{Number(dx)}");
         Axis(arm,0);
         Axis(0,arm);
@@ -179,6 +191,43 @@ internal sealed class CuttingDxf
         Spline(points, new[] { 1,w,1,w,1,w,1,w,1 }, new[] { 0d,0,0,1,1,2,2,3,3,4,4,4 }, ellipseArea: area);
     }
 
+    // IEllipseArc gives the axis rotation in degrees, but T1 and T2 are
+    // ellipse parameters in radians. They differ from the polar angles.
+    internal void EllipseArc(double x, double y, double a, double b, double angle,
+        double start, double end, bool increasing)
+    {
+        const double turn = 2 * Math.PI;
+        double sweep = end - start;
+        if (!(a > 0 && b > 0 && a*b < double.PositiveInfinity &&
+            Math.Abs(x) < double.PositiveInfinity && Math.Abs(y) < double.PositiveInfinity && Math.Abs(angle) < double.PositiveInfinity &&
+            Math.Abs(sweep) > 0 && Math.Abs(sweep) < turn))
+            throw new UserInputException("Некорректные параметры эллиптической дуги.");
+        if (increasing && sweep < 0) sweep += turn;
+        if (!increasing && sweep > 0) sweep -= turn;
+        double phi = (angle % 360) * Math.PI / 180, c = Math.Cos(phi), s = Math.Sin(phi);
+
+        // Each span of at most a quarter turn is a rational quadratic
+        // Bezier. The middle pole is the intersection of the two tangents.
+        int spans = (int)Math.Ceiling(Math.Abs(sweep) / (Math.PI / 2));
+        double step = sweep / spans, w = Math.Cos(step / 2);
+        int count = 2 * spans + 1;
+        var xy = new double[2 * count];
+        var weights = new double[count];
+        var knots = new double[count + 3];
+        for (int i = 0; i < count; i++)
+        {
+            double t = i == count - 1 ? end : start + step * i / 2;
+            double weight = weights[i] = i % 2 == 0 ? 1 : w;
+            double u = a * Math.Cos(t) / weight, v = b * Math.Sin(t) / weight;
+            xy[2*i] = x + c*u - s*v;
+            xy[2*i+1] = y + s*u + c*v;
+            knots[i+1] = i / 2;
+        }
+        knots[count+1] = knots[count+2] = spans;
+        double area = .5 * a * b * (sweep - Math.Sin(sweep));
+        Spline(xy, weights, knots, ellipseArea: area);
+    }
+
     internal void Spline(double[] xy, double[] weights, double[] knots, bool label = false, bool marking = false,
         double? ellipseArea = null)
     {
@@ -191,11 +240,12 @@ internal sealed class CuttingDxf
             throw new UserInputException("Неподдерживаемые параметры сплайна.");
         if (!label && !marking)
         {
-            HasSplines = true;
+            if (ellipseArea == null) HasFreeformSplines = true;
             Endpoint(xy[0], xy[1]);
             Endpoint(xy[xy.Length - 2], xy[xy.Length - 1]);
         }
-        Add(new Curve("SPLINE", label || marking ? Thin : Cut, xy, weights, knots, marking, ellipseArea),
+        Add(new Curve("SPLINE", label || marking ? Thin : Cut, xy, weights, knots,
+            marking ? Detail.Marking : Detail.None, ellipseArea),
             string.Join("/", xy.Concat(weights).Concat(knots).Select(Number)));
     }
 
@@ -214,18 +264,132 @@ internal sealed class CuttingDxf
         for (int i = 0; i < count; i++) Point(0, xy[2 * i], xy[2 * i + 1]);
     }
 
-    internal void Arc(double x, double y, double radius, double start, double end, bool clockwise)
+    internal void Arc(double x, double y, double radius, double start, double end, bool clockwise, bool chamfer = false)
     {
         if (clockwise) (start, end) = (end, start);
         if (!(radius > 0) || (end - start) % 360 == 0) throw new UserInputException("Некорректная дуга.");
         foreach (double angle in new[] { start, end })
         {
             double radians = Math.PI / 180 * angle;
-            Endpoint(x + radius * Math.Cos(radians), y + radius * Math.Sin(radians));
+            if (!chamfer) Endpoint(x + radius * Math.Cos(radians), y + radius * Math.Sin(radians));
         }
-        Add(new Curve("ARC", Cut, new[] { x, y, radius, start, end }),
+        Add(new Curve("ARC", chamfer ? Thin : Cut, new[] { x, y, radius, start, end },
+            role: chamfer ? Detail.Chamfer : Detail.None),
             $"{Number(x)}/{Number(y)}/{Number(radius)}/{Number(start)}/{Number(end)}");
     }
+
+    internal bool HasBranches => endpoints.Values.Any(n => n > 2);
+    internal int GapCount => HasBranches ? 0 : endpoints.Values.Count(n => n == 1) / 2;
+
+    // Match the complete set before changing connectivity. Two candidates
+    // sharing a vertex or a bend end cannot disambiguate one another.
+    internal void RestoreBendEdges(IReadOnlyList<(Curve Edge, (double X,double Y) BendEnd)> candidates)
+    {
+        if (candidates.Count == 0 || candidates.Count != GapCount)
+            throw new UserInputException("Не удалось однозначно сопоставить разрывы с кромками развёрнутого тела.");
+        var vertices = new HashSet<(long,long)>();
+        var anchors = new HashSet<(long,long)>();
+        foreach (var (edge, bendEnd) in candidates)
+        {
+            var p = edge.Points;
+            bool Free(int i) => OpenEnd(p[i],p[i+1]) && vertices.Add(Connection((p[i],p[i+1])));
+            if (!Free(0) || !Free(p.Length-2) || !anchors.Add(Connection(bendEnd)))
+                throw new UserInputException("У кромок развёртки совпадают концы разрывов или осей гиба.");
+        }
+        foreach (var (edge, _) in candidates) Spline(edge.Points,edge.Weights,edge.Knots);
+        if (!Closed) throw new UserInputException("Контур по рёбрам развёрнутого тела не замкнут.");
+    }
+
+    // A projected chamfer can meet a longer line at a T junction. Only split
+    // at an actual free endpoint on the line. Never extend a cutting edge.
+    internal CuttingDxf FilterChamfers(Func<double,double,double,double,bool> inside)
+    {
+        if (!HasBranches) return this;
+        // Follow connected straight and circular edges only. A separate
+        // closed slot must not disappear, even if it is narrower than the probe.
+        var edges = geometry.Where(c => c.Style == Cut && (c.Kind == "LINE" || c.Kind == "ARC")).ToArray();
+        (double X,double Y) Point(Curve edge,int i)
+        {
+            var p = edge.Points;
+            if (edge.Kind == "LINE") return (p[2*i],p[2*i+1]);
+            double angle = p[3+i] * Math.PI / 180;
+            return (p[0]+p[2]*Math.Cos(angle),p[1]+p[2]*Math.Sin(angle));
+        }
+        var ends = edges.SelectMany(c => new[] { (P:Point(c,0), Edge:c), (P:Point(c,1), Edge:c) }).ToArray();
+        var links = ends.ToLookup(e => Connection(e.P), e => e.Edge);
+        var pending = new Stack<(long,long)>(endpoints.Where(e => e.Value > 2).Select(e => e.Key));
+        var affected = new HashSet<Curve>();
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            foreach (var edge in links[node])
+                if (affected.Add(edge))
+                    pending.Push(Connection(Point(edge,0)) == node ? Connection(Point(edge,1)) : Connection(Point(edge,0)));
+        }
+        var open = ends.Select(e => e.P).Where(p => OpenEnd(p.X,p.Y)).ToArray();
+
+        var result = new CuttingDxf();
+        bool transferred = false;
+        foreach (var curve in geometry)
+        {
+            var p = curve.Points;
+            if (curve.Style == Fold) result.Bend(p[0],p[1],p[2],p[3]);
+            else if (curve.Kind == "ARC")
+            {
+                // Probe radially on the exact arc. A chord can be further
+                // from the boundary than the offset on either side.
+                double sweep = ((p[4]-p[3])%360+360)%360 * Math.PI/180;
+                double offset = Math.Min(.001,p[2]*Math.Min(1,sweep)/100);
+                bool Internal(double fraction)
+                {
+                    double angle = p[3]*Math.PI/180 + sweep*fraction;
+                    double c = Math.Cos(angle), s = Math.Sin(angle);
+                    double x = p[0]+p[2]*c, y = p[1]+p[2]*s;
+                    return inside(x-offset*c,y-offset*s,x+offset*c,y+offset*s);
+                }
+                bool chamfer=affected.Contains(curve) && Internal(.5) && Internal(.25) && Internal(.75);
+                transferred |= chamfer;
+                result.Arc(p[0],p[1],p[2],p[3],p[4],false,chamfer);
+            }
+            else if (curve.Kind == "CIRCLE") result.Circle(p[0],p[1],p[2]);
+            else if (curve.Kind == "SPLINE") result.Spline(p,curve.Weights,curve.Knots,ellipseArea:curve.EllipseArea);
+            else if (curve.Kind == "LINE" && curve.Style == Cut && !affected.Contains(curve))
+                result.Line(p[0],p[1],p[2],p[3]);
+            else if (curve.Kind == "LINE" && curve.Style == Cut)
+            {
+                double dx=p[2]-p[0], dy=p[3]-p[1], length=Math.Sqrt(dx*dx+dy*dy);
+                double ux=dx/length, uy=dy/length;
+                var stops = new List<double> { length };
+                foreach (var point in open)
+                {
+                    double x=point.X-p[0], y=point.Y-p[1], t=x*ux+y*uy;
+                    if (t>1e-5 && t<length-1e-5 && Math.Abs(x*uy-y*ux)<1e-7) stops.Add(t);
+                }
+                stops.Sort();
+                double start=0;
+                foreach (double end in stops)
+                {
+                    bool Internal(double fraction)
+                    {
+                        double t=start+(end-start)*fraction;
+                        double x=p[0]+t*ux, y=p[1]+t*uy;
+                        double offset=Math.Min(.001,(end-start)/100);
+                        return inside(x-uy*offset,y+ux*offset,x+uy*offset,y-ux*offset);
+                    }
+                    bool chamfer=Internal(.5) && Internal(.25) && Internal(.75);
+                    transferred |= chamfer;
+                    result.Line(p[0]+start*ux,p[1]+start*uy,
+                        end==length ? p[2] : p[0]+end*ux, end==length ? p[3] : p[1]+end*uy,chamfer);
+                    start=end;
+                }
+            }
+            else throw new UserInputException("Неизвестная кривая при проверке фасок.");
+        }
+        return transferred ? result : this;
+    }
+
+    // These strokes never contribute to the cutting endpoints or cut count.
+    internal void HideChamferLines() => geometry.RemoveAll(c => c.Chamfer);
 
     private void CheckContours()
     {
@@ -260,9 +424,8 @@ internal sealed class CuttingDxf
             flat.CheckContours();
         }
         int next=checked(handle+instances.Sum(p=>p.Flat.geometry.Count));
-        bool angles=instances.Any(p=>p.Flat.geometry.Any(c=>c.Style==Thin && !c.Marking && !c.Centre));
-        bool centres=instances.Any(p=>p.Flat.geometry.Any(c=>c.Centre));
-        bool marking=instances.Any(p=>p.Flat.geometry.Any(c=>c.Marking));
+        var details=new HashSet<string>(instances.SelectMany(p=>p.Flat.geometry)
+            .Where(c=>c.Style==Thin).Select(c=>c.Layer));
         using var output = new StreamWriter(path, false, Encoding.ASCII);
         void Pair(int code, string value)
         {
@@ -304,13 +467,13 @@ internal sealed class CuttingDxf
             Pair(100, "AcDbBlockEnd");
         }
         Pair(0, "SECTION"); Pair(2, "TABLES");
-        Table("LTYPE", "2", angles || marking || centres ? "6" : "5");
+        Table("LTYPE", "2", details.Count!=0 ? "6" : "5");
         foreach (var entry in new[] { ("3", "ByBlock"), ("4", "ByLayer"), ("5", "Continuous"), ("10", Basic) })
         {
             Record("LTYPE", entry.Item1, "2", "AcDbLinetypeTableRecord", entry.Item2);
             Pair(70, "0"); Pair(3, ""); Pair(72, "65"); Pair(73, "0"); Pair(40, "0");
         }
-        if (angles || marking || centres)
+        if (details.Count!=0)
         {
             Record("LTYPE", "12", "2", "AcDbLinetypeTableRecord", ThinLine);
             Pair(70, "0"); Pair(3, ""); Pair(72, "65"); Pair(73, "0"); Pair(40, "0");
@@ -322,24 +485,16 @@ internal sealed class CuttingDxf
             Pair(49, segment); Pair(74, "0");
         }
         Pair(0, "ENDTAB");
-        Table("LAYER", "1", (2 + (centres ? 1 : 0) + (angles ? 1 : 0) + (marking ? 1 : 0)).ToString(CultureInfo.InvariantCulture));
+        Table("LAYER", "1", (2 + details.Count).ToString(CultureInfo.InvariantCulture));
         Record("LAYER", "6", "1", "AcDbLayerTableRecord", "0");
         Pair(70, "0"); Pair(62, "7"); Pair(6, Basic); Pair(370, CutWeight);
         Record("LAYER", "7", "1", "AcDbLayerTableRecord", "BEND");
         Pair(70, "0"); Pair(62, "7"); Pair(6, DashTwoDots); Pair(370, DetailWeight);
-        if (angles)
+        foreach (var (id,name) in new[] { ("8","BEND_ANGLES"), ("14","HOLE_CENTERS"),
+                     ("13","MARKING"), ("15",ChamferLayer) })
         {
-            Record("LAYER", "8", "1", "AcDbLayerTableRecord", "BEND_ANGLES");
-            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
-        }
-        if (centres)
-        {
-            Record("LAYER", "14", "1", "AcDbLayerTableRecord", "HOLE_CENTERS");
-            Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
-        }
-        if (marking)
-        {
-            Record("LAYER", "13", "1", "AcDbLayerTableRecord", "MARKING");
+            if (!details.Contains(name)) continue;
+            Record("LAYER", id, "1", "AcDbLayerTableRecord", name);
             Pair(70, "0"); Pair(62, "7"); Pair(6, ThinLine); Pair(370, DetailWeight);
         }
         Pair(0, "ENDTAB");

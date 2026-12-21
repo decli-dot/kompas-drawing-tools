@@ -128,7 +128,7 @@ internal sealed partial class AssemblyPage
         {
             if (composition!=data || closeAfter) return;
             foreach (var item in result.Lines.Keys.Where(i=>i.Layout!=null))
-                SetDimensions(item.Row,item.Size,"",item.Layout!.CheckSheet(item.Row));
+                SetLayoutDimensions(item.Row,item.Size,item.Layout!);
             if (result.Plan.Sheets>0) Remember(result.Plan);
             AcceptReports(result);
         },cancelled:"Расчёт отчётов остановлен.",keepTable:true);

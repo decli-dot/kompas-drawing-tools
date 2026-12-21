@@ -43,7 +43,7 @@ internal sealed partial class AssemblyPreview
             }
             void Annotation(ExportOptions option)
             {
-                previewOverride = AssemblyPage.SetAnnotation(PreviewOptions,option,!PreviewOptions.HasFlag(option));
+                previewOverride = AssemblyPage.SetAnnotation(PreviewOptions,option,!AssemblyPage.EnabledFor(PreviewOptions,option));
                 sheet = null;
                 SetTool(Instrument.None);
                 turns = 0;
@@ -69,6 +69,9 @@ internal sealed partial class AssemblyPreview
                 Add("Стрелки и углы гиба", PreviewOptions.HasFlag(ExportOptions.BendAngles), () => Annotation(ExportOptions.BendAngles));
                 Add("Подписывать также 90°", PreviewOptions.HasFlag(ExportOptions.RightAngles), () => Annotation(ExportOptions.RightAngles));
             }
+            if (item!=null && item.AvailableOptions.HasFlag(ExportOptions.HideChamferLines))
+                Add("Линии фасок", AssemblyPage.EnabledFor(PreviewOptions,ExportOptions.HideChamferLines),
+                    () => Annotation(ExportOptions.HideChamferLines));
             Add("Маркировка в предпросмотре", PreviewOptions.HasFlag(ExportOptions.Mark), () => Annotation(ExportOptions.Mark));
             if (previewOverride.HasValue)
                 Add("Как при выгрузке", false, () => { sheet = null; ResetSheetTools(); SwitchPreview(); });
@@ -166,7 +169,7 @@ internal sealed partial class AssemblyPreview
             for (int j = 0; j < count; j++)
             for (int i = 0; i < n; i += 2) (p[i], p[i+1]) = (p[i+1], -p[i]);
             if (c.Kind == "ARC") { p[3] -= count * 90; p[4] -= count * 90; }
-            return new CuttingDxf.Curve(c.Kind, c.Style, p, c.Weights, c.Knots, c.Marking, c.EllipseArea, c.Centre);
+            return new CuttingDxf.Curve(c.Kind, c.Style, p, c.Weights, c.Knots, c.Role, c.EllipseArea);
         }
 
         internal void SetDatum(double[]? edge)
@@ -294,7 +297,9 @@ internal sealed partial class AssemblyPreview
             }
             if (hotBend >= 0 && report?.Locations[hotBend] is { } b)
             {
-                return $"Гиб {hotBend+1} · {b.Direction} {b.Angle}° · R {Radius(b)} мм";
+                string caption = $"Гиб {hotBend+1} · {b.Direction} {b.Angle}° · R {Radius(b)} мм";
+                return report.RollDiameters[hotBend] is double d
+                    ? caption + $"\nВальцовка · внутренний Ø{ProductMaterial.Mm(d)} мм" : caption;
             }
             return Datum != null ? "Выбрана базовая кромка · Сброс через «Вид»" : null;
         }

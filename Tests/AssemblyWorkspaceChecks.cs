@@ -23,10 +23,10 @@ internal static partial class Program
         var data = new AssemblyComposition();
         var root = data.Add(new ComponentRow { Kind=ComponentKind.Product, Name="Бак", Marking="Т.01" });
         var plate = data.Add(new ComponentRow { Kind=ComponentKind.Part, Name="Уголок", Marking="Т.01.01",
-            Sheet=true, HasBends=true, Unfold=true, NoDrawing=true, Dimensions="125,0 × 245,0",
-            Material="Лист 2 ГОСТ 19903-2015;08Х18Н10 (AISI 304)", SheetIssues=new[]{issue} },root);
+            Sheet=true, HasBends=true, HasSheetChamfers=true, Unfold=true, NoDrawing=true, Dimensions="125,0 × 245,0",
+            Material="Лист 2 ГОСТ 19903-2015;08Х18Н10 (AISI 304)", SheetIssues=new[]{new ReviewIssue(issue,IssueLevel.Error)} },root);
         var flat = data.Add(new ComponentRow { Kind=ComponentKind.Part, Name="Пластина", Marking="Т.01.02",
-            Sheet=true, HasBends=false, Unfold=true, Dimensions="60,0 × 40,0", Material="Лист 3;Ст3" },root);
+            Sheet=true, HasBends=false, HasSheetChamfers=true, Unfold=true, Dimensions="60,0 × 40,0", Material="Лист 3;Ст3" },root);
         var tube = data.Add(new ComponentRow { Kind=ComponentKind.Part, Name="Стойка", Marking="Т.01.03",
             Material="Труба 60х3 08Х18Н10", Dimensions="500,0", TubeFeatures=(1,1) },root);
         using var form = new Form { Opacity=0, ShowInTaskbar=false };
@@ -267,6 +267,98 @@ internal static partial class Program
             !Row(plate).Cells["material"].FormattedValue.ToString()!.Contains("19903") &&
             grid.CopyValue(true).Contains("19903") && grid.CopyValue(true).Contains("Т.01.01 БЧ"),
             "Compact view must keep the original data and render the selected issue");
+        var errors = PageField<LinkLabel>(page,"errorLink");
+        var warnings = PageField<LinkLabel>(page,"warningLink");
+        var advice = PageField<LinkLabel>(page,"recommendationLink");
+        Check(errors.Text=="Ошибок 1" && errors.Enabled && !warnings.Enabled && !advice.Enabled,
+            "A measured bend violation must have its own counter");
+        var reviewBatch = new ProductionBatch(data.Product);
+        plate.Item.Amount = flat.Item.Amount = new MaterialAmount(1,null);
+        var first = new ProductionItem(plate.Item);
+        var second = new ProductionItem(flat.Item);
+        first.Issues.Add(issue,IssueLevel.Error);
+        first.Issues.Add(issue);
+        first.Issues.Add("Проверить обозначение");
+        first.Issues.Add("Сохранить раздельно");
+        second.Issues.Add("Подходит меньший формат",IssueLevel.Recommendation);
+        reviewBatch.Items.AddRange(new[]{first,second});
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        typeof(AssemblyPage).GetMethod("AcceptReview",flags)!.Invoke(page,new object[]{reviewBatch,true});
+        typeof(AssemblyPage).GetMethod("RefreshChecks",flags)!.Invoke(page,null);
+        var counts = new ReviewCounts(reviewBatch.Review().SelectMany(p=>p.Issues));
+        Check(counts.Errors==1 && counts.Recommendations==1 && counts.Warnings==2 &&
+            filter.Text.EndsWith("(2)") && errors.Text+" · "+warnings.Text+" · "+advice.Text==counts.Summary &&
+            PageField<System.Collections.Generic.List<string>>(page,"log")[0].Contains(counts.Summary) &&
+            Row(plate).Cells["result"].FormattedValue.Equals("Ошибок 1\nПредупреждений 2") &&
+            Row(plate).Cells["result"].ToolTipText.Contains("Предупреждение · Проверить обозначение") &&
+            Row(flat).Cells["result"].ToolTipText.Contains("Рекомендация · Подходит меньший формат"),
+            "Mixed levels, deduplication, unique positions and report totals");
+        foreach (int w in new[]{1050,470,1050})
+        {
+            Resize(w);
+            var bar=errors.Parent!;
+            Check(new[]{errors,warnings,advice}.All(link=>link.Visible && link.Enabled && link.TabStop &&
+                    bar.ClientRectangle.Contains(link.Bounds) && !link.Bounds.IntersectsWith(PageField<Label>(page,"status").Bounds)) &&
+                errors.Right<warnings.Left && warnings.Right<advice.Left,"Review counters overlap at "+w);
+        }
+        DataGridViewRow[] VisibleRows() => grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible).ToArray();
+        var before = VisibleRows();
+        Row(tube).Cells["select"].Value=true;
+        ActivateCounter(warnings);
+        Check(VisibleRows().SequenceEqual(new[]{Row(plate)}) && !modelMenu.Visible &&
+            warnings.AccessibleDescription=="Снять фильтр" && warnings.Text.EndsWith("×") &&
+            !filter.Checked && filter.Text.EndsWith("(2)") && Row(tube).Cells["select"].Value is true &&
+            PageField<Label>(page,"status").Text.Contains("Найдено 1") &&
+            PageField<Label>(page,"status").Text.Contains("скрыто фильтром 1"), "Mixed position or hidden selection lost");
+        ActivateCounter(advice);
+        Check(VisibleRows().SequenceEqual(new[]{Row(flat)}) && !warnings.Text.Contains("×") && advice.Text.Contains("×"),
+            "Changing the category must replace the previous filter");
+        ActivateCounter(advice);
+        Check(before.SequenceEqual(VisibleRows()) && grid.CurrentRow==Row(plate) && Row(tube).Cells["select"].Value is true,
+            "Repeated click must restore the original tree, current position and selection");
+        search.Text="Т.01.01";
+        ActivateCounter(advice);
+        Check(VisibleRows().Length==0 && search.Text=="Т.01.01" && advice.Enabled && errors.Enabled,
+            "The category must intersect the current search without altering totals");
+        ActivateCounter(advice);
+        Check(search.Text=="Т.01.01" && Row(plate).Visible && !Row(flat).Visible, "Keep search on reset");
+        search.Clear();
+        filter.Checked=true;
+        var withIssues = VisibleRows();
+        ActivateCounter(errors);
+        Check(VisibleRows().SequenceEqual(new[]{Row(plate)}), "Single issue should filter the table");
+        ActivateCounter(errors);
+        Check(filter.Checked && withIssues.SequenceEqual(VisibleRows()), "Preserve general issue filter");
+        ActivateCounter(warnings);
+        filter.Checked=false;
+        Check(before.SequenceEqual(VisibleRows()) && !warnings.Text.Contains("×"), "Return to all items");
+        var tableView=PageField<ComboBox>(page,"view");
+        tableView.SelectedIndex=1;
+        PageField<System.Collections.Generic.List<(ComponentRow,string)>>(page,"errors").Add((data.Product,"Ошибка записи"));
+        typeof(AssemblyPage).GetMethod("RefreshChecks",flags)!.Invoke(page,null);
+        Check(errors.Text=="Ошибок 2","Product-level errors must stay visible in summary view");
+        ActivateCounter(errors);
+        Check(VisibleRows().Length==2 && Row(root).Visible && Row(plate).Visible && tableView.SelectedIndex==1,
+            "Include the failed report in the filtered summary");
+        ActivateCounter(errors);
+        Check(tableView.SelectedIndex==1 && VisibleRows().Length==3 && VisibleRows().All(r=>r.Tag!=root),
+            "Return to the original summary after product-level errors");
+        ActivateCounter(advice);
+        typeof(AssemblyPage).GetMethod("AcceptReview",flags)!.Invoke(page,new object[]{new ProductionBatch(data.Product),true});
+        typeof(AssemblyPage).GetMethod("RefreshChecks",flags)!.Invoke(page,null);
+        Check(VisibleRows().Length==0 && advice.Enabled && advice.AccessibleName=="Рекомендаций 0",
+            "A filter must remain removable after its last issue disappears");
+        ActivateCounter(advice);
+        Check(!advice.Enabled && VisibleRows().Length==3, "Empty category reset");
+        tableView.SelectedIndex=0;
+        ActivateCounter(errors);
+        page.Display(data,false);
+        pane.Paused=true;
+        grid.CurrentCell = Row(plate).Cells["name"];
+        Check(errors.Text=="Ошибок 1" && warnings.Text=="Предупреждений 0" && advice.Text=="Рекомендаций 0",
+            "Stale counters after refreshing the assembly");
+        Check(before.Length==VisibleRows().Length, "Category filter leaked into the next assembly");
+        Console.WriteLine("PASS: three review counters, per-category filters, selection, search, reset and resizing.");
         Check(all.Visible && !export.Visible,"One primary export action at startup");
         Resize(415);
         CheckAction(all);
@@ -295,6 +387,55 @@ internal static partial class Program
         }
         var choices=PageField<ContextMenuStrip>(page,"commandMenu");
         choices.Opacity=0;
+        const string lines="chamferLines";
+        const ExportOptions hide=ExportOptions.HideChamferLines;
+        var lineColumn=grid.Columns[lines];
+        var lineMenu=lineColumn.HeaderCell.ContextMenuStrip;
+        void BulkLines(int scope,int mode)
+        {
+            var entry=(ToolStripMenuItem)lineMenu.Items[scope];
+            Check(entry.Enabled && entry.DropDownItems.Count==2,"Chamfer line scope");
+            entry.DropDownItems[mode].PerformClick();
+        }
+        bool VisibleLines(ComponentNode node) => Row(node).Cells[lines].Value is true;
+        Check(lineColumn.Visible && lineColumn.HeaderText=="Линии фасок" && VisibleLines(plate) && VisibleLines(flat) &&
+            !Row(flat).Cells[lines].ReadOnly && Row(tube).Cells[lines].ReadOnly &&
+            !tube.Item.AvailableOptions.HasFlag(hide),"Default thin strokes on sheet parts only");
+        Check(AssemblyPage.PartDxfModes(plate.Item).Select(p=>p.Options).SequenceEqual(new[]{
+            ExportOptions.None,ExportOptions.Mark,hide,hide|ExportOptions.Mark}),"Quick DXF mode and marking");
+        ClickOption(lines);
+        Check(choices.Visible && choices.Items.Count==2 && choices.Items[0].Text=="Скрыть" &&
+            choices.Items[1].Text=="Тонкие линии" && ((ToolStripMenuItem)choices.Items[1]).Checked,
+            "Chamfer line choices and default");
+        choices.Items[0].PerformClick();
+        choices.Close();
+        Check(!VisibleLines(plate) && VisibleLines(flat),"Hide strokes on one part");
+        foreach(var key in new[]{Keys.Space,Keys.Enter,Keys.Alt|Keys.Down})
+        {
+            var args=new KeyEventArgs(key);
+            typeof(DataGridView).GetMethod("OnKeyDown",System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!.Invoke(grid,new object[]{args});
+            Check(args.SuppressKeyPress && choices.Visible && ((ToolStripMenuItem)choices.Items[0]).Checked,
+                "Reopen chamfer menu from keyboard");
+            choices.Close(ToolStripDropDownCloseReason.Keyboard);
+            Check(!VisibleLines(plate),"Closing the menu must not apply a change");
+        }
+        foreach(int width in new[]{470,1050})
+        {
+            Resize(width);
+            Check(grid.CurrentCell==Row(plate).Cells[lines] &&
+                grid.GetCellDisplayRectangle(lineColumn.Index,Row(plate).Index,true).Width>=lineColumn.Width-1,
+                "Keep the current line selector in view across resize "+width);
+        }
+        var annotations=ExportOptions.BendAngles|ExportOptions.RightAngles|ExportOptions.Mark;
+        var hidden=AssemblyPage.SetAnnotation(annotations,hide,false);
+        Check(hidden==(annotations|hide) && !AssemblyPage.EnabledFor(hidden,hide) &&
+            AssemblyPage.SetAnnotation(hidden,hide,true)==annotations,"Separate visibility of chamfer and bend annotations");
+        BulkLines(1,0);
+        BulkLines(3,1);
+        Check(VisibleLines(plate) && !VisibleLines(flat),"Only marked sheets");
+        BulkLines(1,1);
+        Check(VisibleLines(plate) && VisibleLines(flat),"Show on all sheets");
         foreach (int option in new[]{2,1,0})
         {
             ClickOption("angles");
@@ -304,6 +445,7 @@ internal static partial class Program
             Check((Row(plate).Cells["angles"].Value is true)==(option!=0) &&
                 (Row(plate).Cells["rightAngles"].Value is true)==(option==2),"Set bend mode "+option);
         }
+        Check(VisibleLines(plate) && VisibleLines(flat),"Angle selection must preserve the chamfer setting");
         ClickOption("frw");
         Check(Row(plate).Cells["frw"].Value is true,"Fragment switch");
         ClickOption("frw");
@@ -312,7 +454,7 @@ internal static partial class Program
         Check(Row(plate).Cells["marking"].Value is true && Row(flat).Cells["marking"].Value is false,
             "Bulk setting for marked sheets changed another row");
         PageField<CommandButton>(page,"tubes").PerformClick();
-        Check(!grid.Columns["angles"].Visible && grid.Columns["threads"].Visible && Row(tube).Visible &&
+        Check(!grid.Columns["angles"].Visible && !lineColumn.Visible && grid.Columns["threads"].Visible && Row(tube).Visible &&
             !Row(plate).Visible,"Tube parameters only");
         Row(tube).Cells["threads"].Value=true;
         ClickHeader(grid,"select");
@@ -324,6 +466,13 @@ internal static partial class Program
         filter.Checked=true;
         Check(Row(plate).Visible && !Row(flat).Visible && !Row(tube).Visible, "Search must use the complete material");
         page.ChangeParameters(AssemblyPage.ParameterView.Sheets);
+        BulkLines(2,0);
+        Check(!VisibleLines(plate) && VisibleLines(flat),"Only found sheets");
+        page.UpdateChamferLines(plate.Item,true);
+        Check(!VisibleLines(plate) && lineColumn.Visible,"Measured lines stay available while hidden");
+        page.UpdateChamferLines(plate.Item,false);
+        Check(Row(plate).Cells[lines].ReadOnly && !lineColumn.Visible && AssemblyPage.PartDxfModes(plate.Item).Length==2,
+            "Outer chamfers alone must not offer a useless line selector");
         page.ChangeParameters(AssemblyPage.ParameterView.Off);
         Check(filter.Checked && search.Text=="19903" && grid.CurrentRow==Row(plate),"Lost search on return");
         filter.Checked=false;
@@ -364,16 +513,26 @@ internal static partial class Program
         var searchData = new AssemblyComposition();
         var parentRow = searchData.Add(new ComponentRow { Kind=ComponentKind.Product, Name="Сборка" });
         for (int i=0; i<100; i++)
-            searchData.Add(new ComponentRow { Kind=ComponentKind.Part, Marking="К." + i, Name="Кронштейн " + i }, parentRow);
+            searchData.Add(new ComponentRow { Kind=ComponentKind.Part, Marking="К." + i, Name="Кронштейн " + i, Material="Ст3" }, parentRow);
         page.Display(searchData);
         var toggle = PageField<CommandButton>(page,"viewMenu");
         var reset = PageField<CommandButton>(page,"resetSearch");
         var rows = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is ComponentNode).ToList();
         foreach (int count in new[] { 0, 10, 100 })
         {
-            for (int i=0; i<rows.Count; i++) rows[i].Cells["result"].Value = i<count ? issue : "";
+            for (int i=0; i<rows.Count; i++)
+                ((ComponentNode)rows[i].Tag).Item.SheetIssues = i<count
+                    ? new[]{new ReviewIssue(issue,IssueLevel.Error)} : Array.Empty<ReviewIssue>();
+            typeof(AssemblyPage).GetMethod("RefreshChecks",flags)!.Invoke(page,null);
             search.Text = "Кронштейн";
-            Check(count == 0 ? !filter.Text.Contains("(") : filter.Text.EndsWith("(" + count + ")"), "Issue count fixture");
+            Check(count == 0 ? !filter.Text.Contains("(") : filter.Text.EndsWith("(" + count + ")"), "Expected " + count + " positions with issues, got " + filter.Text);
+            if (count>0)
+            {
+                ActivateCounter(errors);
+                Check(VisibleRows().Length==count && errors.Parent.ClientRectangle.Contains(errors.Bounds)
+                    && errors.Right<warnings.Left && warnings.Right<advice.Left, "Compact issue filter at count "+count);
+                ActivateCounter(errors);
+            }
             int width = search.Width;
             for (int step=0; step<2; step++)
             {
