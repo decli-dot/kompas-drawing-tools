@@ -357,21 +357,19 @@ internal sealed partial class KompasAssembly : IDisposable
         return null;
     }
 
-    private static string? ModelNumber(ComDispatch versions, string marking)
+    private static string? ModelNumber(ComDispatch versions, string marking, out bool unchangedWithoutCode)
     {
-        if (marking.Length == 0) return null;
+        unchangedWithoutCode = false;
         try
         {
-            // ksVMBaseMarking | ksVMEmbodimentNumber | ksVMAdditionalNumber.
-            // The remaining flag (8) is the document code.
-            var number = (versions.Call("GetCurrentEmbodimentMarking", 1 | 2 | 4, false) as string)?.Trim();
-            if (number!=null) number=ExportFiles.CleanMarking(number);
-            if (!string.IsNullOrEmpty(number) && number != marking &&
-                marking.StartsWith(number, StringComparison.Ordinal))
-            {
-                var code = (versions.Call("GetCurrentEmbodimentMarking", 8, false) as string)?.Trim();
-                if (code!=null && marking.Substring(number!.Length).Trim()==ExportFiles.CleanMarking(code)) return number;
-            }
+            // Flags 1, 2 and 4 include the embodiment and additional numbers. Flag 8 is the document code.
+            if (versions.Call("GetCurrentEmbodimentMarking", 1 | 2 | 4, false) is not string raw) return null;
+            string number = ExportFiles.CleanMarking(raw);
+            if (!marking.StartsWith(number, StringComparison.OrdinalIgnoreCase)) return null;
+            string? code = versions.Call("GetCurrentEmbodimentMarking", 8, false) as string;
+            unchangedWithoutCode = PartOccurrence.SameUncodedMarking(marking, number, code);
+            if (number.Length > 0 && number.Length < marking.Length && code != null &&
+                marking.Substring(number.Length).Trim() == ExportFiles.CleanMarking(code)) return number;
         }
         catch (COMException) { }
         return null;
@@ -409,7 +407,8 @@ internal sealed partial class KompasAssembly : IDisposable
             Stamp = Convert.ToInt64(feature.Get<object>("UpdateStamp"))
         };
         ReadFields(part, row, fields);
-        if (!row.Purchased) row.ModelNumber = ModelNumber(versions, row.Marking);
+        bool unchangedWithoutCode = false;
+        if (!row.Purchased) row.ModelNumber = ModelNumber(versions, row.Marking, out unchangedWithoutCode);
         if (row.Name.Length == 0 && File.Exists(source))
         {
             row.Name = Path.GetFileNameWithoutExtension(source);
@@ -463,7 +462,7 @@ internal sealed partial class KompasAssembly : IDisposable
                 return;
             }
             if (parent != null && row.Problem == "")
-                row.Occurrence = new PartOccurrence(row.ExportMarking, part.GetBool("LeftHandedCS"));
+                row.Occurrence = new PartOccurrence(row.ExportMarking, part.GetBool("LeftHandedCS"), unchangedWithoutCode);
             if (parent != null && row.Problem=="" && row.Spec.CheckBody)
             {
                 // IPart7 exposes cuts local to this instance separately from

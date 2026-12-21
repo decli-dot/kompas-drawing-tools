@@ -269,7 +269,7 @@ internal sealed partial class KompasAssembly
     {
         var row = choice.Row;
         var options = choice.Options;
-        WithComponentModel(docs,original,row,ExportSelected,notes:result.Notes);
+        WithComponentModel(docs,original,row,ExportSelected,result:result);
 
         void ExportSelected(ComDispatch doc,ComDispatch model,ComDispatch selected,ComDispatch feature,
             string source,bool privatePart)
@@ -407,7 +407,7 @@ internal sealed partial class KompasAssembly
     // Inspect stock, preview and publish using the same private embodiment.
     private void WithComponentModel(ComDispatch docs, ComDispatch original, ComponentRow row,
         Action<ComDispatch,ComDispatch,ComDispatch,ComDispatch,string,bool> inspect, bool readingStock = false,
-        List<string>? notes = null)
+        ExportResult? result = null)
     {
         using var existing = docs.GetObject("Item", row.FileName);
         bool detail = string.Equals(Path.GetExtension(row.FileName), ".m3d", StringComparison.OrdinalIgnoreCase);
@@ -474,15 +474,29 @@ internal sealed partial class KompasAssembly
                 }
 
                 using var selected = model.RequireObject("TopPart");
+                (int Index, bool LeftHanded)? verified = null;
                 if (row.Occurrence is PartOccurrence occurrence)
                 {
                     using var current = As(selected, "IEmbodimentsManager");
-                    if (current.GetInt("CurrentEmbodimentIndex") != index ||
-                        selected.GetBool("LeftHandedCS") != occurrence.LeftHanded ||
-                        index != row.Embodiment && !string.Equals(occurrence.Number,
-                            ExportFiles.CleanMarking(current.Call("GetCurrentEmbodimentMarking", 7, false) as string ?? ""),
-                            StringComparison.OrdinalIgnoreCase))
+                    bool left = selected.GetBool("LeftHandedCS");
+                    bool sameSide = left == occurrence.LeftHanded;
+                    bool exactNumber = occurrence.UnchangedWithoutCode;
+                    if (!exactNumber && (index != row.Embodiment || result != null && row.Kind == ComponentKind.Part))
+                    {
+                        // A free local name can keep its original index, but cannot prove a pair.
+                        try
+                        {
+                            exactNumber = current.Call("GetCurrentEmbodimentMarking", 7, false) is string number &&
+                                string.Equals(occurrence.Number,ExportFiles.CleanMarking(number),StringComparison.OrdinalIgnoreCase);
+                        }
+                        catch (COMException) when (index == row.Embodiment) { }
+                    }
+                    if (!sameSide && index == row.Embodiment && occurrence.UnchangedWithoutCode)
+                        ModelNumber(current, occurrence.Number, out sameSide);
+                    if (!sameSide || index != row.Embodiment && !exactNumber || current.GetInt("CurrentEmbodimentIndex") != index)
                         throw new UserInputException("КОМПАС не подтвердил исполнение и зеркальность детали.");
+                    if (row.Kind == ComponentKind.Part && exactNumber && occurrence.Number.Length != 0)
+                        verified = (index,left);
                 }
                 using var feature = As(selected, "IFeature7");
                 if (!feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
@@ -491,9 +505,10 @@ internal sealed partial class KompasAssembly
                 {
                     if (SolidMesh(selected, row).Signature() != insertedShape)
                         throw new UserInputException("Не удалось подтвердить совпадение геометрии зеркального исполнения и вставленной детали. Проверьте исполнение в сборке.");
-                    notes?.Add($"Зеркальное исполнение подтверждено. Индекс в сборке {row.Embodiment}, для выгрузки {index}.");
+                    result?.Notes.Add($"Зеркальное исполнение подтверждено. Индекс в сборке {row.Embodiment}, для выгрузки {index}.");
                 }
                 inspect(doc,model,selected,feature,source,scratch != null && owned);
+                if (result != null) result.VerifiedEmbodiment = verified;
                 if (!detail && owned) CheckSource(doc,row);
             }
             finally

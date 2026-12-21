@@ -65,6 +65,7 @@ internal sealed class ProductionItem
     internal ExportOptions LayoutOptions;
     internal readonly ReviewIssues Issues = new();
     internal ExportResult? Layout;
+    internal bool ProjectionFailed { get; private set; }
     internal double? Area, OutsideArea, ProfileSectionMm2;
     internal ComponentRow? VerifiedStock;
     internal readonly List<FlatArea.Loop> Contours = new();
@@ -100,6 +101,13 @@ internal sealed class ProductionItem
     internal static ReviewIssue ModelNotice(ComponentRow row,string text) => new(text,
         text == StockChecks.SourceNotice ? IssueLevel.Recommendation :
         row.FlatIssue.Length != 0 && text == row.FlatIssue ? IssueLevel.Error : IssueLevel.Warning);
+
+    internal void RecordInspectionFailure(Exception ex)
+    {
+        ProjectionFailed = Row.CanDxf && Layout == null;
+        var failure = ReviewIssue.InspectionFailure(ex.Message,ex);
+        Issues.Add(failure.Text,failure.Level);
+    }
 
     internal void SetLayout(ExportResult result)
     {
@@ -152,6 +160,21 @@ internal sealed class ProductionBatch
         }
     }
 
+    // Both sides must have a usable projection of a named, verified M3D embodiment.
+    // Placement, a suffix or a text note alone is insufficient.
+    private static bool ConfirmedMirrors(ProductionItem first, ProductionItem second)
+    {
+        if (first.Row.FileName.Length == 0 ||
+            !string.Equals(first.Row.FileName, second.Row.FileName, StringComparison.OrdinalIgnoreCase) ||
+            first.Layout is not { FromPreviewStore: false, Errors.Count: 0, Preview.Closed: true, VerifiedEmbodiment: { } a } ||
+            second.Layout is not { FromPreviewStore: false, Errors.Count: 0, Preview.Closed: true, VerifiedEmbodiment: { } b } ||
+            a.Index == b.Index) return false;
+        // An empty or marking-only projection also has no open endpoints.
+        if (!first.Layout.Preview.Geometry.Any(c => c.Style == CuttingDxf.Cut) ||
+            !second.Layout.Preview.Geometry.Any(c => c.Style == CuttingDxf.Cut)) return false;
+        return a.LeftHanded != b.LeftHanded || FlatComparison.Mirrored(first.Layout.Preview, second.Layout.Preview);
+    }
+
     internal void CheckDuplicates()
     {
         var known = Items.Where(i => i.Row.IsItem && i.Geometry.Length > 0 && i.Row.ExportMarking.Length > 0).ToArray();
@@ -172,29 +195,33 @@ internal sealed class ProductionBatch
         foreach (var item in group)
         {
             var alike = group.Where(i => (item.Geometry == "" || item.Geometry != i.Geometry) &&
-                !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase))
+                !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase) &&
+                !ConfirmedMirrors(item, i))
                 .Select(i => i.Row.Description).Distinct().Take(5).ToArray();
             if (alike.Length > 0) item.Issues.Add("Совпадает контур реза · проверьте гибы и обработку · " + string.Join(", ", alike));
         }
         foreach (var group in known.GroupBy(i => i.Geometry))
         foreach (var item in group)
         {
-            var others = group.Where(i => !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase));
-            string Reason(ProductionItem other)
+            var others = group.Where(i => !i.Row.ExportMarking.Equals(item.Row.ExportMarking, StringComparison.OrdinalIgnoreCase) &&
+                !ConfirmedMirrors(item, i));
+            string? Reason(ProductionItem other)
             {
                 if (string.Equals(other.Row.FileName, item.Row.FileName, StringComparison.OrdinalIgnoreCase))
                 {
                     if (other.Row.Embodiment != item.Row.Embodiment &&
                         FlatComparison.Mirrored(item.Layout?.Preview, other.Layout?.Preview))
-                        return "Зеркальные исполнения · сохраняйте раздельно";
-                    // A mesh in part coordinates omits the reflection of the insertion.
+                        return "Зеркальные контуры · проверьте исполнение";
+                    // The first occurrence of a shared row may itself be reflected.
+                    // Use the same distinction as the quantity and export key.
                     if (item.Row.Occurrence is PartOccurrence a && other.Row.Occurrence is PartOccurrence b &&
-                        a.LeftHanded != b.LeftHanded)
-                        return "Зеркальное размещение · сохраняйте раздельно";
+                        a.SeparateSide != b.SeparateSide)
+                        // A specific selection or geometry failure has already been reported on its position.
+                        return item.ProjectionFailed || other.ProjectionFailed ? null : "Зеркальное размещение · проверьте исполнение";
                 }
                 return "Совпадает геометрия при разных обозначениях";
             }
-            foreach (var matches in others.GroupBy(Reason))
+            foreach (var matches in others.GroupBy(Reason).Where(g => g.Key != null))
                 item.Issues.Add(matches.Key + " · " + string.Join(", ", matches.Select(i => i.Row.Description).Distinct().Take(5)));
         }
     }
@@ -375,7 +402,10 @@ internal sealed partial class KompasAssembly
                     row.Spec.Sheet && !row.Sheet && !row.BaseDxf && row.ModelThickness!=null))
                     InspectBlankStock(data,i,token);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException) { i.Issues.Add(ex.Message,IssueLevel.Error); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                i.RecordInspectionFailure(ex);
+            }
         }
         if (check)
         {

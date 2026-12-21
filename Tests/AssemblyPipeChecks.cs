@@ -101,7 +101,7 @@ internal static partial class Program
         var dimensions = preview.Controls.OfType<CheckBox>().Single(c => c.Text == "Показывать размеры");
         bool finished = false;
         string status = "";
-        preview.SheetStatus += (_, message) => { finished = true; status = message; };
+        preview.SheetStatus += (_, issue) => { finished = true; status = issue.Text; };
         int total = 0;
         foreach (var part in snapshot.Rows.Where(r => r.CanDxf).OrderBy(r => r.ExportMarking))
         {

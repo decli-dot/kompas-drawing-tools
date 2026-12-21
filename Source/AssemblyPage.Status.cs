@@ -172,7 +172,7 @@ internal sealed partial class AssemblyPage
         var messages = new ReviewIssues();
         if (results.TryGetValue(item, out var result)) messages.AddRange(result.Errors,IssueLevel.Error);
         if (sizeErrors.TryGetValue(item, out var sizeError)) messages.Add(sizeError,IssueLevel.Error);
-        messages.Add(item.PreviewProblem,IssueLevel.Error);
+        messages.Add(item.PreviewIssue.Text,item.PreviewIssue.Level);
         if (operationIssues.TryGetValue(item, out var latest)) messages.AddRange(latest);
         messages.AddRange(ProductionItem.ModelIssues(item));
         messages.AddRange(item.SheetIssues);

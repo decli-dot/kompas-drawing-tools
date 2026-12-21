@@ -5,24 +5,22 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.0/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.0/KompasDrawingTools-0.11.0-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.1/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.11.1/KompasDrawingTools-0.11.1-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.11.0"><strong>Версия 0.11.0</strong></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.11.1"><strong>Версия 0.11.1</strong></a>
   &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; .NET Framework 4.8 &nbsp; · &nbsp; <a href="#первый-запуск">Первый запуск</a>
 </p>
 
-## Новое в 0.11.0
+## Новое в 0.11.1
 
-**[Проверка изделия](docs/assembly.md#проверка-и-документы-для-производства)** · Нажмите на счётчик ошибок, предупреждений или рекомендаций, чтобы увидеть соответствующие позиции. Участки листа с внутренним радиусом от R30 мм программа проверяет как вальцовку.
+**[Зеркальные вставки](docs/assembly.md#защита-исходных-моделей)** · Обычные и отражённые вхождения одного исполнения с неизменным обозначением, пустым кодом документа и одинаковыми свойствами теперь учитываются вместе. Например, для двух обычных и двух отражённых вставок программа создаёт один DXF с пометкой «4 шт.».
 
-**[Развёртки и фаски](docs/assembly.md#файлы-выгрузки)** · Внутренние линии фасок можно скрыть для каждой детали. По умолчанию они показаны тонкими линиями. **В CAM исключите слой `CHAMFER` из резки.**
+**[Проверка изделия](docs/assembly.md#проверка-и-документы-для-производства)** · Для подтверждённых зеркальных исполнений с разными обозначениями программа создаёт отдельные DXF без лишнего предупреждения. Если исполнение определить не удалось, программа сообщает об этом и пропускает выгрузку этой позиции.
 
-**[Исполнения и материалы](docs/assembly.md#материал-исполнения)** · Программа различает зеркальные исполнения, учитывает материал вхождения и предупреждает о косом резе у профильной трубы БЧ.
-
-[Все изменения версии 0.11.0](CHANGELOG.md)
+[Все изменения версии 0.11.1](CHANGELOG.md)
 
 ## Проверка сборки
 

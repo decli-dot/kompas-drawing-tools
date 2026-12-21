@@ -215,10 +215,10 @@ internal sealed partial class AssemblyPage
         side.Controls.Add(reading,0,1);
         center.Controls.Add(side,0,0);
         preview.SheetClosed += AfterDocumentsClosed;
-        preview.SheetStatus += (item, message) =>
+        preview.SheetStatus += (item, issue) =>
         {
-            if (item.PreviewProblem == message) return;
-            item.PreviewProblem = message;
+            if (item.PreviewIssue.Equals(issue)) return;
+            item.PreviewIssue = issue;
             RefreshPartCheck(item);
             if (FilteringIssues) UpdateTree(keepMessage:true);
             else UpdateIssueCount();

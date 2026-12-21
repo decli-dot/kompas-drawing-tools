@@ -47,7 +47,7 @@ internal sealed class ComponentInspections
             row.PartReference == 0 || row.SourceChanged || row.MissingLink || row.Purchased) return null;
         return string.Join("\0", row.SourceKey, row.PartReference, string.Join(".",row.PartPath),
             row.Stamp, row.FileTime.Ticks, row.SourceDigest, row.NoDrawing, row.ModelNumber, row.SectionName,
-            row.NameFromFile,row.AssemblyMachining);
+            row.NameFromFile,row.AssemblyMachining,row.Occurrence?.LeftHanded,row.Occurrence?.UnchangedWithoutCode);
     }
 
     internal void Remember(string? identity, ComponentRow row)

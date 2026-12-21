@@ -279,7 +279,9 @@ internal static partial class Program
         first.Issues.Add(issue,IssueLevel.Error);
         first.Issues.Add(issue);
         first.Issues.Add("Проверить обозначение");
-        first.Issues.Add("Сохранить раздельно");
+        var unresolved = new UnresolvedMirrorException("Не удалось определить зеркальное исполнение");
+        first.RecordInspectionFailure(unresolved);
+        plate.Item.PreviewIssue = ReviewIssue.InspectionFailure(unresolved.Message,unresolved);
         second.Issues.Add("Подходит меньший формат",IssueLevel.Recommendation);
         reviewBatch.Items.AddRange(new[]{first,second});
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -293,6 +295,7 @@ internal static partial class Program
             Row(plate).Cells["result"].ToolTipText.Contains("Предупреждение · Проверить обозначение") &&
             Row(flat).Cells["result"].ToolTipText.Contains("Рекомендация · Подходит меньший формат"),
             "Mixed levels, deduplication, unique positions and report totals");
+        plate.Item.PreviewProblem = "";
         foreach (int w in new[]{1050,470,1050})
         {
             Resize(w);

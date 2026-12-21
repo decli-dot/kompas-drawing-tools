@@ -305,7 +305,8 @@ internal sealed partial class AssemblyPreview : Control
                     note = error;
                     ResetView();
                     Schedule();
-                    if (unfold && !sessionError && flags == sheetOptions) SheetStatus?.Invoke(row, picture?.Warning ?? error);
+                    if (unfold && !sessionError && flags == sheetOptions)
+                        SheetStatus?.Invoke(row,ReviewIssue.InspectionFailure(picture?.Warning ?? error,failure));
                 }));
             }
             catch (InvalidOperationException) when (IsDisposed || Disposing || !IsHandleCreated) { }

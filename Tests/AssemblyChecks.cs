@@ -232,8 +232,8 @@ internal static partial class Program
         // Suffixes need not coincide with the API indices. The -02 here
         // is an ordinary right-handed embodiment at index 1.
         string[] numbers = { basis, basis + "-02", mirror, mirror + ".1" };
-        int Resolve(string number, bool left, int inserted = 0, int parent = 0) =>
-            new PartOccurrence(number, left).Resolve(inserted, numbers.Length,
+        int Resolve(string number, bool left, int inserted = 0, int parent = 0, bool unchanged = false) =>
+            new PartOccurrence(number, left, unchanged).Resolve(inserted, numbers.Length,
                 i => numbers[i], i => i >= 2, (child, source) => child >= 2 && source == parent);
         Check(Resolve(basis, false) == 0 && Resolve(numbers[1], false, 1) == 1 &&
             Resolve(mirror, true, 2) == 2, "Native M3D embodiment");
@@ -241,15 +241,30 @@ internal static partial class Program
             Resolve(mirror + ".1", true) == 3, "Mirrored base occurrence and additional number");
         Check(Resolve("Местное обозначение-01", false) == 0 && Resolve("", true, 2) == 2,
             "An unrelated local designation cannot select an embodiment");
+        bool Plain(string marking, string? source, string? code) =>
+            PartOccurrence.SameUncodedMarking(ExportFiles.CleanMarking(marking),source,code);
+        Check(Plain(basis+"$|",basis,"") && Plain("", "", "") && !Plain(basis+"$|МД",basis,"") &&
+            !Plain(basis,basis,"МД") && !Plain(basis+" МД",basis+" МД","") &&
+            !Plain(mirror,basis,"") && !Plain(mirror+".1",mirror,"") &&
+            !Plain(basis,null,"") && !Plain(basis,basis,null), "Only an unchanged designation with a known empty code");
+        Check(Resolve(basis,true,unchanged:true)==0 && Resolve(mirror,false,2,unchanged:true)==2 &&
+            Resolve(mirror,true,2,unchanged:true)==2, "Reflection keeps the inserted M3D index in either orientation");
+        Reject(() => Resolve(mirror,true,unchanged:true));
         Reject(() => Resolve(mirror, false));
-        Reject(() => Resolve(numbers[1], true));
-        Reject(() => Resolve(mirror, true, parent: 1));
-        Reject(() => Resolve(basis, true));
-        Reject(() => Resolve("Без пары-01", true));
-        Reject(() => Resolve("", true));
+        void Unresolved(Func<int> resolve)
+        {
+            try { resolve(); }
+            catch (UnresolvedMirrorException) { return; }
+            throw new Exception("Ambiguous mirror selected an unverified embodiment");
+        }
+        Unresolved(() => Resolve(numbers[1], true));
+        Unresolved(() => Resolve(mirror, true, parent: 1));
+        Unresolved(() => Resolve(basis, true));
+        Unresolved(() => Resolve("Без пары-01", true));
+        Unresolved(() => Resolve("", true));
         Reject(() => Resolve(basis, false, 7));
         numbers[3] = mirror;
-        Reject(() => Resolve(mirror, true));
+        Unresolved(() => Resolve(mirror, true));
         Check(Resolve(mirror, true, 2) == 2, "Do not guess when the actual index is known");
 
         var right = new ComponentRow { Kind = ComponentKind.Part, Marking = mirror, FileName = "part.m3d",
@@ -259,7 +274,29 @@ internal static partial class Program
         left.Occurrence = new PartOccurrence(mirror, true);
         Check(right.Embodiment == left.Embodiment && right.Key != left.Key &&
             ComponentInspections.Identity(right) != ComponentInspections.Identity(left),
-            "Opposite placements must not share inspection results or a quantity");
+            "Keep sides separate when the designation or code is unconfirmed");
+        right.Occurrence = new PartOccurrence(mirror,false,true);
+        left.Occurrence = new PartOccurrence(mirror,true,true);
+        Check(right.Key==left.Key && ComponentInspections.Identity(right)!=ComponentInspections.Identity(left),
+            "An uncoded reflection shares the export row, not the assembly orientation check");
+        foreach (bool reflectedFirst in new[]{true,false})
+        {
+            var data = new AssemblyComposition();
+            var root = data.Add(new ComponentRow { Kind=ComponentKind.Product, Name="Рама" });
+            var first = data.Add((reflectedFirst ? left : right).ForBranch(2),root);
+            var second = data.Add((reflectedFirst ? right : left).ForBranch(2),root);
+            Check(data.PositionCount==1 && first.Item==second.Item && first.Item.Quantity==4 &&
+                first.Item.Occurrence!.Value.LeftHanded==reflectedFirst, "Repeated part and its reflection share one position");
+        }
+        var other = left.ForBranch(1);
+        other.Embodiment=2;
+        Check(other.Key!=left.Key,"Different M3D indices stay independent");
+        other=left.ForBranch(1);
+        other.Material="09Г2С";
+        Check(other.Key!=left.Key,"Reflection does not erase a different material");
+        other=left.ForBranch(1);
+        other.Occurrence=new PartOccurrence(mirror,true,false);
+        Check(other.Key!=right.Key,"An explicit code or unconfirmed identity must not merge opposite sides");
     }
 
     private static void CheckAssemblyModel(string folder)

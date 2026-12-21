@@ -14,6 +14,9 @@ internal readonly struct ReviewIssue
     internal readonly IssueLevel Level;
     internal ReviewIssue(string text, IssueLevel level = IssueLevel.Warning) => (Text, Level) = (text, level);
 
+    internal static ReviewIssue InspectionFailure(string text, Exception? failure) =>
+        new(text, failure is UnresolvedMirrorException ? IssueLevel.Warning : IssueLevel.Error);
+
     internal string Caption => Level switch
     {
         IssueLevel.Error => "Ошибка",

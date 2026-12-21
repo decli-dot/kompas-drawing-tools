@@ -68,6 +68,7 @@ internal sealed class SheetGeometryCache
     internal static ExportResult CopyFlat(ExportResult source)
     {
         var flat = new ExportResult { Preview = source.Preview, Dimensions = source.Dimensions,
+            VerifiedEmbodiment = source.VerifiedEmbodiment,
             PlateWarning = source.PlateWarning, FromPreviewStore = source.FromPreviewStore,
             FlatOptions = source.FlatOptions, SourceUnfolded = source.SourceUnfolded };
         flat.Bends.AddRange(source.Bends);

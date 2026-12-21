@@ -20,7 +20,7 @@ internal sealed partial class AssemblyPreview
     private SheetPicture? sheet;
     private ExportOptions sheetOptions;
     internal bool Flat => preferSheet && item?.CanDxf == true;
-    internal event Action<ComponentRow, string>? SheetStatus;
+    internal event Action<ComponentRow, ReviewIssue>? SheetStatus;
 
     private void ConfigureSheet()
     {

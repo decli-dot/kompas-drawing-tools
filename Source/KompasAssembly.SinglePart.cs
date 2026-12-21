@@ -63,7 +63,7 @@ internal sealed partial class KompasAssembly
         }
         Verify();
         if (row.Name.Length == 0) row.Name = Path.GetFileNameWithoutExtension(path);
-        row.ModelNumber = ModelNumber(versions,row.Marking);
+        row.ModelNumber = ModelNumber(versions,row.Marking,out _);
         using var manager = As(application, "IPropertyMng");
         using var material = Property(manager,doc,9d);
         using var section = Property(manager,doc,20d);

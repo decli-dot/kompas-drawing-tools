@@ -1154,20 +1154,24 @@ internal sealed partial class AssemblyPage : TabPage
                     try
                     {
                         var m = session.MeasureSheet(snapshot, row, token);
-                        return (m.Size, "", m.SheetIssues, m.Kind, m.ChamferLines);
+                        return (m.Size, "", m.SheetIssues, (BlankKind?)m.Kind, m.ChamferLines);
+                    }
+                    catch (UnresolvedMirrorException ex)
+                    {
+                        return ("н/д", "", new[]{ReviewIssue.InspectionFailure(ex.Message,ex)}, (BlankKind?)null, false);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException && !AssemblyUnavailableException.Shared(ex))
                     {
                         failed++;
                         if (failed <= 3) SessionDiagnostics.Finish("Габариты · позиция " + (completed + 1), measurementTime.Elapsed, ex);
-                        return ("н/д", ex.Message, Array.Empty<ReviewIssue>(), BlankKind.Unknown, false);
+                        return ("н/д", ex.Message, Array.Empty<ReviewIssue>(), (BlankKind?)null, false);
                     }
                 });
                 if (Current())
                 {
-                    if (problem.Length==0)
+                    if (kind is BlankKind measured)
                     {
-                        UpdatePositionKind(row,kind);
+                        UpdatePositionKind(row,measured);
                         UpdateChamferLines(row,chamferLines);
                     }
                     SetDimensions(row, size, problem, issues);

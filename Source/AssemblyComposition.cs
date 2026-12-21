@@ -68,20 +68,44 @@ internal readonly struct MaterialAmount
     }
 }
 
+// In a review, an ambiguous mirror needs the designer's attention. An actual file
+// export must still stop for that position and report a failed file.
+internal sealed class UnresolvedMirrorException : UserInputException
+{
+    internal UnresolvedMirrorException(string message) : base(message) { }
+}
+
 // An occurrence can be mirrored in the assembly while still referencing the
 // base M3D embodiment. Its local designation is independent of that reference.
 internal readonly struct PartOccurrence
 {
     internal readonly string Number;
+    // Keep the actual orientation for locating the occurrence in the assembly.
     internal readonly bool LeftHanded;
+    internal readonly bool UnchangedWithoutCode;
+    internal bool SeparateSide => LeftHanded && !UnchangedWithoutCode;
 
-    internal PartOccurrence(string number, bool leftHanded) => (Number, LeftHanded) = (number, leftHanded);
+    internal PartOccurrence(string number, bool leftHanded, bool unchangedWithoutCode = false) =>
+        (Number, LeftHanded, UnchangedWithoutCode) = (number, leftHanded, unchangedWithoutCode);
+
+    internal static bool SameUncodedMarking(string marking, string? number, string? code) =>
+        number != null && code != null && ExportFiles.CleanMarking(code).Length == 0 &&
+        string.Equals(marking, number, StringComparison.OrdinalIgnoreCase) &&
+        ExportFiles.WithoutCode(marking) == marking;
 
     internal int Resolve(int inserted, int count, Func<int,string> number, Func<int,bool> leftHanded,
         Func<int,int,bool> isChild)
     {
         const string conflict = "Обозначение и зеркальность детали не совпадают с исполнениями M3D. Проверьте вставку в сборке.";
         if (inserted < 0 || inserted >= count) throw new UserInputException(conflict);
+        // A reflection of the same uncoded part changes only its placement.
+        // Recheck the source number before using that exception in a private M3D.
+        if (UnchangedWithoutCode)
+        {
+            if (!string.Equals(number(inserted), Number, StringComparison.OrdinalIgnoreCase))
+                throw new UserInputException(conflict);
+            return inserted;
+        }
         bool sameSide = leftHanded(inserted) == LeftHanded;
         if (sameSide && (count == 1 || Number.Length == 0)) return inserted;
         int match = -1;
@@ -90,20 +114,26 @@ internal readonly struct PartOccurrence
             if (string.Equals(number(inserted), Number, StringComparison.OrdinalIgnoreCase))
             {
                 if (sameSide) return inserted;
-                throw new UserInputException(conflict);
+                throw new UnresolvedMirrorException(conflict);
             }
             for (int i = 0; i < count; i++)
             {
                 if (i == inserted || !string.Equals(number(i), Number, StringComparison.OrdinalIgnoreCase)) continue;
-                if (match >= 0) throw new UserInputException("В M3D несколько исполнений с обозначением «" + Number + "».");
+                if (match >= 0)
+                {
+                    string message = "В M3D несколько исполнений с обозначением «" + Number + "».";
+                    if (!sameSide) throw new UnresolvedMirrorException(message);
+                    throw new UserInputException(message);
+                }
                 match = i;
             }
         }
         // A free local name is allowed. Only a unique, opposite-handed child
         // of the actual insertion may substitute for it in a private M3D.
         if (sameSide && match < 0) return inserted;
-        if (sameSide || match < 0 || leftHanded(match) != LeftHanded || !isChild(match, inserted))
-            throw new UserInputException(conflict);
+        if (sameSide) throw new UserInputException(conflict);
+        if (match < 0 || leftHanded(match) != LeftHanded || !isChild(match, inserted))
+            throw new UnresolvedMirrorException("Зеркальное размещение · не удалось определить исполнение. Проверьте обозначение вставки и исполнение в M3D.");
         return match;
     }
 }
@@ -137,7 +167,13 @@ internal sealed class ComponentRow
         : Purchased && Kind == ComponentKind.Body && Spec.Pipe ? "Профиль в разделе «" + SectionTitle + "». Уточните способ поставки" : "";
     internal bool MissingLink, PartiallyLoaded;
     internal bool ReportProblem => Problem.Length!=0 && (MissingLink || !Purchased && Section!=SpecificationSection.Materials);
-    internal string Dimensions = "", PreviewProblem = "";
+    internal string Dimensions = "";
+    internal ReviewIssue PreviewIssue = new("",IssueLevel.Error);
+    internal string PreviewProblem
+    {
+        get => PreviewIssue.Text;
+        set => PreviewIssue = new ReviewIssue(value,IssueLevel.Error);
+    }
     internal ReviewIssue[] SheetIssues = Array.Empty<ReviewIssue>();
     internal double? TubeLengthMm;
     internal double? BarLengthMm;
@@ -282,7 +318,7 @@ internal sealed class ComponentRow
     }
     internal int Embodiment, Quantity = 1;
     internal PartOccurrence? Occurrence;
-    internal string EmbodimentKey => Embodiment + (Occurrence?.LeftHanded == true ? "L" : "") +
+    internal string EmbodimentKey => Embodiment + (Occurrence?.SeparateSide == true ? "L" : "") +
         (Kind == ComponentKind.Body && Occurrence.HasValue ? "\0" + Occurrence.Value.Number : "");
     internal long Stamp;
     internal string? SourceDigest;
@@ -551,6 +587,9 @@ internal sealed class ExportChoice
 internal sealed class ExportResult
 {
     internal CuttingDxf? Preview;
+    // Selected in the private M3D and checked against the occurrence's designation.
+    // The index stored by the assembly may still point at the base embodiment.
+    internal (int Index, bool LeftHanded)? VerifiedEmbodiment;
     internal bool? HasFolds => Preview?.Geometry.Any(c => c.Style == CuttingDxf.Fold);
     internal string StockSummary = "", StockDetails = "";
     internal PreviewMesh? Solid, Changes;

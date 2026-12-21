@@ -35,6 +35,74 @@ internal static partial class Program
         Console.WriteLine("PASS: file naming button in export settings.");
     }
 
+    private static void CheckMirrorReview(ComponentRow product, ComponentRow part)
+    {
+        var flat = new CuttingDxf();
+        flat.Line(0,0,100,0);
+        flat.Line(100,0,100,50);
+        flat.Line(100,50,0,50);
+        flat.Line(0,50,0,0);
+        ProductionItem Sheet(bool left)
+        {
+            var row = part.ForBranch(2);
+            if (left) row.Marking += "-01";
+            row.Amount = new MaterialAmount(1,null);
+            row.Occurrence = new PartOccurrence(row.ExportMarking,left,!left);
+            // The A3D has index zero on both sides. Only the M3D confirms the selected child.
+            var actual = new ExportResult { Preview=flat, VerifiedEmbodiment=(left ? 1 : 0,left) };
+            return new ProductionItem(row) { Geometry="shared", Layout=SheetGeometryCache.CopyFlat(actual) };
+        }
+        ProductionBatch Review(params ProductionItem[] items)
+        {
+            var batch = new ProductionBatch(product);
+            batch.Items.AddRange(items);
+            batch.CheckDuplicates();
+            return batch;
+        }
+        foreach (bool sameMesh in new[]{true,false})
+        {
+            var basis = Sheet(false);
+            var child = Sheet(true);
+            if (!sameMesh) child.Geometry = "other";
+            child.Issues.Add("Формат листа",IssueLevel.Recommendation);
+            var batch = Review(basis,child);
+            var counts = new ReviewCounts(batch.Review().SelectMany(i=>i.Issues));
+            Check(counts.Errors==0 && counts.Warnings==0 && counts.Recommendations==1,
+                "A verified pair must not generate mirror, contour or generic duplicate warnings");
+            var extra = Sheet(true);
+            extra.Row.Marking = "ДРУГАЯ.999";
+            extra.Row.FileName = "another.m3d";
+            Review(basis,child,extra);
+            Check(basis.Issues.Single().Contains(extra.Row.Marking) && !basis.Issues.Single().Contains(child.Row.Marking),
+                "The mirror exception must not hide a duplicate in another file");
+        }
+        foreach (Action<ExportResult> weaken in new Action<ExportResult>[] {
+            r=>r.VerifiedEmbodiment=null, r=>r.VerifiedEmbodiment=(0,true), r=>r.FromPreviewStore=true,
+            r=>r.Preview=new CuttingDxf(), r=>{ r.Preview=new CuttingDxf(); r.Preview.Line(0,0,5,0); },
+            r=>r.Errors.Add("Ошибка выгрузки") })
+        {
+            var child = Sheet(true);
+            child.Layout!.Notes.Add("Зеркальное исполнение подтверждено.");
+            weaken(child.Layout);
+            var batch = Review(Sheet(false),child);
+            Check(batch.Items.All(i=>i.Issues.Count==1 && i.Issues.Ordered()[0] is { Level: IssueLevel.Warning } warning &&
+                    warning.Text.Contains("Зеркальное размещение")),
+                "An unverified mirror must still require review, even with a text note");
+        }
+        foreach (var failure in new UserInputException[] { new UnresolvedMirrorException("Исполнение не определено"),
+            new UserInputException("Не удалось подтвердить геометрию") })
+        {
+            var child = Sheet(true);
+            child.Layout = null;
+            child.RecordInspectionFailure(failure);
+            var issue = Review(Sheet(false),child).Review().SelectMany(i=>i.Issues).Single();
+            Check(issue.Text==failure.Message &&
+                issue.Level==(failure is UnresolvedMirrorException ? IssueLevel.Warning : IssueLevel.Error),
+                "Report an unresolved mirror or a geometry failure once, on the affected position");
+        }
+        Console.WriteLine("PASS: confirmed mirror embodiments, uncertain selection and geometry failures.");
+    }
+
     private static void CheckProductionModel(string folder)
     {
         CheckExportSettings();
@@ -102,6 +170,7 @@ internal static partial class Program
             batch.Items[0].Issues.Ordered().First().Level==IssueLevel.Error &&
             batch.Items[0].Issues.Ordered().Single(i=>i.Text.Contains("Совпадает геометрия")).Level==IssueLevel.Warning,
             "Conflicting codes are errors, a shared shape needs review");
+        CheckMirrorReview(tree.Product,one);
         var mirrors = new ProductionBatch(tree.Product);
         foreach (bool left in new[] { false, true })
         {
@@ -115,6 +184,30 @@ internal static partial class Program
             !i.Issues.Any(s => s.Contains("Совпадает геометрия")) &&
             i.Issues.Ordered().Single(x=>x.Text.Contains("Зеркальное размещение")).Level==IssueLevel.Warning),
             "Mirror without a readable flat contour");
+        var placements = new ProductionBatch(tree.Product);
+        foreach (bool left in new[]{false,true})
+        {
+            var r = one.ForBranch(1);
+            r.Occurrence = new PartOccurrence(r.ExportMarking,left,true);
+            placements.Items.Add(new ProductionItem(r) { Geometry="identical local mesh" });
+        }
+        placements.CheckDuplicates();
+        Check(placements.Items.All(item=>!item.Issues.Any(text=>text.Contains("Зеркаль") || text.Contains("Совпадает"))),
+            "Unchanged uncoded placements must not generate a duplicate or mirror warning");
+        foreach (bool reflectedFirst in new[]{false,true})
+        {
+            var mixed = new ProductionBatch(tree.Product);
+            var original = one.ForBranch(4);
+            original.Occurrence = new PartOccurrence(original.ExportMarking,reflectedFirst,true);
+            var distinct = original.ForBranch(2);
+            distinct.Marking += "-01";
+            distinct.Occurrence = new PartOccurrence(distinct.ExportMarking,true);
+            foreach (var row in new[]{original,distinct})
+                mixed.Items.Add(new ProductionItem(row) { Geometry="identical local mesh" });
+            mixed.CheckDuplicates();
+            Check(mixed.Items.All(i=>i.Issues.Any(s=>s.Contains("Зеркальное размещение"))),
+                "The first placement must not mask a separate mirrored designation");
+        }
         var nested = new ProductionOptions {Levels=new[]{1,3,1}};
         Check(one.CanDxf && nested.Folder(folder,one)==Path.Combine(folder,"DXF",one.Spec.Stock),"Repeated folder level");
         var flags = new Dictionary<ComponentRow,ExportOptions> { [one]=ExportOptions.Mark };
