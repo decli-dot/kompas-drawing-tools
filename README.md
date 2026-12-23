@@ -50,10 +50,12 @@
 
 Откройте сборку `.a3d` или деталь `.m3d` на вкладке **«Технологическая проработка»**. Запустите **«Проверить → Проверить изделие»**. Нажмите на счётчик внизу окна, чтобы увидеть позиции с ошибками, предупреждениями или рекомендациями.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bend-check-dark.png">
-  <img src="docs/images/bend-check-light.png" width="100%" alt="Проверка приводного модуля. Красным выделен первый гиб кронштейна в 10 мм от кромки при минимуме 12 мм">
-</picture>
+<a href="docs/images/bend-check-light.png" title="Открыть полный снимок в светлой теме">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/bend-check-dark.png">
+    <img src="docs/images/bend-check-light.png" width="100%" alt="Проверка приводного модуля. Красным выделен первый гиб кронштейна в 10 мм от кромки при минимуме 12 мм">
+  </picture>
+</a>
 
 У кронштейна из листа толщиной 2 мм первый гиб проходит в **10 мм от кромки**. Минимум по правилам проверки — **12 мм**. Красным отмечена проблемная ось. Нажмите <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, чтобы открыть деталь в КОМПАСе.
 
@@ -88,16 +90,20 @@
   </tr>
   <tr>
     <td>
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/blanks-dark.png">
-        <img src="docs/images/blanks-light.png" alt="Слева на схеме выделены четыре кронштейна, справа в ведомости видны масса, длина и вид обработки">
-      </picture>
+      <a href="docs/images/blanks-light.png" title="Открыть полный снимок в светлой теме">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/blanks-dark.png">
+          <img src="docs/images/blanks-light.png" alt="Слева на схеме выделены четыре кронштейна, справа в ведомости видны масса, длина и вид обработки">
+        </picture>
+      </a>
     </td>
     <td>
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/pdo-dark.png">
-        <img src="docs/images/pdo-light.png" alt="Для приводного модуля нужны один лист, два хлыста труб, заготовка из круга и 64 стандартных изделия">
-      </picture>
+      <a href="docs/images/pdo-light.png" title="Открыть полный снимок в светлой теме">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/pdo-dark.png">
+          <img src="docs/images/pdo-light.png" alt="Для приводного модуля нужны один лист, два хлыста труб, заготовка из круга и 64 стандартных изделия">
+        </picture>
+      </a>
     </td>
   </tr>
   <tr>
@@ -136,10 +142,12 @@
 
 В режиме **«Копия сборки»** задайте основу обозначения и выберите шаблон. Перенумеруйте все компоненты, выбранные позиции или только детали без чертежа.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/assembly-copy-dark.png">
-  <img src="docs/images/assembly-copy-light.png" width="100%" alt="Дерево копии приводного модуля. Рядом с исходными обозначениями УЧ.215 показаны новые УЧ.240. Втулка и крышка заимствованы из оригинала">
-</picture>
+<a href="docs/images/assembly-copy-light.png" title="Открыть полный снимок в светлой теме">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/assembly-copy-dark.png">
+    <img src="docs/images/assembly-copy-light.png" width="100%" alt="Дерево копии приводного модуля. Рядом с исходными обозначениями УЧ.215 показаны новые УЧ.240. Втулка и крышка заимствованы из оригинала">
+  </picture>
+</a>
 
 Втулка и крышка **заимствованы из оригинала**. Сохраните для копии доступ к файлам этих деталей. После копирования [сверьте выноски и номера позиций](docs/assembly.md#как-проверить-копию) с новой спецификацией.
 
@@ -156,10 +164,12 @@
 
 Откройте `.cdw` в КОМПАСе. На вкладке **«Заполнение чертежа»** выберите подписи для основной надписи, задайте [шероховатость Ra или Rz](docs/drawings.md#готовые-варианты-технических-требований-и-шероховатость) и откройте [конструктор технических требований](docs/drawings.md#конструктор-тт).
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/requirements-dark.png">
-  <img src="docs/images/requirements-light.png" width="100%" alt="Конструктор ТТ. Слева выбраны условия для листовой детали, справа видны четыре пункта технических требований">
-</picture>
+<a href="docs/images/requirements-light.png" title="Открыть полный снимок в светлой теме">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/requirements-dark.png">
+    <img src="docs/images/requirements-light.png" width="100%" alt="Конструктор ТТ. Слева выбраны условия для листовой детали, справа видны четыре пункта технических требований">
+  </picture>
+</a>
 
 Слева выберите условия, справа проверьте готовый текст. Набор для листовой детали или [сварной конструкции](docs/drawings.md#сварные-соединения) можно сохранить кнопкой **«Запомнить как…»**.
 
