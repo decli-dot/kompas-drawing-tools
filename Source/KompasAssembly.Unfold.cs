@@ -84,12 +84,11 @@ internal sealed partial class KompasAssembly
 
         CuttingDxf Project()
         {
-            CuttingDxf dxf;
             // Only the curves in this temporary view are exported. Saving the
             // drawing itself would also include the frame, stamp and annotations.
             using var drawing = docs.Call("Add", 1, false) as ComDispatch ??
                 throw new UserInputException("Не удалось создать чертёж для развёртки.");
-            try
+            return WithCleanup(() =>
             {
                 using var doc2D = As(drawing, "IKompasDocument2D");
                 using var manager = doc2D.RequireObject("ViewsAndLayersManager");
@@ -140,7 +139,7 @@ internal sealed partial class KompasAssembly
                         throw new UserInputException("Вид развёртки не соответствует выбранному телу.");
                 }
                 using var geometry = As(view, "IDrawingContainer");
-                dxf = ReadCurves(geometry);
+                var dxf = ReadCurves(geometry);
                 if (!dxf.Closed && dxf.HasFreeformSplines)
                     dxf = ReadCurves(geometry, splines);
                 // Pick the same side for the viewer, DXF, FRW and stock layouts, even without annotations.
@@ -154,9 +153,8 @@ internal sealed partial class KompasAssembly
                         catch (Exception ex) when (!angles) { result.Warnings.Add(ex.Message); }
                     }
                 }
-            }
-            finally { CloseHidden(drawing, doc); }
-            return dxf;
+                return dxf;
+            }, () => CloseHidden(drawing, doc));
         }
     }
 

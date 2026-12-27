@@ -286,11 +286,9 @@ internal static class PipeNester
         internal decimal Used;
         internal decimal Remaining => Length - Used;
         internal Bar(int length) => Length=length;
-        internal decimal Cost(ProductionItem cut, decimal kerf) =>
-            (decimal)cut.Millimeters!.Value + (Cuts.Count==0 ? 0 : kerf);
-        internal void Add(ProductionItem cut, decimal kerf)
+        internal void Add(ProductionItem cut, decimal cost)
         {
-            Used+=Cost(cut,kerf);
+            Used += cost;
             Cuts.Add(cut);
         }
     }
@@ -299,37 +297,57 @@ internal static class PipeNester
     // those tails first, minimizing the number of additional 6 m bars.
     internal static void Arrange(StockGroup group, double gap, CancellationToken token)
     {
-        decimal kerf=(decimal)gap;
-        var cuts=group.Items.SelectMany(i=>Enumerable.Repeat(i,i.Row.Quantity))
-            .OrderByDescending(i=>i.Millimeters).ToList();
-        var small=cuts.Where(i=>i.Millimeters<=6000).ToArray();
+        token.ThrowIfCancellationRequested();
+        decimal kerf = (decimal)gap;
+        // Sort positions before expanding quantities, keeping the source order for equal lengths.
+        var parts = group.Items.OrderByDescending(item => item.Millimeters).ToArray();
+        var small = parts.Where(i => i.Millimeters <= 6000)
+            .SelectMany(i => Enumerable.Repeat((Item: i, Length: (decimal)i.Millimeters!.Value), i.Row.Quantity)).ToArray();
         List<Bar> LongBars()
         {
-            var bars=new List<Bar>();
-            foreach (var cut in cuts.TakeWhile(i=>i.Millimeters>6000))
+            var bars = new List<Bar>();
+            foreach (var part in parts.TakeWhile(i => i.Millimeters > 6000))
+            for (int i = 0; i < part.Row.Quantity; i++)
             {
-                var bar=new Bar(12000);
-                bar.Add(cut,kerf);
+                token.ThrowIfCancellationRequested();
+                var bar = new Bar(12000);
+                bar.Add(part, (decimal)part.Millimeters!.Value);
                 bars.Add(bar);
             }
             return bars;
         }
-        var best=LongBars();
-        int required=best.Count;
-        decimal total=small.Sum(i=>(decimal)i.Millimeters!.Value+kerf)-best.Sum(b=>b.Remaining);
-        int lower=required+Math.Max(0,(int)Math.Ceiling(total/(6000+kerf)));
+        var best = LongBars();
+        int required = best.Count;
+        decimal total = small.Sum(i => i.Length + kerf) - best.Sum(b => b.Remaining);
+        int lower = required + Math.Max(0, (int)Math.Ceiling(total / (6000 + kerf)));
+
+        // All open bars already contain a cut. The smallest sufficient tail is the same
+        // best fit as a full scan. Break ties by original bar number to keep layouts stable.
+        var tails = new SortedSet<(decimal Space, int Index)>();
+        decimal minimum = small.Length == 0 ? decimal.MaxValue : small[small.Length - 1].Length + kerf;
+        void IndexTail(int i)
+        {
+            if (best[i].Remaining >= minimum) tails.Add((best[i].Remaining, i));
+        }
+        for (int i = 0; i < best.Count; i++) IndexTail(i);
         foreach (var cut in small)
         {
             token.ThrowIfCancellationRequested();
-            Bar? winner=null;
-            decimal slack=decimal.MaxValue;
-            foreach (var bar in best)
+            int index = best.Count;
+            decimal cost = cut.Length + kerf;
+            if (tails.Count > 0 && tails.Max.Space >= cost)
             {
-                decimal space=bar.Remaining-bar.Cost(cut,kerf);
-                if (space>=0 && space<slack) { winner=bar; slack=space; }
+                var match = tails.GetViewBetween((cost, 0), tails.Max).Min;
+                tails.Remove(match);
+                index = match.Index;
             }
-            if (winner==null) best.Add(winner=new Bar(6000));
-            winner.Add(cut,kerf);
+            else
+            {
+                best.Add(new Bar(6000));
+                cost = cut.Length;
+            }
+            best[index].Add(cut.Item, cost);
+            IndexTail(index);
         }
         // Branch and bound, skipping equivalent residual capacities. A bounded
         // search always keeps a complete feasible solution for large orders.
@@ -349,9 +367,9 @@ internal static class PipeNester
                 var tried=new HashSet<decimal>();
                 foreach (var bar in bins)
                 {
-                    decimal cost=bar.Cost(cut,kerf);
+                    decimal cost = cut.Length + (bar.Cuts.Count == 0 ? 0 : kerf);
                     if (bar.Remaining<cost || !tried.Add(bar.Remaining-cost)) continue;
-                    bar.Add(cut,kerf);
+                    bar.Add(cut.Item, cost);
                     if (Place(index+1)) return true;
                     bar.Cuts.RemoveAt(bar.Cuts.Count-1);
                     bar.Used-=cost;

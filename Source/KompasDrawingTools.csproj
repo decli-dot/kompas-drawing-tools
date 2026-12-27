@@ -9,11 +9,13 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ApplicationIcon>DrawingTools.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Installed versions check both the assembly name and the EXE name before updating. -->
     <AssemblyName>KompasDrawingTools</AssemblyName>
-    <AssemblyTitle>Инструменты для КОМПАС-3D</AssemblyTitle>
+    <Product>KOMPAS Engineering Tools</Product>
+    <AssemblyTitle>$(Product)</AssemblyTitle>
     <Deterministic>true</Deterministic>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Source</PathMap>
-    <Version>0.11.5</Version>
+    <Version>0.12.0</Version>
     <Authors>Павел П.</Authors>
     <Company>Павел П.</Company>
   </PropertyGroup>
@@ -31,6 +33,7 @@
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Xml.Linq" />
+    <EmbeddedResource Include="DrawingTools.ico" LogicalName="KompasDrawingTools.DrawingTools.ico" />
     <EmbeddedResource Include="SupportOwner.public" LogicalName="SupportOwner.public" />
     <PackageReference Include="PDFsharp" Version="1.50.5147" PrivateAssets="all"
                       GeneratePathProperty="true" ExcludeAssets="runtime" />

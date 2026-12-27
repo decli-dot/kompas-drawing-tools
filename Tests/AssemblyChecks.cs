@@ -343,13 +343,47 @@ internal static partial class Program
         Check(other.Key!=right.Key,"An explicit code or unconfirmed identity must not merge opposite sides");
     }
 
+    private static void CheckTemporaryCleanup()
+    {
+        int closed = 0;
+        Check(KompasAssembly.WithCleanup(() => 42, () => closed++) == 42 && closed == 1, "Close even on success");
+        var cancelled = new OperationCanceledException();
+        var operation = new UserInputException("Test operation");
+        var cleanup = new IOException("Test cleanup");
+        var lost = new AssemblyUnavailableException("Disconnected");
+        void Expect(Exception? primary, Exception? secondary, Exception expected)
+        {
+            int attempts = 0;
+            try
+            {
+                KompasAssembly.WithCleanup(() => primary == null ? 1 : throw primary, () =>
+                {
+                    attempts++;
+                    if (secondary != null) throw secondary;
+                });
+                throw new InvalidOperationException("Expected operation or cleanup to fail");
+            }
+            catch (Exception ex) { Check(ReferenceEquals(ex, expected), "Wrong failure returned after cleanup"); }
+            Check(attempts == 1, "Cleanup must run exactly once");
+        }
+        Expect(null, cleanup, cleanup);
+        Expect(operation, null, operation);
+        Expect(operation, cleanup, operation);
+        Expect(cancelled, cleanup, cancelled);
+        Expect(lost, cleanup, lost);
+        Expect(operation, lost, lost);
+        Console.WriteLine("PASS: preserve CAD failures, cancellation and disconnection during temporary document cleanup");
+    }
+
     private static void CheckAssemblyModel(string folder)
     {
+        CheckTemporaryCleanup();
         CheckComponentOpening(folder);
         CheckAssemblyConnection();
         CheckPartOccurrences();
         CheckAssemblyActivity();
         CheckAssemblyWorkspace();
+        CheckLargeAssemblyGrid(folder);
         CheckProductionModel(folder);
         ComponentRow Part(int index = 0) => new ComponentRow
         {

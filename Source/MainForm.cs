@@ -58,7 +58,7 @@ internal sealed partial class MainForm : Form
     internal MainForm(PreferencesStore store, CatalogStore catalogStore)
     {
         this.store = store; this.catalogStore = catalogStore;
-        Configure(this, "Инструменты для КОМПАС-3D v23", new Size(1050, 780), new Size(470, 590));
+        Configure(this, Program.ProductName + " · КОМПАС-3D v23", new Size(1050, 780), new Size(470, 590));
         StartPosition = FormStartPosition.CenterScreen;
         frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true));
         FormClosed += (_, _) => frameMonitor.Dispose();

@@ -525,7 +525,7 @@ internal sealed partial class AssemblyPage
             e.SuppressKeyPress = true;
             if (matches.Count == 0) return;
             int next = matches.IndexOf(table.CurrentRow) + (e.Shift ? -1 : 1);
-            table.CurrentCell = matches[(next + matches.Count) % matches.Count].Cells["name"];
+            table.GoToPosition(matches[(next + matches.Count) % matches.Count]);
         };
         preview.ExpandRequested += (_,_) =>
         {

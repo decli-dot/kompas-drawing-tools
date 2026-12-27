@@ -56,11 +56,11 @@ internal sealed partial class MainForm
             about.Parent?.PerformLayout();
             if (!show || notifiedVersion == version || !IsHandleCreated) return;
             notifiedVersion = version;
-            if (OwnedForms.Any(f => f is AboutDialog) || AppIcon == null) return;
+            if (OwnedForms.Any(f => f is AboutDialog)) return;
             try
             {
                 notification?.Dispose();
-                notification = new NotifyIcon { Icon = AppIcon, Text = "Инструменты для КОМПАС-3D", Visible = true };
+                notification = new NotifyIcon { Icon = AppIcon, Text = Program.ProductName, Visible = true };
                 notification.BalloonTipClicked += (_, _) =>
                 {
                     if (IsDisposed || !Enabled) return;

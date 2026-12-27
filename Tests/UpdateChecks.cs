@@ -35,10 +35,9 @@ internal static partial class Program
         }
     }
 
-    // A small managed EXE with a higher assembly version. It is never executed.
-    private static byte[] TestReleaseFile(string folder, Version version)
+    // A small managed EXE with a chosen assembly version. It is never executed.
+    private static byte[] TestReleaseFile(string folder, Version version, string file = "candidate.exe")
     {
-        string file = "candidate.exe";
         var name = new AssemblyName("KompasDrawingTools") { Version = version };
         var assembly = AppDomain.CurrentDomain.DefineDynamicAssembly(name,AssemblyBuilderAccess.Save,folder);
         var module = assembly.DefineDynamicModule("candidate",file);
@@ -47,6 +46,7 @@ internal static partial class Program
         method.GetILGenerator().Emit(OpCodes.Ret);
         type.CreateType();
         assembly.SetEntryPoint(method,PEFileKinds.WindowApplication);
+        if (file == ReleaseUpdates.FileName) assembly.DefineVersionInfoResource();
         assembly.Save(file);
         return File.ReadAllBytes(Path.Combine(folder,file));
     }
@@ -105,21 +105,26 @@ internal static partial class Program
         Invalid(()=>UpdateInstaller.Stage(target,v,Hash(original),original));
         Invalid(()=>UpdateInstaller.Stage(target,ReleaseUpdates.Installed,digest,file));
 
-        string backup=target+".bak";
+        string[] Contents() => Directory.GetFileSystemEntries(folder).OrderBy(p=>p).ToArray();
+        string personalBackup=target+".bak";
+        File.WriteAllBytes(personalBackup,original);
+        var beforeUpdate=Contents();
         using (var staged=UpdateInstaller.Stage(target,v,digest,file))
         {
             string dir=Directory.GetDirectories(folder,".kdt-update-*").Single();
+            Check((File.GetAttributes(dir) & FileAttributes.Hidden)!=0,"Pending update visible in Explorer");
             File.WriteAllBytes(Path.Combine(dir,"package.tmp"),original);
-            Invalid(()=>staged.Replace(backup,()=>true));
+            Invalid(()=>staged.Replace(()=>true));
             Check(File.ReadAllBytes(target).SequenceEqual(original),"Recheck staging after download");
         }
         using (var staged=UpdateInstaller.Stage(target,v,digest,file))
         {
             bool tried=false;
-            try { staged.Replace(backup,()=>{tried=true;return false;}); }
+            try { staged.Replace(()=>{tried=true;return false;}); }
             catch(IOException) when (tried) { }
-            Check(tried && File.ReadAllBytes(target).SequenceEqual(original) && !File.Exists(backup),"Failed startup rollback");
+            Check(tried && File.ReadAllBytes(target).SequenceEqual(original),"Failed startup rollback");
         }
+        Check(Contents().SequenceEqual(beforeUpdate),"Rollback left update files behind");
         void Wait(Task check)
         {
             var timer=Stopwatch.StartNew();
@@ -183,11 +188,108 @@ internal static partial class Program
             Check(session.Ready && File.ReadAllBytes(target).SequenceEqual(original),"Closing About must not install");
         }
         finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
-        Check(!Directory.EnumerateDirectories(folder,".kdt-update-*").Any(),"Temporary files left behind");
+        Check(Contents().SequenceEqual(beforeUpdate),"Closing without installation left update files behind");
         using (var staged=UpdateInstaller.Stage(target,v,digest,file))
-            staged.Replace(backup,()=>true);
-        Check(File.ReadAllBytes(backup).SequenceEqual(original) && File.ReadAllBytes(target).SequenceEqual(file),
-            "Only the portable executable should be replaced");
-        Console.WriteLine("PASS: GitHub stable updates, redirect policy, digest, cancellation, About, restart and rollback.");
+            staged.Replace(()=>
+            {
+                string dir=Directory.GetDirectories(folder,".kdt-update-*").Single();
+                Check(File.ReadAllBytes(Directory.GetFiles(dir).Single()).SequenceEqual(original) &&
+                    File.ReadAllBytes(target).SequenceEqual(file),"Rollback image must survive until startup");
+                return true;
+            });
+        Check(Contents().SequenceEqual(beforeUpdate) && File.ReadAllBytes(target).SequenceEqual(file) &&
+            File.ReadAllBytes(personalBackup).SequenceEqual(original),"Replace only the current EXE without adding files");
+
+        var next=new Version(v.Major,v.Minor,v.Build+1,0);
+        byte[] newer=TestReleaseFile(folder,next,"next.exe");
+        var beforeNext=Contents();
+        using (var staged=UpdateInstaller.Stage(target,next,Hash(newer),newer))
+        {
+            string dir=Directory.GetDirectories(folder,".kdt-update-*").Single();
+            string ticket=Path.GetFileName(dir).Substring(".kdt-update-".Length);
+            File.Copy(target,Path.Combine(dir,Path.GetFileName(target)));
+            staged.Replace(()=>null);
+            Check(File.ReadAllBytes(Path.Combine(dir,"previous.tmp")).SequenceEqual(file),
+                "Slow startup must not discard the rollback image or overwrite a running app");
+            ShowAndCloseUpdatedWindow(target,ticket,delayed:true);
+            Check(Contents().SequenceEqual(beforeNext) && File.ReadAllBytes(target).SequenceEqual(newer),
+                "A second update with a slow launch and immediate close left files behind");
+        }
+        CheckLegacyUpdateCleanup(target);
+        Console.WriteLine("PASS: GitHub stable updates, redirect policy, digest, cancellation, About, in-place restart, legacy EXE backup cleanup and rollback.");
+    }
+
+    private static void ShowAndCloseUpdatedWindow(string target, string ticket, bool delayed=false)
+    {
+        using var signal=new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\KompasDrawingTools.Started."+ticket);
+        using var form=TestWindow(240,150);
+        UpdateInstaller.TrackStartup(form,ticket,target);
+        if (delayed) signal.Dispose(); // The helper timed out before the window opened.
+        form.Shown+=(_,_)=>form.Close();
+        form.ShowDialog();
+        if (!delayed) Check(signal.WaitOne(0),"Update helper did not receive the startup signal");
+    }
+
+    private static void CheckLegacyUpdateCleanup(string target)
+    {
+        string folder=Path.GetDirectoryName(target)!;
+        string name=Path.GetFileName(target);
+        string StageDir(string ticket) => Directory.CreateDirectory(Path.Combine(folder,".kdt-update-"+ticket)).FullName;
+        string ticket=Guid.NewGuid().ToString("N");
+        string dir=StageDir(ticket);
+        byte[] previous=TestReleaseFile(dir,new Version(0,11,1,0),name);
+        byte[] older=TestReleaseFile(folder,new Version(0,8,0,0),ReleaseUpdates.FileName);
+        string recent=target+".0.11.1."+ticket.Substring(0,8)+".bak";
+        string first=target+".0.8.0.0123abcd.bak";
+        string second=target+".0.8.0.89abcdef.bak";
+        File.WriteAllBytes(recent,previous);
+        File.WriteAllBytes(first,older);
+        File.WriteAllBytes(second,older);
+
+        string rollback=Guid.NewGuid().ToString("N");
+        File.Copy(UpdateInstaller.Executable,Path.Combine(StageDir(rollback),name));
+        ShowAndCloseUpdatedWindow(target,rollback);
+        Check(File.Exists(first) && File.Exists(second) && File.Exists(recent),
+            "Restoring the installed version must not prune previous backups");
+
+        byte[] changed=(byte[])previous.Clone();
+        changed[changed.Length-1]^=1;
+        string locked=target+".0.8.0.00000001.bak";
+        string readOnly=target+".0.8.0.00000002.bak";
+        string child=Directory.CreateDirectory(Path.Combine(folder,"older")).FullName;
+        string nested=Path.Combine(child,Path.GetFileName(first));
+        var keep=new (string Path,byte[] Contents)[]
+        {
+            (locked,older), (readOnly,older), (nested,older),
+            (target+".0.8.0.00000003.bak",new byte[]{1,2,3}),
+            (target+".0.8.0.00000004.bak",File.ReadAllBytes(typeof(Program).Assembly.Location)),
+            (target+".0.11.1.aaaaaaaa.bak",changed),
+            (target+".0.9.0.00000005.bak",older),
+            (target+".0.8.0.1234567.bak",older),
+            (target+".0.8.0.1234567z.bak",older),
+            (target+".0.8.0.12345678.mine.bak",older),
+            (target+".0.8.0.bak",older),
+            (target+".00.8.0.11111111.bak",older),
+            (Path.Combine(folder,"Другая.exe.0.8.0.0123abcd.bak"),older)
+        };
+        foreach (var backup in keep) File.WriteAllBytes(backup.Path,backup.Contents);
+        try
+        {
+            File.SetAttributes(readOnly,FileAttributes.ReadOnly);
+            using (File.Open(locked,FileMode.Open,FileAccess.Read,FileShare.None))
+                ShowAndCloseUpdatedWindow(target,ticket);
+            Check(!Directory.Exists(dir) && !File.Exists(recent) && !File.Exists(first) && !File.Exists(second),
+                "Remove this and earlier update backups after successful startup");
+            foreach (var backup in keep)
+                Check(File.ReadAllBytes(backup.Path).SequenceEqual(backup.Contents),"Unrelated or unavailable backup changed: "+backup.Path);
+            Check(File.ReadAllBytes(target+".bak").SequenceEqual(File.ReadAllBytes(UpdateInstaller.Executable)),
+                "A personal backup of the application was changed");
+        }
+        finally
+        {
+            if (File.Exists(readOnly)) File.SetAttributes(readOnly,FileAttributes.Normal);
+            File.Delete(nested);
+            Directory.Delete(child);
+        }
     }
 }

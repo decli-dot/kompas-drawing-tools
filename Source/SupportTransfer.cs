@@ -58,7 +58,7 @@ internal static class SupportTransfer
         using var request = new HttpRequestMessage(HttpMethod.Post, link + "/" + Name);
         request.Headers.Add("Content-SHA256", digest);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.UserAgent.ParseAdd("KompasDrawingTools/" + SupportMail.Version);
+        request.Headers.UserAgent.ParseAdd(Program.UserAgent);
         request.Content = new Upload(archive, progress, token);
         token.ThrowIfCancellationRequested();
         using var response = await client.SendAsync(request, token).ConfigureAwait(false);

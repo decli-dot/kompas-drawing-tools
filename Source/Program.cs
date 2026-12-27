@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -8,6 +9,9 @@ namespace KompasDrawingTools;
 
 internal static class Program
 {
+    internal static readonly string ProductName = typeof(Program).Assembly.GetCustomAttribute<AssemblyProductAttribute>()!.Product;
+    internal static string UserAgent => ProductName.Replace(" ", "") + "/" + ReleaseUpdates.Installed.ToString(3);
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -47,12 +51,12 @@ internal static class Program
         using var instance = new Mutex(true, @"Local\KompasDrawingTools", out bool firstInstance);
         if (!firstInstance)
         {
-            ContentDialog.Inform(null, "Инструменты для КОМПАС-3D", "Приложение уже открыто.");
+            ContentDialog.Inform(null, ProductName, "Приложение уже открыто.");
             return;
         }
         using var form = new MainForm();
         if (args.Length == 2 && args[0] == UpdateInstaller.Updated)
-            form.Shown += (_, _) => UpdateInstaller.ConfirmStartup(args[1]);
+            UpdateInstaller.TrackStartup(form, args[1]);
         Application.Run(form);
     }
 }

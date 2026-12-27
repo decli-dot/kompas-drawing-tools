@@ -63,22 +63,69 @@ internal sealed class AssemblyVersion
         return snapshot;
     }
 
-    internal List<Change> Compare(AssemblyVersion before)
+    internal List<Change> Compare(AssemblyVersion before, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (!string.Equals(Product, before.Product, StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("Выбрана версия другого изделия.");
-        var remaining = new List<Entry>(before.Items);
-        var changes = new List<Change>();
-        foreach (var item in Items)
+
+        // Id includes only the file name, not the directory. Reserve exact matches across
+        // the whole assembly before matching a renamed part or a revised designation.
+        var previous = new Entry?[Items.Count];
+        var used = new bool[before.Items.Count];
+        int matched = 0;
+        void Match<TKey>(Func<Entry, TKey> key, bool identical = false, bool requireCode = false)
         {
-            var old = remaining.FirstOrDefault(e => e.Id == item.Id && e.Code == item.Code)
-                ?? remaining.FirstOrDefault(e => e.Id == item.Id && e.Name == item.Name);
-            // A revised file can have another name. Never pair two ambiguous alternatives.
-            if (old == null && item.Code != "" && Items.Count(e => e.Code == item.Code) == 1 &&
-                remaining.Count(e => e.Code == item.Code) == 1)
-                old = remaining.First(e => e.Code == item.Code);
+            if (identical)
+            {
+                // Most snapshots keep their order. Skip unchanged positions before grouping.
+                for (int i = 0; i < Math.Min(Items.Count, before.Items.Count); i++)
+                {
+                    if (!EqualityComparer<TKey>.Default.Equals(key(Items[i]), key(before.Items[i]))) continue;
+                    previous[i] = before.Items[i];
+                    used[i] = true;
+                    matched++;
+                }
+            }
+            if (matched == Items.Count || matched == before.Items.Count) return;
+            token.ThrowIfCancellationRequested();
+            var candidates = Enumerable.Range(0, before.Items.Count)
+                .Where(i => !used[i] && (!requireCode || before.Items[i].Code.Length != 0))
+                .ToLookup(i => key(before.Items[i]));
+            var groups = Enumerable.Range(0, Items.Count)
+                .Where(i => previous[i] == null && (!requireCode || Items[i].Code.Length != 0))
+                .GroupBy(i => key(Items[i]));
+            foreach (var group in groups)
+            {
+                token.ThrowIfCancellationRequested();
+                var prior = candidates[group.Key];
+                // Only identical copies are interchangeable. Leave other ambiguous
+                // positions as additions/removals instead of guessing which one changed.
+                if (!identical && (group.Count() != 1 || prior.Count() != 1)) continue;
+                using var indices = prior.GetEnumerator();
+                foreach (int i in group)
+                {
+                    if (!indices.MoveNext()) break;
+                    previous[i] = before.Items[indices.Current];
+                    used[indices.Current] = true;
+                    matched++;
+                }
+            }
+        }
+
+        Match(e => (e.Id, e.Code, e.Name, e.Material, e.Quantity, e.Geometry, e.Options, e.Cutting), identical: true);
+        Match(e => (e.Id, e.Code, e.Name));
+        Match(e => (e.Id, e.Code));
+        Match(e => (e.Id, e.Name));
+        Match(e => e.Code, requireCode: true);
+
+        var changes = new List<Change>();
+        for (int i = 0; i < Items.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var item = Items[i];
+            var old = previous[i];
             if (old == null) { changes.Add(new Change(Kind.Added, item, "Новая позиция")); continue; }
-            remaining.Remove(old);
             var notes = new List<string>();
             Kind type = Kind.Properties;
             if (old.Code != item.Code) notes.Add("Обозначение было " + old.Code);
@@ -102,7 +149,12 @@ internal sealed class AssemblyVersion
             }
             if (notes.Count > 0) changes.Add(new Change(type, item, string.Join(" · ", notes)));
         }
-        changes.AddRange(remaining.Select(old => new Change(Kind.Removed, old, $"Было {old.Quantity} шт.")));
+        for (int i = 0; i < used.Length; i++)
+        {
+            if (used[i]) continue;
+            var old = before.Items[i];
+            changes.Add(new Change(Kind.Removed, old, $"Было {old.Quantity} шт."));
+        }
         return changes;
     }
 

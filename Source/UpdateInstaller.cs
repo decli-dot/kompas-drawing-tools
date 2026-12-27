@@ -2,8 +2,10 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 
 namespace KompasDrawingTools;
 
@@ -13,6 +15,8 @@ internal sealed class UpdateInstaller : IDisposable
 {
     private const string Prefix = ".kdt-update-";
     private const string Payload = "package.tmp";
+    private const string Rollback = "previous.tmp";
+    private static readonly Version FirstAutoUpdate = new(0, 8, 0, 0);
     private const string Signal = @"Local\KompasDrawingTools.Started.";
     internal const string Apply = "--apply-update";
     internal const string Updated = "--updated";
@@ -39,10 +43,11 @@ internal sealed class UpdateInstaller : IDisposable
             (File.GetAttributes(target) & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0)
             throw new UserInputException("Для автоустановки поместите EXE в доступную для записи локальную папку.");
         var directory = Path.Combine(Path.GetDirectoryName(target)!, Prefix + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        var staging = Directory.CreateDirectory(directory);
         var update = new UpdateInstaller(target, directory, version, digest);
         try
         {
+            staging.Attributes |= FileAttributes.Hidden;
             using (var file = new FileStream(update.Package, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 file.Write(bytes, 0, bytes.Length);
@@ -109,7 +114,6 @@ internal sealed class UpdateInstaller : IDisposable
             !Guid.TryParseExact(name.Substring(Prefix.Length), "N", out var id) || !Console.IsInputRedirected)
             return;
         string target = Path.Combine(Path.GetDirectoryName(dir)!, Path.GetFileName(helper));
-        string? error = null;
         try
         {
             string[]? fields = Console.ReadLine()?.Split(' ');
@@ -125,42 +129,40 @@ internal sealed class UpdateInstaller : IDisposable
 
             if (!SameFile(target, helper)) throw new IOException("Установленный файл уже изменился.");
             string ticket = id.ToString("N");
-            using var started = new EventWaitHandle(false, EventResetMode.ManualReset, Signal + ticket);
-            string backup = target + "." + SupportMail.Version + "." + ticket.Substring(0,8) + ".bak";
-            try
+            try { update.Replace(() => Launch(target, ticket)); }
+            catch (Exception ex)
             {
-                update.Replace(backup, () =>
-                {
-                    using var app = Process.Start(StartInfo(target, Updated + " " + ticket));
-                    if (app == null) return false;
-                    for (int i = 0; i < 240; i++)
-                    {
-                        if (started.WaitOne(250)) return true;
-                        if (app.HasExited) return started.WaitOne(0);
-                    }
-                    // Never kill or roll back a live process waiting for a user or KOMPAS.
-                    return !app.HasExited;
-                });
-            }
-            catch
-            {
-                if (File.Exists(target) && SameFile(target, helper))
-                    Process.Start(StartInfo(target, Updated + " " + ticket))?.Dispose();
-                throw;
+                // Dismiss the helper's dialog before restarting. The restored app
+                // needs the same startup handshake to release the staging folder.
+                ReportError(ex);
+                if (File.Exists(target) && SameFile(target, helper)) Launch(target, ticket);
             }
         }
-        catch (Exception ex)
-        {
-            error = "Не удалось завершить обновление. Проверьте доступ к папке и закройте другие экземпляры программы.\r\n\r\n" + ex.Message;
-        }
-        if (error != null) ContentDialog.Inform(null, "Обновление программы", error);
+        catch (Exception ex) { ReportError(ex); }
     }
 
-    // Both files and the backup live on the same volume. Recheck the actual
-    // destination before launching it, even if staging succeeded earlier.
-    internal void Replace(string backup, Func<bool> launch)
+    private static void ReportError(Exception ex) => ContentDialog.Inform(null, "Обновление программы",
+        "Не удалось завершить обновление. Проверьте доступ к папке и закройте другие экземпляры программы.\r\n\r\n" + ex.Message);
+
+    private static bool? Launch(string target, string ticket)
+    {
+        using var started = new EventWaitHandle(false, EventResetMode.ManualReset, Signal + ticket);
+        using var app = Process.Start(StartInfo(target, Updated + " " + ticket));
+        if (app == null) return false;
+        for (int i = 0; i < 240; i++)
+        {
+            if (started.WaitOne(250)) return true;
+            if (app.HasExited) return started.WaitOne(0);
+        }
+        // A live process may still be waiting for the user or KOMPAS.
+        return app.HasExited ? started.WaitOne(0) : null;
+    }
+
+    // Keep the rollback image in this transaction's directory on the same volume.
+    internal void Replace(Func<bool?> launch)
     {
         Verify();
+        string backup = Path.Combine(directory, Rollback);
         if (File.Exists(backup) || (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Нельзя безопасно заменить файл.");
         File.Replace(Package, target, backup);
@@ -168,44 +170,105 @@ internal sealed class UpdateInstaller : IDisposable
         {
             using var guard = File.OpenRead(target);
             ReleaseUpdates.InspectFile(target, Version, digest);
-            if (!launch()) throw new IOException("Новая версия не запустилась.");
+            bool? ready = launch();
+            if (ready == null) return; // Leave the rollback image until the window actually opens.
+            if (!ready.Value) throw new IOException("Новая версия не запустилась.");
         }
         catch
         {
             File.Replace(backup, target, null);
             throw;
         }
+        // Cleanup errors must never roll back an already running application.
+        TryDelete(backup);
     }
 
-    internal static void ConfirmStartup(string ticket)
+    internal static void TrackStartup(Form form, string ticket, string? executable = null)
     {
-        if (!Guid.TryParseExact(ticket, "N", out _)) return;
-        try
-        {
-            using var started = EventWaitHandle.OpenExisting(Signal + ticket);
-            started.Set();
-        }
+        if (!Guid.TryParseExact(ticket, "N", out var id)) return;
+        // Hold the signal across slow Shown handlers, even if the helper times out.
+        EventWaitHandle started;
+        try { started = EventWaitHandle.OpenExisting(Signal + ticket); }
         catch (WaitHandleCannotBeOpenedException) { return; }
         catch (UnauthorizedAccessException) { return; }
-        string dir = Path.Combine(Path.GetDirectoryName(Executable)!, Prefix + ticket);
-        _ = Task.Run(async () =>
+        Task cleanup = Task.CompletedTask;
+        form.Shown += (_, _) =>
         {
-            // Allow the helper time to release its own image. Only remove the
-            // two known files, never recursively delete a directory.
-            for (int i = 0; i < 20 && Directory.Exists(dir); i++)
+            if (form.IsDisposed) return;
+            started.Set();
+            cleanup = Task.Run(() => CleanupAsync(executable ?? Executable, id));
+        };
+        form.Disposed += (_, _) =>
+        {
+            started.Dispose();
+            // A quick close must give the helper time to exit and release its image.
+            if (!cleanup.IsCompleted) Task.WaitAny(new[] { cleanup }, 2000);
+        };
+    }
+
+    private static async Task CleanupAsync(string executable, Guid id)
+    {
+        string ticket = id.ToString("N");
+        string dir = Path.Combine(Path.GetDirectoryName(executable)!, Prefix + ticket);
+        string helper = Path.Combine(dir, Path.GetFileName(executable));
+        // Windows may still be using the helper image. Only remove known files.
+        for (int i = 0; i < 20 && Directory.Exists(dir); i++)
+        {
+            if (i > 0) await Task.Delay(500).ConfigureAwait(false);
+            try
             {
-                await Task.Delay(500).ConfigureAwait(false);
-                try
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) return;
+                if (i == 0 && File.Exists(helper))
                 {
-                    if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) return;
-                    File.Delete(Path.Combine(dir, Path.GetFileName(Executable)));
-                    File.Delete(Path.Combine(dir, Payload));
-                    Directory.Delete(dir);
+                    try { RemoveLegacyBackups(executable, helper); }
+                    catch (Exception ex) when (Unavailable(ex)) { /* Always finish staging cleanup. */ }
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { return; }
+                File.Delete(helper);
+                File.Delete(Path.Combine(dir, Payload));
+                File.Delete(Path.Combine(dir, Rollback));
+                Directory.Delete(dir);
+                return;
             }
-        });
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static bool Unavailable(Exception ex) => ex is IOException or UnauthorizedAccessException or
+        InvalidDataException or BadImageFormatException or System.Security.SecurityException;
+
+    // Older installers used <running EXE>.<version>.<first 8 GUID digits>.bak.
+    // They kept no history of the GUIDs, so also verify the assembly without running it.
+    private static void RemoveLegacyBackups(string executable, string helper)
+    {
+        var folder = Directory.GetParent(executable)!;
+        if (((folder.Attributes | File.GetAttributes(helper)) & FileAttributes.ReparsePoint) != 0) return;
+        var previous = ReleaseUpdates.InspectFile(helper, null, null);
+        if (previous >= ReleaseUpdates.Installed) return; // Also called when restarting after rollback.
+
+        string prefix = Path.GetFileName(executable) + ".";
+        foreach (var file in folder.EnumerateFiles(prefix + "*.bak", SearchOption.TopDirectoryOnly))
+        {
+            if (!file.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            var match = Regex.Match(file.Name.Substring(prefix.Length),
+                @"\A([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\.[0-9a-f]{8}\.bak\z");
+            if (!match.Success) continue;
+            try
+            {
+                if ((file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0) continue;
+                var version = ReleaseUpdates.InspectFile(file.FullName, null, null);
+                if (version < FirstAutoUpdate || version > previous || version.Revision != 0 ||
+                    version.ToString(3) != match.Groups[1].Value) continue;
+                if (version == previous)
+                {
+                    if (!SameFile(helper, file.FullName)) continue;
+                }
+                else if (FileVersionInfo.GetVersionInfo(file.FullName).OriginalFilename != ReleaseUpdates.FileName)
+                    continue;
+                file.Delete();
+            }
+            catch (Exception ex) when (Unavailable(ex)) { /* Skip this file and check the others. */ }
+        }
     }
 
     private static void TryDelete(string path)

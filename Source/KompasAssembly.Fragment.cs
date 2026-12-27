@@ -10,7 +10,7 @@ internal sealed partial class KompasAssembly
     {
         using var fragment = docs.Call("Add", 2, false) as ComDispatch ??
             throw new UserInputException("Не удалось создать фрагмент для проверки DXF.");
-        try
+        WithCleanup(() =>
         {
             using var doc = As(fragment, "IKompasDocument2D");
             using var manager = doc.RequireObject("ViewsAndLayersManager");
@@ -78,7 +78,6 @@ internal sealed partial class KompasAssembly
             fragment.Call("SaveAs", path);
             if (!File.Exists(path) || fragment.GetBool("Changed"))
                 throw new UserInputException("КОМПАС не сохранил фрагмент.");
-        }
-        finally { CloseHidden(fragment, previous); }
+        }, () => CloseHidden(fragment, previous));
     }
 }

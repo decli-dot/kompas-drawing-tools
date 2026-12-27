@@ -95,8 +95,60 @@ internal static partial class Program
             direct.CanIges && direct.CuttingTube==null,"Keep the directly assigned tube and its standard separate");
     }
 
+    private static void CheckPipeTails()
+    {
+        // More than 256 short cuts exercise best fit without the small-order search.
+        // An independent scan also checks identity and order when tails are equal.
+        foreach (decimal kerf in new[] { 0m, 2.1m })
+        {
+            var group = new StockGroup("Пробный раскрой", 0, 0);
+            var lengths = new[] { 7400, 6000, 3010, 2990, 2500, 2400, 1700, 850, 720, 400, 125, 60 };
+            for (int i = 0; i < 96; i++)
+                group.Items.Add(new ProductionItem(new ComponentRow
+                {
+                    Kind = ComponentKind.Part, Marking = "УЧ." + i, Quantity = 3 + i % 4,
+                    TubeLengthMm = lengths[i % lengths.Length] + (i % 3 == 2 ? 0.1 : 0)
+                }));
+            var order = group.Items.SelectMany(item => Enumerable.Repeat(item, item.Row.Quantity))
+                .OrderByDescending(item => item.Millimeters).ToArray();
+            var free = new decimal[order.Length];
+            var index = new int[order.Length];
+            int bars = 0;
+            for (int i = 0; i < order.Length; i++)
+            {
+                decimal length = (decimal)order[i].Millimeters!.Value;
+                int best = -1;
+                for (int j = 0; j < bars; j++)
+                    if (free[j] >= length + kerf && (best < 0 || free[j] < free[best])) best = j;
+                if (best < 0)
+                {
+                    best = bars++;
+                    free[best] = (length > 6000 ? 12000 : 6000) - length;
+                }
+                else free[best] -= length + kerf;
+                index[i] = best;
+            }
+            PipeNester.Arrange(group, (double)kerf, default);
+            Check(group.Bars.Count == bars && group.Pieces == order.Length &&
+                group.Bars.Select((bar, n) => bar.Remaining == free[n] && bar.Remaining >= 0 &&
+                    bar.Cuts.SequenceEqual(order.Where((_, i) => index[i] == n))).All(ok => ok),
+                "Indexed pipe tails changed a bar, kerf, repeated quantity or tie order");
+        }
+        var longOnly = new StockGroup("Хлысты", 0, 0);
+        longOnly.Items.Add(new ProductionItem(new ComponentRow { Kind = ComponentKind.Part, TubeLengthMm = 7100, Quantity = 2 }));
+        try
+        {
+            PipeNester.Arrange(longOnly, 2, new CancellationToken(true));
+            throw new Exception("Long-only pipe plan ignored cancellation");
+        }
+        catch (OperationCanceledException) { }
+        Check(longOnly.Bars.Count == 0, "Cancelled pipe plan published a partial result");
+        Console.WriteLine("PASS: pipe tails, equal candidates, long stock, repeat quantities, decimal kerf and cancellation");
+    }
+
     private static void CheckStockPlan(string folder)
     {
+        CheckPipeTails();
         CheckUnspecifiedTube();
         CheckInheritedTubes();
         CheckLayoutFiles(folder);

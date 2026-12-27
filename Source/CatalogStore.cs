@@ -83,6 +83,12 @@ internal sealed class CatalogStore
             return data;
         }
         catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException ex)
+        {
+            // An unavailable folder is different from a first run without a catalog.
+            throw new DirectoryNotFoundException(
+                "Папка каталога ТТ недоступна. Проверьте доступ к папке программы и нажмите «Обновить».", ex);
+        }
     }
 
     internal const int CurrentIterations = 600_000;

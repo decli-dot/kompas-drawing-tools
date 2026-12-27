@@ -301,6 +301,89 @@ internal static partial class Program
         Check(version.Compare(previous).Any(c=>c.Type==AssemblyVersion.Kind.Unknown),"Unavailable geometry");
         previous.Product="Другое изделие";
         Reject(()=>version.Compare(previous));
+        CheckVersionMatches();
+        CheckComparisonWindow();
+    }
+
+    private static void CheckVersionMatches()
+    {
+        AssemblyVersion.Entry Part(string code, int quantity = 1, string id = "example.m3d") =>
+            new() { Id = id, Code = code, Name = "Образец", Quantity = quantity, Geometry = "shape", Cutting = true };
+
+        var previous = new AssemblyVersion { Items = { Part("A") } };
+        var added = Part("B");
+        var current = new AssemblyVersion { Items = { added, Part("A") } };
+        var changes = current.Compare(previous);
+        Check(changes.Count == 1 && changes[0].Entry == added && changes[0].Type == AssemblyVersion.Kind.Added,
+            "A new part stole the unchanged match from a file of the same name");
+        current.Items[1].Quantity = 3;
+        changes = current.Compare(previous);
+        Check(changes.Count == 2 && changes[0].Type == AssemblyVersion.Kind.Added &&
+            changes[1].Type == AssemblyVersion.Kind.Quantity && changes[1].Entry == current.Items[1],
+            "Reserve matching designations before matching by name");
+
+        previous.Items.Add(Part("A", 3));
+        current.Items = new() { Part("A", 3), Part("A") };
+        Check(current.Compare(previous).Count == 0, "Reordering like-named files changed their quantities");
+        current.Items[1].Quantity = 2;
+        changes = current.Compare(previous);
+        Check(changes.Count == 1 && changes[0].Entry == current.Items[1] && changes[0].Type == AssemblyVersion.Kind.Quantity,
+            "A single change among like-named files");
+        current.Items = new() { Part("A", id: "copy.m3d") };
+        changes = current.Compare(previous);
+        Check(changes.Count == 3 && changes[0].Type == AssemblyVersion.Kind.Added &&
+            changes.Skip(1).Select(c => c.Entry).SequenceEqual(previous.Items),
+            "An ambiguous file rename must not suppress changes or reorder removals");
+        previous.Items.RemoveAt(0);
+        changes = current.Compare(previous);
+        Check(changes.Count == 1 && changes[0].Type == AssemblyVersion.Kind.Quantity,
+            "Unique designation follows a renamed file");
+        previous.Items[0].Code = current.Items[0].Code = "";
+        Check(current.Compare(previous).Count == 2, "An empty designation cannot match unrelated files");
+        current.Items[0].Id = previous.Items[0].Id;
+        current.Items[0].Code = "B";
+        changes = current.Compare(previous);
+        Check(changes.Count == 1 && changes[0].Details.Contains("Обозначение"), "Revised designation of a known part");
+        try
+        {
+            current.Compare(previous, new CancellationToken(true));
+            throw new Exception("Cancelled comparison produced changes");
+        }
+        catch (OperationCanceledException) { }
+        Console.WriteLine("PASS: Version matches, duplicate names, file renames and cancellation");
+    }
+
+    private static void CheckComparisonWindow()
+    {
+        var version = new AssemblyVersion { Product = "Образец & стенд", Created = "01.01.2026" };
+        var changes = Enumerable.Range(1, 160).Select(i => new AssemblyVersion.Change(
+            (AssemblyVersion.Kind)(i % 6), new AssemblyVersion.Entry { Code = "УЧ." + i, Name = "Образец" },
+            i == 117 ? string.Join(" · ", Enumerable.Repeat("Изменены параметры выгрузки", 6)) : "Проверить позицию")).ToList();
+        using var dialog = ProductionDialog.Comparison(version, changes, 1);
+        dialog.Opacity = 0;
+        dialog.Show();
+        var grid = dialog.Controls.OfType<WorkshopGrid>().Single();
+        var buttons = dialog.Controls.OfType<CommandButton>().OrderBy(button => button.Left).ToArray();
+        Check(grid.ReadOnly && !grid.EnableHeadersVisualStyles && grid.Rows.Count == changes.Count &&
+            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor == InterfaceStyle.Subtle &&
+            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor == InterfaceStyle.Ink &&
+            grid.DefaultCellStyle.SelectionForeColor == InterfaceStyle.SelectedInk &&
+            grid.Rows.Cast<DataGridViewRow>().All(row => row.Cells["type"].Value.Equals(changes[row.Index].Label)) &&
+            buttons.Length == 3 && buttons[0].Enabled && buttons[0].DialogResult == DialogResult.Yes &&
+            dialog.CancelButton == buttons[2] && dialog.AcceptButton == null &&
+            buttons.All(button => dialog.ClientRectangle.Contains(button.Bounds)),
+            "Comparison grid, change types, buttons and safe default");
+        grid.FirstDisplayedScrollingRowIndex = 116;
+        Application.DoEvents();
+        var row = grid.Rows[116];
+        Check(row.Displayed && row.Height >= row.GetPreferredHeight(116, DataGridViewAutoSizeRowMode.AllCellsExceptHeader, true),
+            "Long comparison details were clipped after scrolling");
+        buttons[2].PerformClick();
+        Check(dialog.DialogResult == DialogResult.Cancel, "Closing the comparison must not export");
+        using var empty = ProductionDialog.Comparison(version, new List<AssemblyVersion.Change>(), 0);
+        Check(!empty.Controls.OfType<CommandButton>().Single(b => b.DialogResult == DialogResult.Yes).Enabled,
+            "Empty comparison offered to export changes");
+        Console.WriteLine("PASS: Comparison layout, wrapped rows, readable labels and safe default");
     }
 
     // An optional in-memory test format for materials with no unambiguous size.

@@ -13,6 +13,8 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private const string ExpectedProduct = "KOMPAS Engineering Tools";
+
     private static List<DemandTemplate> LegacyExamples()
     {
         using var stream = typeof(Program).Assembly.GetManifestResourceStream("LegacyTemplates.json")!;
@@ -52,6 +54,19 @@ internal static partial class Program
         form.Opacity = 0;
         form.ShowInTaskbar = false;
         form.Show();
+        var file = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(MainForm).Assembly.Location);
+        Check(form.Text == ExpectedProduct + " · КОМПАС-3D v23" &&
+            file.ProductName == ExpectedProduct && file.FileDescription == ExpectedProduct,
+            "Product name in the window and Windows file properties");
+        // Caption and About at 100% and 200%. Explorer picks its 256px frame from the native EXE resource.
+        foreach (int side in new[] { 16, 32, 56, 112 })
+        {
+            using var frame = new Icon(form.Icon, side, side);
+            Check(frame.Width == side && frame.Height == side, "Missing application icon size " + side);
+        }
+        Check(typeof(MainForm).Assembly.GetName().Name == "KompasDrawingTools" &&
+            ReleaseUpdates.FileName == "KompasDrawingTools.exe" && ReleaseUpdates.Repository == "decli-dot/kompas-drawing-tools",
+            "The 0.11.5 updater requires the original assembly, asset name and repository");
         var tabs = Descendants(form).OfType<TabControl>().Single();
         var drawing = tabs.TabPages[0];
         Check(tabs.SelectedTab == drawing && drawing.Text == "Заполнение чертежа", "Default drawing tab");

@@ -89,7 +89,7 @@ internal sealed class GitHubRelease
         for (int hop=0; ; hop++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.UserAgent.ParseAdd("KompasDrawingTools/" + ReleaseUpdates.Installed.ToString(3));
+            request.Headers.UserAgent.ParseAdd(Program.UserAgent);
             request.Headers.Accept.ParseAdd(metadata ? "application/vnd.github+json" : "application/octet-stream");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
                 .ConfigureAwait(false);

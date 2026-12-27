@@ -296,9 +296,13 @@ internal sealed partial class AssemblyPage
     // Keep the flags on the component and reflect them at each occurrence.
     private void SyncChecks(string column, ComponentRow? changed = null)
     {
+        var sizing = table.AutoSizeRowsMode;
         filling = true;
         try
         {
+            // Updating the same column for every row must not trigger one resize per checkbox.
+            if (changed == null && sizing == DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders)
+                table.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
             foreach (var row in changed == null ? RowsInTable : Occurrences(changed))
             {
                 var item = Node(row).Item;
@@ -315,7 +319,11 @@ internal sealed partial class AssemblyPage
                 if (!Equals(row.Cells[column].Value, value)) row.Cells[column].Value = value;
             }
         }
-        finally { filling = false; }
+        finally
+        {
+            table.AutoSizeRowsMode = sizing;
+            filling = false;
+        }
         UpdateCheckHeaders();
         ShowSelection();
         if (column != "select") ShowDetail(false);
@@ -332,15 +340,23 @@ internal sealed partial class AssemblyPage
 
     private void UpdateCheckHeaders()
     {
+        var found = FoundItems().ToArray();
         foreach (DataGridViewCheckBoxColumn col in table.Columns.OfType<DataGridViewCheckBoxColumn>())
         {
             bool scoped = SpecificGroup && col.Name=="select";
-            var rows = (scoped ? FoundItems() : composition?.Rows)?.Where(r => Eligible(r, col.Name)).ToList();
-            int total = rows?.Count ?? 0, count = rows?.Count(r => Checked(r, col.Name)) ?? 0;
+            IEnumerable<ComponentRow>? rows = scoped ? found : composition?.Rows;
+            int total = 0, count = 0;
+            if (rows != null)
+                foreach (var item in rows)
+                {
+                    if (!Eligible(item, col.Name)) continue;
+                    total++;
+                    if (Checked(item, col.Name)) count++;
+                }
             checkHeaders[col.Name] = total == 0 ? CheckBoxState.UncheckedDisabled :
                 count == 0 ? CheckBoxState.UncheckedNormal :
                 count == total ? CheckBoxState.CheckedNormal : CheckBoxState.MixedNormal;
-            int visible = FoundItems().Count(row => Eligible(row, col.Name));
+            int visible = scoped ? total : found.Count(row => Eligible(row, col.Name));
             var menu = col.HeaderCell.ContextMenuStrip.Items;
             if (HasModes(col.Name))
             {
@@ -392,7 +408,6 @@ internal sealed partial class AssemblyPage
     {
         // SuspendLayout alone does not stop DataGridView from measuring all
         // existing rows on each insertion. Measure once, with the final data.
-        var sizing = table.AutoSizeRowsMode;
         filling = true;
         table.SuspendLayout();
         try
@@ -411,7 +426,7 @@ internal sealed partial class AssemblyPage
         finally
         {
             filling = false;
-            table.AutoSizeRowsMode = sizing;
+            table.SizeContent();
             table.ResumeLayout();
         }
     }
@@ -464,7 +479,7 @@ internal sealed partial class AssemblyPage
         RebuildRows(composition, restore?.Item);
         if (sortBy != null) SortTree();
         var target = RowsInTable.FirstOrDefault(r => Node(r).Item == keep?.Item && r.Visible);
-        if (target != null) table.CurrentCell = target.Cells["name"];
+        if (target != null) table.GoToPosition(target);
         table.HorizontalScrollingOffset = 0;
     }
 

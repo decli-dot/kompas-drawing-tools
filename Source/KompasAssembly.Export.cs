@@ -422,7 +422,7 @@ internal sealed partial class KompasAssembly
         string? scratch = detail ? Path.Combine(Path.GetTempPath(), "KDT-" + Guid.NewGuid().ToString("N") + ".m3d") : null;
         string source = row.FileName;
         int messages = application.GetInt("HideMessage");
-        try
+        WithCleanup(() =>
         {
             if (scratch != null)
             {
@@ -440,7 +440,7 @@ internal sealed partial class KompasAssembly
                 string.Equals(doc.Get<string>("PathName"), source, StringComparison.OrdinalIgnoreCase);
             if (!owned && (detail || existing == null || !doc.IsSameObject(existing)))
                 throw new UserInputException("КОМПАС вернул другой документ.");
-            try
+            WithCleanup(() =>
             {
                 if (doc.GetInt("DocumentType") != (detail ? PartType : AssemblyType))
                     throw new UserInputException("Тип модели не соответствует составу.");
@@ -512,24 +512,12 @@ internal sealed partial class KompasAssembly
                 inspect(doc,model,selected,feature,source,scratch != null && owned);
                 if (result != null) result.VerifiedEmbodiment = verified;
                 if (!detail && owned) CheckSource(doc,row);
-            }
-            finally
-            {
-                if (owned) CloseHidden(doc, original);
-            }
-        }
-        finally
+            }, () => { if (owned) CloseHidden(doc, original); });
+        }, () => WithCleanup(() => application.Set("HideMessage", messages), () =>
         {
-            try { application.Set("HideMessage", messages); }
-            finally
-            {
-                if (scratch != null)
-                {
-                    File.Delete(scratch);
-                    File.Delete(scratch + ".bak");
-                }
-            }
-        }
+            if (scratch != null)
+                WithCleanup(() => File.Delete(scratch), () => File.Delete(scratch + ".bak"));
+        }));
     }
 
     private void WriteBody(ComDispatch docs, ComDispatch host, ComDispatch model, ComDispatch body, string path)
@@ -538,7 +526,7 @@ internal sealed partial class KompasAssembly
         // assembly would depend on the user's IGES visibility settings.
         using var target = docs.Call("Add", PartType, false) as ComDispatch ??
             throw new UserInputException("Не удалось создать временную деталь.");
-        try
+        WithCleanup(() =>
         {
             using var dest = As(target, "IKompasDocument3D");
             using var top = dest.RequireObject("TopPart");
@@ -553,8 +541,7 @@ internal sealed partial class KompasAssembly
                 Objects(feature.GetById(2010, "ResultBodies")).Count() != 1)
                 throw new UserInputException("Не удалось выделить одно тело трубы.");
             WriteIges(target, path);
-        }
-        finally { CloseHidden(target, host); }
+        }, () => CloseHidden(target, host));
     }
 
     private ComDispatch FindBody(ComDispatch host, ComDispatch feature, ComponentRow row)
@@ -575,17 +562,40 @@ internal sealed partial class KompasAssembly
         throw new UserInputException("Исходное тело не найдено.");
     }
 
+    // A secondary cleanup error must not hide the original CAD error or turn
+    // cancellation into a failure of just one part. A lost CAD session still stops the batch.
+    internal static T WithCleanup<T>(Func<T> operation, Action cleanup)
+    {
+        T result;
+        try { result = operation(); }
+        catch (Exception primary)
+        {
+            try { cleanup(); }
+            catch (Exception extra) when (AssemblyUnavailableException.Shared(primary) ||
+                !AssemblyUnavailableException.Shared(extra))
+            {
+                SessionDiagnostics.Note($"Временный документ · {primary.GetType().Name} 0x{primary.HResult:X8}" +
+                    $" · завершение · {extra.GetType().Name} 0x{extra.HResult:X8}");
+            }
+            throw;
+        }
+        cleanup();
+        return result;
+    }
+
+    private static void WithCleanup(Action operation, Action cleanup) =>
+        WithCleanup(() => { operation(); return true; }, cleanup);
+
     private static void CloseHidden(ComDispatch document, ComDispatch previous)
     {
-        try
+        WithCleanup(() =>
         {
             if (document.GetBool("Active")) previous.Set("Active", true);
-        }
-        finally
+        }, () =>
         {
             if (document.GetBool("Visible") || !Convert.ToBoolean(document.Call("Close", 0)))
                 throw new UserInputException("Не удалось закрыть временный документ.");
-        }
+        });
     }
 
     private static void SaveCopy(ComDispatch doc, string path)

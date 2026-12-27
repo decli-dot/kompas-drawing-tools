@@ -5,7 +5,7 @@ namespace KompasDrawingTools;
 // Deliberately allow-list data. Exception messages and COM text may contain personal information.
 internal static class DrawingDiagnostics
 {
-    internal static string Report(string details) => "KompasDrawingTools " + ReleaseUpdates.Installed.ToString(3) +
+    internal static string Report(string details) => Program.ProductName + " " + ReleaseUpdates.Installed.ToString(3) +
         " · " + (Environment.Is64BitProcess ? "x64" : "x86") + " · Windows " + Environment.OSVersion.Version +
         Environment.NewLine + details;
 

@@ -552,7 +552,7 @@ internal sealed partial class AssemblyPage
                 session.CheckOutputSources(data,token);
                 now.Save(target,output,()=>session.CheckOutputSources(data,token));
             }
-            return (before, changes:before == null ? null : now.Compare(before), output);
+            return (before, changes:before == null ? null : now.Compare(before,token), output);
         },result =>
         {
             if (save) { log.Clear(); ClearIssues(); CompleteFiles(result.output); return; }

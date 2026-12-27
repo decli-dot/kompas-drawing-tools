@@ -143,7 +143,7 @@ internal sealed partial class KompasAssembly
         bool textOnly = false)
     {
         string path = Path.Combine(Path.GetTempPath(), "KDT-" + Guid.NewGuid().ToString("N") + ".frw");
-        try
+        return WithCleanup(() =>
         {
             using (var stream = typeof(KompasAssembly).Assembly.GetManifestResourceStream(inward ? "BendIn.frw" : "BendOut.frw")
                 ?? throw new UserInputException("Отсутствует фрагмент обозначения гиба."))
@@ -153,7 +153,7 @@ internal sealed partial class KompasAssembly
                 throw new UserInputException("Не удалось открыть копию фрагмента гиба.");
             if (doc.GetBool("Visible") || !string.Equals(doc.Get<string>("PathName"), path, StringComparison.OrdinalIgnoreCase))
                 throw new UserInputException("КОМПАС вернул другой фрагмент.");
-            try
+            return WithCleanup(() =>
             {
                 using var d2 = As(doc, "IKompasDocument2D");
                 using var manager = d2.RequireObject("ViewsAndLayersManager");
@@ -202,10 +202,8 @@ internal sealed partial class KompasAssembly
                     curves.Add(LetterSpline(contour));
                 }
                 return curves;
-            }
-            finally { CloseHidden(doc, previous); }
-        }
-        finally { File.Delete(path); }
+            }, () => CloseHidden(doc, previous));
+        }, () => File.Delete(path));
     }
 
     private static void CommitCurves(ComDispatch document, object? value)

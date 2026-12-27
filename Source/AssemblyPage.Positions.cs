@@ -46,7 +46,7 @@ internal sealed partial class AssemblyPage
         {
             var target = Occurrences(current.Item).Where(r => r.Visible)
                 .OrderByDescending(r => r.Tag == current).FirstOrDefault();
-            if (target != null) table.CurrentCell = target.Cells["name"];
+            if (target != null) table.GoToPosition(target);
         }
         table.HorizontalScrollingOffset = 0;
         table.Focus();

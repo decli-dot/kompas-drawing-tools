@@ -22,14 +22,13 @@ internal static partial class ProductionDialog
             scope.Items.Add(string.Equals(path, product, StringComparison.OrdinalIgnoreCase) ?
                 "Текущая сборка · " + Path.GetFileName(path) : "Подсборка · " + path);
         FieldAt(form,scope,22,81,818);
-        var grid = new DataGridView
+        var grid = new WorkshopGrid
         {
             AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
             BackgroundColor = Surface, GridColor = Border, RowHeadersVisible = false, MultiSelect = false,
             EditMode = DataGridViewEditMode.EditOnEnter, EnableHeadersVisualStyles = false,
-            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells,
+            AccessibleName = "Потерянные связи и найденные модели",
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
-            ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Subtle, ForeColor = Ink, SelectionBackColor = Subtle, SelectionForeColor = Ink, Font = Strong },
             DefaultCellStyle = new DataGridViewCellStyle { BackColor = Surface, ForeColor = Ink, Font = Body,
                 SelectionBackColor = Selection, SelectionForeColor = SelectionInk, WrapMode = DataGridViewTriState.True,
                 Padding = new Padding(4, 6, 4, 6) }
@@ -82,6 +81,7 @@ internal static partial class ProductionDialog
         {
             loading = true;
             choices.Clear();
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
             grid.Rows.Clear();
             bool nested = Nested();
             info.Text = "Поиск по имени в папке сборки и подпапках." +
@@ -104,6 +104,7 @@ internal static partial class ProductionDialog
                 cell.Value = cell.Items[single ? 1 : 0];
                 if (single && !nested) choices[link] = link.Matches[0];
             }
+            grid.SizeContent();
             hint.Text = nested ? "Связь хранится в подсборке. Откройте её для отдельного подтверждения замены." :
                 "Проверьте путь. При нескольких совпадениях выберите файл или пропустите строку.\r\n" +
                 "После замены откроется полный состав. Сохранить сборку можно в КОМПАСе.";

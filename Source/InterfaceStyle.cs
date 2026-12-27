@@ -53,7 +53,8 @@ internal static class InterfaceStyle
     internal static readonly Font Section = new Font("Segoe UI Semibold", 13.5f);
     internal static readonly Font Title = new Font(DisplayFamily, 21f);
     internal static readonly Font Icons = new Font(IconFamily, 12f);
-    internal static readonly Icon? AppIcon = Icon.ExtractAssociatedIcon(typeof(InterfaceStyle).Assembly.Location);
+    // Keep all icon frames so the window, tray and About select the correct size at each DPI.
+    internal static readonly Icon AppIcon = new Icon(typeof(InterfaceStyle), "DrawingTools.ico");
 
     // A point font on Framework 4.8 is measured at the desktop DPI. Keep a
     // shared set of the six UI fonts per monitor scale, including custom paint.

@@ -212,8 +212,7 @@ internal sealed partial class AssemblyPage : TabPage
         table.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         table.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
         table.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
-        table.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Subtle, ForeColor = Ink,
-            Font = Strong, WrapMode = DataGridViewTriState.False };
+        table.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
         table.DefaultCellStyle = new DataGridViewCellStyle { BackColor = Surface, ForeColor = Ink, Font = Body,
             SelectionBackColor = SelectedRow, SelectionForeColor = SelectedInk };
         table.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders;
@@ -323,7 +322,9 @@ internal sealed partial class AssemblyPage : TabPage
         foreach (var name in new[] { "material", "size", "result" })
             table.Columns[name].DefaultCellStyle.Font = this.UiFont(Small);
         table.RowTemplate.MinimumHeight = this.Dp(31);
-        table.RowTemplate.Height = this.Dp(32);
+        // The compact view normally shows the name and marking on separate lines.
+        // Start at that height to avoid a second repaint on the first scroll.
+        table.RowTemplate.Height = Math.Max(this.Dp(32), 2 * cells.Font.Height + 2 * this.Dp(3) + 1);
         foreach (var name in new[] { "name", "material", "result" })
             table.Columns[name].DefaultCellStyle.Padding = new Padding(this.Dp(4), this.Dp(3), this.Dp(4), this.Dp(3));
         foreach (var column in new[] { table.Columns["result"], table.Columns["name"] })
@@ -569,7 +570,6 @@ internal sealed partial class AssemblyPage : TabPage
         int index = table.Rows.Add(values);
         var row = table.Rows[index];
         row.Tag = node;
-        row.ContextMenuStrip = table.RowMenu;
         if (!rowsByItem.TryGetValue(item, out var occurrences))
             rowsByItem.Add(item, occurrences = new List<DataGridViewRow>());
         occurrences.Add(row);
@@ -645,7 +645,39 @@ internal sealed partial class AssemblyPage : TabPage
         if (!restore && filtering) beforeSearch = table.CurrentRow;
         filling = true;
         table.SuspendLayout();
-        UpdateFilteredRoot();
+        try
+        {
+            UpdateFilteredRoot();
+            ApplyVisibility(words);
+            if (filtering)
+                table.CurrentCell = matches.FirstOrDefault()?.Cells["name"];
+            else if (restore && beforeSearch?.Visible == true)
+                table.CurrentCell = beforeSearch.Cells["name"];
+            else if (table.CurrentCell == null && table.Rows.Count > 0)
+                table.CurrentCell = table.Rows[0].Cells["name"];
+        }
+        finally
+        {
+            table.ResumeLayout();
+            filling = false;
+        }
+        resetSearch.Visible = search.TextLength > 0;
+        resizeTools();
+        int unique = filtering ? FoundItems().Count() : 0;
+        totals.Text = filtering ? matches.Count==unique ? $"Найдено {unique}" : $"Строк {matches.Count} · позиций {unique}" : composition == null ? "" :
+            $"Позиций {composition.PositionCount}  ·  DXF {composition.Rows.Count(r => r.CanDxf)}  ·  IGES {composition.Rows.Count(r => r.CanIges)}";
+        ShowApplicableColumns();
+        if (!filtering) FitColumns();
+        else AdjustWrappedColumns();
+        if (restore || filtering) table.RevealPosition();
+        UpdateCheckHeaders();
+        if (!keepMessage) ShowSelection();
+        else UpdateActions();
+        ShowDetail(false);
+    }
+
+    private void ApplyVisibility(string[] words)
+    {
         matches.Clear();
         var visible = new HashSet<ComponentNode>();
         var sections = new HashSet<DataGridViewRow>();
@@ -656,9 +688,12 @@ internal sealed partial class AssemblyPage : TabPage
                 var node = Node(row);
                 var item = node.Item;
                 if (!InGroup(item) || !MatchesIssues(item)) continue;
-                string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle, item.Dimensions,
-                    item.NoDrawing ? "БЧ" : "", item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "");
-                if (!words.All(word => fields.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                if (words.Length != 0)
+                {
+                    string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle,
+                        item.Dimensions, item.NoDrawing ? "БЧ" : "", item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "");
+                    if (!words.All(word => fields.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                }
                 matches.Add(row);
                 if (Summary || SpecificGroup || issueFilter.HasValue) visible.Add(node);
                 else
@@ -666,43 +701,28 @@ internal sealed partial class AssemblyPage : TabPage
                         if (headings.TryGetValue(n, out var heading)) sections.Add(heading);
             }
         }
-        // Searching opens only the paths to matches. It never alters which
-        // branches were collapsed, or the independent export selection.
+        // Searching opens only the paths to matches, without changing collapsed branches.
         int hiddenBelow = int.MaxValue;
+        var changed = new List<(DataGridViewRow Row, bool Visible)>();
         foreach (DataGridViewRow row in table.Rows)
         {
-            if (row.Tag is int sectionDepth)
+            if (row.Tag is int depth)
             {
-                row.Visible = filtering ? sections.Contains(row) : sectionDepth <= hiddenBelow;
+                bool headingVisible = filtering ? sections.Contains(row) : depth <= hiddenBelow;
+                if (row.Visible != headingVisible) changed.Add((row, headingVisible));
                 continue;
             }
             var node = Node(row);
-            row.Visible = filtering ? visible.Contains(node) : Summary || node.Depth <= hiddenBelow;
+            bool show = filtering ? visible.Contains(node) : Summary || node.Depth <= hiddenBelow;
+            if (row.Visible != show) changed.Add((row, show));
             if (Summary) continue;
-            if (row.Visible) hiddenBelow = collapsed.Contains(node) ? node.Depth : int.MaxValue;
-            if (node.Children.Count != 0)
-                row.Cells["name"].Value = (filtering ? "" : collapsed.Contains(node) ? "▶  " : "▼  ") + node.Item.DisplayName;
+            if (show) hiddenBelow = collapsed.Contains(node) ? node.Depth : int.MaxValue;
+            if (node.Children.Count == 0) continue;
+            var cell = row.Cells["name"];
+            string text = (filtering ? "" : collapsed.Contains(node) ? "▶  " : "▼  ") + node.Item.DisplayName;
+            if (!Equals(cell.Value, text)) cell.Value = text;
         }
-        table.ResumeLayout();
-        if (filtering)
-            table.CurrentCell = matches.FirstOrDefault()?.Cells["name"];
-        else if (restore && beforeSearch?.Visible == true)
-            table.CurrentCell = beforeSearch.Cells["name"];
-        else if (table.CurrentCell == null && table.Rows.Count > 0)
-            table.CurrentCell = table.Rows[0].Cells["name"];
-        filling = false;
-        resetSearch.Visible = search.TextLength > 0;
-        resizeTools();
-        int unique = filtering ? FoundItems().Count() : 0;
-        totals.Text = filtering ? matches.Count==unique ? $"Найдено {unique}" : $"Строк {matches.Count} · позиций {unique}" : composition == null ? "" :
-            $"Позиций {composition.PositionCount}  ·  DXF {composition.Rows.Count(r => r.CanDxf)}  ·  IGES {composition.Rows.Count(r => r.CanIges)}";
-        ShowApplicableColumns();
-        if (!filtering) FitColumns();
-        else AdjustWrappedColumns();
-        UpdateCheckHeaders();
-        if (!keepMessage) ShowSelection();
-        else UpdateActions();
-        ShowDetail(false);
+        table.SetVisibility(changed);
     }
 
     private void ToggleAll()

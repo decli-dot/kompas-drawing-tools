@@ -13,9 +13,9 @@ internal static class SupportMail
     internal const string Author = "Павел П.";
     internal const string Address = "varlocksremkoy@gmail.com";
     internal static string Version => ReleaseUpdates.Installed.ToString(3);
-    internal static string Subject(string area) => $"Ошибка в KOMPAS Drawing Tools {Version} — {area}";
+    internal static string Subject(string area) => $"Ошибка в {Program.ProductName} {Version} — {area}";
     internal static string BodyText(string area, string description) =>
-        $"Инструменты для КОМПАС-3D v23 · {Version} · Windows x64\r\n{area}\r\n\r\n" +
+        $"{Program.ProductName} {Version} · КОМПАС-3D v23 · Windows x64\r\n{area}\r\n\r\n" +
         description.Trim().Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
 
     // Keep the destination fixed. The user's text is only ever part of the

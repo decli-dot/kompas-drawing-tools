@@ -352,45 +352,60 @@ internal static partial class ProductionDialog
         return ScaleWindow(form).ShowDialog(owner)==DialogResult.OK && list.SelectedIndex>=0 ? copies[list.SelectedIndex].FullName : null;
     }
 
-    internal static DialogResult Compare(Control owner, AssemblyVersion before,List<AssemblyVersion.Change> changes,int available)
+    internal static DialogResult Compare(Control owner, AssemblyVersion before, List<AssemblyVersion.Change> changes, int available)
     {
-        using var form=Window("Сравнение версий",890,545);
-        Caption(form,before.Product,14,Section,35);
-        Caption(form,$"Сравнение с версией от {before.Created}   ·   Изменений {changes.Count}   ·   К выгрузке {available}",51,Body);
-        var grid=new DataGridView
+        using var form = Comparison(before, changes, available);
+        return form.ShowDialog(owner);
+    }
+
+    internal static Form Comparison(AssemblyVersion before, List<AssemblyVersion.Change> changes, int available)
+    {
+        var form = Window("Сравнение версий", 890, 545);
+        Caption(form, before.Product, 14, Section, 35).UseMnemonic = false;
+        Caption(form, $"Сравнение с версией от {before.Created}   ·   Изменений {changes.Count}   ·   К выгрузке {available}", 51, Body);
+        var grid = new WorkshopGrid
         {
-            ReadOnly=true,RowHeadersVisible=false, AllowUserToAddRows=false,AllowUserToDeleteRows=false,
-            AllowUserToResizeRows=false,BackgroundColor=Subtle,BorderStyle=BorderStyle.None,
-            AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.AllCells,SelectionMode=DataGridViewSelectionMode.FullRowSelect,
-            ColumnHeadersHeight=37, EnableHeadersVisualStyles=false,
-            ColumnHeadersDefaultCellStyle=new DataGridViewCellStyle{BackColor=Subtle,ForeColor=Ink,Font=Strong},
-            DefaultCellStyle=new DataGridViewCellStyle{BackColor=Surface,ForeColor=Ink,Font=Body,Padding=new Padding(4,5,4,5),
-                WrapMode=DataGridViewTriState.True,SelectionBackColor=Selection,SelectionForeColor=SelectionInk}
-        };
-        grid.SetBounds(22,91,846,345);
-        grid.Columns.Add("type","Изменение");grid.Columns[0].Width=142;
-        grid.Columns.Add("code","Обозначение");grid.Columns[1].Width=183;
-        grid.Columns.Add("name","Наименование");grid.Columns[2].Width=178;
-        grid.Columns.Add("note","Подробности");grid.Columns[3].AutoSizeMode=DataGridViewAutoSizeColumnMode.Fill;
-        form.Controls.Add(grid);
-        foreach(var change in changes)
-        {
-            var row=grid.Rows[grid.Rows.Add(change.Label,change.Entry.Code,change.Entry.Name,change.Details)];
-            Color ink=change.Type switch
+            AccessibleName = "Изменения в составе изделия",
+            ReadOnly = true, RowHeadersVisible = false, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
+            AllowUserToResizeRows = false, MultiSelect = false, BackgroundColor = Surface, GridColor = Border,
+            BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+            ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
+            DefaultCellStyle = new DataGridViewCellStyle
             {
-                AssemblyVersion.Kind.Added=>Color.SeaGreen,AssemblyVersion.Kind.Removed=>Color.IndianRed,
-                AssemblyVersion.Kind.Quantity=>Color.DodgerBlue,_=>Color.DarkOrange
+                BackColor = Surface, ForeColor = Ink, Font = Body, Padding = new Padding(form.Dp(4), form.Dp(5), form.Dp(4), form.Dp(5)),
+                WrapMode = DataGridViewTriState.True, SelectionBackColor = SelectedRow, SelectionForeColor = SelectedInk
+            }
+        };
+        grid.ColumnHeadersDefaultCellStyle.Padding = grid.DefaultCellStyle.Padding;
+        grid.SetBounds(22, 91, 846, 345);
+        grid.Columns.Add("type", "Изменение"); grid.Columns[0].Width = 142;
+        grid.Columns.Add("code", "Обозначение"); grid.Columns[1].Width = 183;
+        grid.Columns.Add("name", "Наименование"); grid.Columns[2].Width = 178;
+        grid.Columns.Add("note", "Подробности"); grid.Columns[3].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+        form.Controls.Add(grid);
+        foreach (var change in changes)
+        {
+            var row = grid.Rows[grid.Rows.Add(change.Label, change.Entry.Code, change.Entry.Name, change.Details)];
+            var style = row.Cells[0].Style;
+            style.Font = Strong;
+            style.ForeColor = SystemInformation.HighContrast ? Ink : change.Type switch
+            {
+                AssemblyVersion.Kind.Added => Positive,
+                AssemblyVersion.Kind.Removed => Error,
+                AssemblyVersion.Kind.Quantity => Blue,
+                _ => Warning
             };
-            row.Cells[0].Style.BackColor=Blend(Surface,ink,.25f);
-            row.Cells[0].Style.Font=Strong;
         }
+        grid.SizeContent();
         grid.ClearSelection();
-        Caption(form,changes.Count==0 ? "Изменений нет. Состав, геометрия и настройки совпадают." :
-            "Для изменений берётся новое общее количество. Ранее выгруженные файлы остаются в папке.",444,Small,33);
-        Button(form,"Выгрузить только изменения",327,262,DialogResult.Yes,true).Enabled=available>0;
-        Button(form,"Выгрузить всё",599,146,DialogResult.OK);
-        form.CancelButton=Button(form,"Закрыть",755,112,DialogResult.Cancel);
-        form.ActiveControl=(Control)form.CancelButton;
-        return ScaleWindow(form).ShowDialog(owner);
+        Caption(form, changes.Count == 0 ? "Изменений нет. Состав, геометрия и настройки совпадают." :
+            "Для изменений берётся новое общее количество. Ранее выгруженные файлы остаются в папке.", 444, Small, 33);
+        Button(form, "Выгрузить только изменения", 327, 262, DialogResult.Yes, true).Enabled = available > 0;
+        Button(form, "Выгрузить всё", 599, 146, DialogResult.OK);
+        form.CancelButton = Button(form, "Закрыть", 755, 112, DialogResult.Cancel);
+        form.ActiveControl = (Control)form.CancelButton;
+        return ScaleWindow(form);
     }
 }

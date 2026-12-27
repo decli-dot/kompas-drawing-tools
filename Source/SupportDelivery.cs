@@ -110,7 +110,7 @@ internal static class SupportDelivery
         {
             ["_url"] = ReleaseUpdates.ProjectUrl,
             ["_subject"] = SupportMail.Subject(area),
-            ["name"] = "KOMPAS Drawing Tools",
+            ["name"] = Program.ProductName,
             ["message"] = SupportMail.BodyText(area, description)
         };
         if (!upload)

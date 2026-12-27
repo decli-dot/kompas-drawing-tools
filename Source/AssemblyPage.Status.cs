@@ -17,7 +17,19 @@ internal sealed partial class AssemblyPage
     private readonly Dictionary<ComponentRow, ReviewIssue[]> operationIssues = new();
     private readonly Dictionary<ComponentRow, ReviewIssue[]> partIssues = new();
     private readonly Dictionary<ComponentRow, string> sizeErrors = new();
-    private readonly LinkLabel errorLink = new(), warningLink = new(), recommendationLink = new();
+
+    // A disabled native LinkLabel draws embossed system text, unreadable on dark panels.
+    private sealed class IssueCounter : LinkLabel
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Enabled) { base.OnPaint(e); return; }
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Disabled,
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    private readonly IssueCounter errorLink = new(), warningLink = new(), recommendationLink = new();
     private bool showCounts, splitCounts;
     private IssueLevel? issueFilter;
     private bool FilteringIssues => issueFilter.HasValue || onlyIssues.Checked;

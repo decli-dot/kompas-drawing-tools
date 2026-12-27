@@ -15,7 +15,16 @@ internal static partial class Program
 {
     private static void CheckSupportAndTemplates()
     {
-        using var about = new AboutDialog(SupportPage.Drawing);
+        using var about = new AboutDialog(SupportPage.Drawing) { Opacity = 0, ShowInTaskbar = false };
+        about.Show();
+        var title = Descendants(about).OfType<Label>().Single(c => c.Text == ExpectedProduct);
+        Check(title.Visible && title.Width >= title.PreferredWidth && title.Height >= title.PreferredHeight,
+            "Full product name in About");
+        about.Hide();
+        Check(SupportMail.Subject("Раскрой") == $"Ошибка в {ExpectedProduct} {SupportMail.Version} — Раскрой" &&
+            SupportMail.BodyText("Раскрой", "Тест").StartsWith(ExpectedProduct + " " + SupportMail.Version, StringComparison.Ordinal) &&
+            DrawingDiagnostics.Report("Тест").StartsWith(ExpectedProduct + " " + SupportMail.Version, StringComparison.Ordinal),
+            "Product and version in support messages and diagnostics");
         Check(Descendants(about).Any(c=>c.Text.Contains("Павел П.")) &&
             Descendants(about).Any(c=>c.Text == "varlocksremkoy@gmail.com") &&
             Descendants(about).Any(c=>c.Text.Contains(ReleaseUpdates.Installed.ToString(3))), "Author, contact and version");
@@ -243,7 +252,7 @@ internal static partial class Program
         var fields = handler.Body.Split('&').Select(pair => pair.Split('='))
             .ToDictionary(parts => parts[0], parts => WebUtility.UrlDecode(parts[1]));
         Check(fields.Count == 4 && fields["message"] == SupportMail.BodyText("Раскрой", message) &&
-            fields["_url"] == ReleaseUpdates.ProjectUrl && fields["name"] == "KOMPAS Drawing Tools" &&
+            fields["_url"] == ReleaseUpdates.ProjectUrl && fields["name"] == ExpectedProduct &&
             fields["_subject"] == SupportMail.Subject("Раскрой"), "Report field allowlist, Unicode and escaping");
         Check(Response("{\"success\":true}") == ReportStatus.Accepted &&
             Response("{\"success\":\"false\",\"message\":\"This form needs Activation.\"}") == ReportStatus.NeedsActivation &&

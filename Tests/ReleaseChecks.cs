@@ -18,6 +18,7 @@ internal static partial class Program
         {
             CheckRuleOutput();
             CheckCatalogUpgrades();
+            CheckCatalogAvailability(dir.FullName);
             CheckPreferenceRecovery(dir.FullName);
             CheckProfileState(dir.FullName);
             CheckLargeCatalog(dir.FullName);
@@ -26,6 +27,30 @@ internal static partial class Program
             Console.WriteLine("PASS: required output, mixed steel, symbols, recovery, profile snapshots, selection and stale forms.");
         }
         finally { dir.Delete(true); }
+    }
+
+    private static void CheckCatalogAvailability(string folder)
+    {
+        var profile = Path.Combine(folder, "fresh");
+        var settings = new PreferencesStore(Path.Combine(profile, "settings.json"));
+        var optional = new CatalogStore(Path.Combine(folder, "absent-catalog.json"));
+        Check(settings.Load(optional).Templates.Count == 0 && settings.ReadCatalog(optional) == null &&
+            !Directory.Exists(profile), "A first launch must not require a personal folder or a shared catalog");
+        var unavailable = new CatalogStore(Path.Combine(folder, "offline", "catalog.json"));
+        try
+        {
+            settings.ReadCatalog(unavailable);
+            throw new InvalidOperationException("An unavailable folder silently enabled personal rules");
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            Check(ex.Message.Contains("Обновить") && !ex.Message.Contains(folder),
+                "Give recovery guidance without exposing a local path");
+        }
+        Directory.CreateDirectory(profile);
+        settings.MarkManaged();
+        Reject(() => settings.ReadCatalog(optional));
+        Console.WriteLine("PASS: first launch, absent optional catalog and unavailable managed catalog");
     }
 
     private static void CheckCatalogUpgrades()

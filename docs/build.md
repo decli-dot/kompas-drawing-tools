@@ -12,6 +12,10 @@ dotnet build .\Source\KompasDrawingTools.csproj -c Release
 
 Для сборки используется .NET SDK 10.0.405 из `global.json`. Допускается более новый патч той же ветки 10.0.4xx. Исполняемый файл появится в `Source\bin\Release\net48\KompasDrawingTools.exe`. Порядок проверки нумерации и контрольные размеры рамки приведены в [AGENTS.md](../AGENTS.md).
 
+## Значок приложения
+
+В репозитории уже есть готовый `Source\DrawingTools.ico`. Если изменился знак в группе `mark` файла [overview.svg](images/overview.svg), запусти из корня проекта `.\Tools\New-AppIcon.ps1` в PowerShell под Windows. Скрипт создаёт значок для EXE и окон приложения по контурам знака на сетке 96 × 96. Проверь мелкие размеры 16 и 32 пикселя и окно «О программе» при 100 % и 200 %.
+
 ## Сборка и проверка выпуска
 
 Обычная проверка без записи в КОМПАС запускается командой `dotnet build .\Tests\KompasDrawingTools.Checks.csproj -c Release -t:BuildDistribution`. Для подготовки релиза запусти один экземпляр КОМПАС-3D v23 с обычным оформлением первого листа и выполни из корня репозитория в PowerShell следующую команду.

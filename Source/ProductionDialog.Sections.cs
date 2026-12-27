@@ -32,7 +32,7 @@ internal static partial class ProductionDialog
             Minimum=.000001m,Maximum=1000,Value=initial.PlateVolume,TextAlign=HorizontalAlignment.Right};
         FieldAt(form,size,515,165,141);
         Caption(form,"Число пластин округляем вверх по типоразмеру. В деталях и ПДО остаются м³.",201,Small);
-        var preview=new DataGridView
+        var preview=new WorkshopGrid
         {
             AccessibleName="Комплектующие к закупке", ReadOnly=true, RowHeadersVisible=false,
             AllowUserToAddRows=false, AllowUserToDeleteRows=false, AllowUserToResizeRows=false,
@@ -45,9 +45,9 @@ internal static partial class ProductionDialog
             },
             DefaultCellStyle=new DataGridViewCellStyle
             {
-                BackColor=Surface, ForeColor=Ink, SelectionBackColor=SelectedRow, SelectionForeColor=SelectedInk
-            },
-            AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.AllCells
+                BackColor=Surface, ForeColor=Ink, SelectionBackColor=SelectedRow, SelectionForeColor=SelectedInk,
+                WrapMode=DataGridViewTriState.True
+            }
         };
         preview.SetBounds(22,238,634,219);
         preview.Columns.Add("name","Наименование");
@@ -69,6 +69,7 @@ internal static partial class ProductionDialog
         {
             plates.Enabled=materials.Checked;
             size.Enabled=plates.Enabled && plates.Checked;
+            preview.AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.None;
             preview.Rows.Clear();
             var selected=Selection();
             foreach (var group in selected.Components(rows,volume))
@@ -80,6 +81,7 @@ internal static partial class ProductionDialog
             }
             if (preview.Rows.Count==0)
                 preview.Rows.Add(selected.HasSupplies ? "В выбранных разделах нет позиций" : "Выберите разделы комплектующих");
+            preview.SizeContent();
             preview.ClearSelection();
         }
         foreach (var check in new[]{standard,other,materials,plates}) check.CheckedChanged+=(_,_)=>Update();

@@ -238,7 +238,7 @@ def main():
         raise ValueError("Письмо превышает допустимый размер.")
     raw = base64.urlsafe_b64decode(source.read_bytes().strip() + b"===")
     message = email.message_from_bytes(raw, policy=email.policy.default)
-    if not str(message["Subject"]).startswith("Ошибка в KOMPAS Drawing Tools "):
+    if not str(message["Subject"]).startswith(("Ошибка в KOMPAS Engineering Tools ", "Ошибка в KOMPAS Drawing Tools ")):
         raise ValueError("Неожиданная тема письма.")
     if args.plan:
         snapshot = ROOT / (args.message_id + ".rows.json")

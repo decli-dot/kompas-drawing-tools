@@ -17,7 +17,8 @@ internal sealed class AssemblyGrid : WorkshopGrid
     internal int LabelOffset(DataGridViewColumn column) => column.HeaderCell.Tag is string ? GroupHeaderHeight : 0;
     internal int HeaderPixels(int value) => this.Dp(value);
     internal int CheckHeight => HeaderPixels(27);
-    internal readonly ContextMenuStrip RowMenu = new();
+    internal readonly ContextMenuStrip RowMenu = new() { Renderer = new ChoiceMenuRenderer() };
+    private DataGridViewRow? menuRow;
     internal event Action<string>? CopyFailed;
     internal event Action<ComponentNode>? OpenModelRequested;
 
@@ -42,6 +43,58 @@ internal sealed class AssemblyGrid : WorkshopGrid
         RowMenu.Items.Add(new ToolStripMenuItem("Копировать строку", null, (_, _) => CopyText(true))
             { ShortcutKeyDisplayString = "Ctrl+Shift+C" });
         RowMenu.Items.Add(copyMark);
+    }
+
+    // Each attached Visible change forces WinForms to recompute the scrolling range.
+    // For large changes update the same unbound rows off the grid, in their sorted order.
+    internal void SetVisibility(List<(DataGridViewRow Row, bool Visible)> changed)
+    {
+        if (changed.Count < 64)
+        {
+            foreach (var change in changed) change.Row.Visible = change.Visible;
+            return;
+        }
+        var sizing = AutoSizeRowsMode;
+        var rows = Rows.Cast<DataGridViewRow>().ToArray();
+        var current = CurrentCell;
+        int left = HorizontalScrollingOffset;
+        try
+        {
+            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
+            Rows.Clear();
+            foreach (var change in changed) change.Row.Visible = change.Visible;
+            Rows.AddRange(rows);
+            if (current?.Visible == true) CurrentCell = current;
+            HorizontalScrollingOffset = left;
+        }
+        finally { AutoSizeRowsMode = sizing; }
+    }
+
+    internal void GoToPosition(DataGridViewRow row)
+    {
+        CurrentCell = row.Cells["name"];
+        RevealPosition();
+    }
+
+    // WinForms scrolls to the cell before wrapping the newly displayed rows.
+    // When they grow, the destination can end up below the viewport again.
+    internal void RevealPosition()
+    {
+        if (AutoSizeRowsMode != DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders ||
+            !Visible || CurrentRow is not { Visible: true, Frozen: false } row ||
+            Height <= ColumnHeadersHeight) return;
+        int first;
+        do
+        {
+            first = FirstDisplayedScrollingRowIndex;
+            if (first == row.Index) return;
+            // DisplayedCells calculates heights on WM_PAINT. Flush just this grid,
+            // then advance only if the selected position still lies below the edge.
+            Update();
+            int bottom = ClientSize.Height - (HorizontalScrollBar.Visible ? HorizontalScrollBar.Height : 0);
+            if (row.Displayed && GetRowDisplayRectangle(row.Index, false).Bottom <= bottom) return;
+            FirstDisplayedScrollingRowIndex = row.Index;
+        } while (FirstDisplayedScrollingRowIndex > first);
     }
 
     private void OpenCurrentModel()
@@ -137,6 +190,21 @@ internal sealed class AssemblyGrid : WorkshopGrid
         base.OnScroll(e);
         if (GroupHeaderHeight != 0 && e.ScrollOrientation == ScrollOrientation.HorizontalScroll)
             Invalidate(new Rectangle(0, 0, Width, ColumnHeadersHeight));
+    }
+
+    // Each row with a ContextMenuStrip subscribes to its Disposed event. Rows.Clear()
+    // alone would keep every former composition alive for the lifetime of the grid.
+    // Right-click selects its row before WinForms looks up the context menu.
+    protected override void OnCurrentCellChanged(EventArgs e)
+    {
+        var current = CurrentRow;
+        if (menuRow != current)
+        {
+            if (menuRow != null) menuRow.ContextMenuStrip = null;
+            menuRow = current;
+            if (current != null) current.ContextMenuStrip = RowMenu;
+        }
+        base.OnCurrentCellChanged(e);
     }
 
     protected override void OnCellMouseDown(DataGridViewCellMouseEventArgs e)

@@ -11,9 +11,22 @@ internal class WorkshopGrid : DataGridView
     internal WorkshopGrid()
     {
         DoubleBuffered = true;
+        EnableHeadersVisualStyles = false;
+        ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+        {
+            BackColor = InterfaceStyle.Subtle, ForeColor = InterfaceStyle.Ink, Font = InterfaceStyle.Strong,
+            SelectionBackColor = InterfaceStyle.Subtle, SelectionForeColor = InterfaceStyle.Ink,
+            WrapMode = DataGridViewTriState.True
+        };
         InterfaceStyle.ThemeScrollBar(VerticalScrollBar);
         InterfaceStyle.ThemeScrollBar(HorizontalScrollBar);
     }
+
+    // AllCells recomputes the height of every off-screen row for each width change.
+    // Keep exact eager measurement for short lists and wrap larger lists as they scroll.
+    internal void SizeContent() => AutoSizeRowsMode = Rows.Count <= 100
+        ? DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders
+        : DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders;
 
     protected override void OnPaint(PaintEventArgs e)
     {
