@@ -1355,6 +1355,7 @@ internal static partial class Program
                 int marks = Math.Max(0, records.Count(s => s == "MARKING") - 1);
                 int centers = Math.Max(0, records.Count(s => s == "HOLE_CENTERS") - 1);
                 int chamfers = Math.Max(0, records.Count(s => s == CuttingDxf.ChamferLayer) - 1);
+                int engraving = Math.Max(0, records.Count(s => s == CuttingDxf.EngravingLayer) - 1);
                 bool native = file.Extension == ".frw";
                 Check(!records.Contains("TEXT") && !records.Contains("MTEXT") &&
                     (bends == 0 ? labels == 0 : !requireBendLabels || labels > 8 * bends), "Missing bend arrows or text splines");
@@ -1390,7 +1391,7 @@ internal static partial class Program
                             if (role == 2) thinCount++;
                         }
                     }
-                    Check(found == bends && thinCount == labels + marks + centers + chamfers, "Changed bend lines or thin geometry in " + file.Name);
+                    Check(found == bends && thinCount == labels + marks + centers + chamfers + engraving, "Changed bend lines or thin geometry in " + file.Name);
                 }
                 finally
                 {

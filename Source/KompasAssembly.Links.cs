@@ -144,7 +144,12 @@ internal sealed partial class KompasAssembly
         catch (Exception ex) { failure = (failure + " " + ex.Message).Trim(); }
         if (failure != null)
             return (updated, failure + " Возможны частичные изменения. Проверьте сборку в КОМПАСе перед сохранением.", true);
-        return (updated, $"Восстановлено файловых связей · {choices.Count}. Вхождений · {affected.Count}. " +
-            "Проверьте сборку и сохраните её в КОМПАСе.", false);
+        int blanks=updated!.Rows.Where(r=>r.CanDxf || r.CanIges).Sum(r=>r.Quantity)-
+            snapshot.Complete.Rows.Where(r=>r.CanDxf || r.CanIges).Sum(r=>r.Quantity);
+        int missing=updated.Rows.Count(r=>r.MissingLink);
+        return (updated,$"Восстановлено файловых связей · {choices.Count}. Вхождений · {affected.Count}. "+
+            (blanks>0 ? $"Дополнительно доступны для выгрузки · {blanks} шт. " : "")+
+            (missing>0 ? $"Позиций без связи · {missing}. " : "")+
+            "Проверьте и сохраните сборку в КОМПАСе, обновите состав и пересчитайте заготовки.",false);
     }
 }

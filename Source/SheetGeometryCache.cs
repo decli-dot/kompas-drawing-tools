@@ -35,7 +35,7 @@ internal sealed class SheetGeometryCache
                 (c.Points.Length + c.Knots.Length + c.Weights.Length)) +
                 (result.Solid is PreviewMesh mesh ? 48L * mesh.Points.Count + 12L * mesh.Indices.Count : 0);
         }
-        internal bool Current => version==AssemblyGeometryCache.Key(Row);
+        internal bool Current => version==AssemblyGeometryCache.Key(Row) && Result.Preview?.Selection==Row.CutChoice;
     }
 
     internal const ExportOptions ProjectionFlags = ExportOptions.BendAngles | ExportOptions.RightAngles |

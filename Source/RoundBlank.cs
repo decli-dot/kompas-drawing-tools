@@ -28,7 +28,7 @@ internal sealed class RoundBlank
     }
 
     private const double Eps=.00001;
-    internal readonly double Depth, Diameter;
+    internal readonly double Depth, Diameter, Bore;
     internal readonly int Chamfers, Openings;
     internal readonly bool Stepped;
     internal readonly SolidProfile Profile;
@@ -40,8 +40,12 @@ internal sealed class RoundBlank
     internal string SizeAndCuts => $"Ø{ProductMaterial.Mm(Diameter)} × {ProductMaterial.Mm(Depth)} мм · отверстий {Openings}" +
         (Chamfers!=0 ? $" · без фасок ({Chamfers})" : "");
 
-    private RoundBlank(double depth, double diameter, int chamfers, int holes, bool stepped, SolidProfile profile) =>
-        (Depth,Diameter,Chamfers,Openings,Stepped,Profile)=(depth,diameter,chamfers,holes,stepped,profile);
+    private RoundBlank(double depth, double diameter, double bore, int chamfers, int holes, bool stepped, SolidProfile profile) =>
+        (Depth,Diameter,Bore,Chamfers,Openings,Stepped,Profile)=(depth,diameter,bore,chamfers,holes,stepped,profile);
+
+    // Geometric limits for a stock choice, without an assumed allowance.
+    internal string Limits => "По модели Ø"+ProductMaterial.Mm(Diameter)+" × "+ProductMaterial.Mm(Depth)+" мм"+
+        (Bore>0 ? " · отверстие Ø"+ProductMaterial.Mm(Bore)+" мм" : " · без сквозного отверстия");
 
     // Slice at every change of radius. The sum of signed frusta must match
     // the original B-rep volume BEFORE any machining allowance is restored.
@@ -113,7 +117,7 @@ internal sealed class RoundBlank
             profile.Circle((hole.X,hole.Y),r);
         }
         if (!profile.Flat.Closed) return null;
-        return new RoundBlank(depth,outer*2,cones,openings.Count+(bore>0 ? 1 : 0),levels.Length>2,profile);
+        return new RoundBlank(depth,outer*2,bore*2,cones,openings.Count+(bore>0 ? 1 : 0),levels.Length>2,profile);
 
         // In a radial section each concentric pair after the outside bounds
         // an annular void. An unpaired innermost wall is the central bore.

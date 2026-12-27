@@ -16,10 +16,14 @@ internal static class BlankIcons
         BlankKind.BentSheet=>"Гнутый лист",
         BlankKind.ProfileTube=>"Профильная труба",
         BlankKind.RoundTube=>"Круглая труба",
+        BlankKind.Beam=>"Двутавр",
         BlankKind.RoundBar=>"Круг",
         BlankKind.Shell=>"Обечайка",
         BlankKind.Billet=>"Изделие-заготовка",
         BlankKind.Part=>"Деталь без выгрузки DXF и IGES",
+        BlankKind.SealProfile=>"Уплотнительный профиль",
+        BlankKind.Print3D=>"3D-печать по ТТ",
+        BlankKind.ReadyPart=>"Готовая деталь",
         BlankKind.Hose=>"Рукав / шланг",
         BlankKind.Insulation=>"Утеплитель",
         BlankKind.Bolt=>"Болт / винт",
@@ -42,7 +46,7 @@ internal static class BlankIcons
         Color ink=SystemInformation.HighContrast ? (selected ? SelectedInk : Ink) : kind switch
         {
             BlankKind.BentSheet or BlankKind.Insulation => Warning,
-            BlankKind.ProfileTube or BlankKind.Hose => Positive,
+            BlankKind.ProfileTube or BlankKind.Hose or BlankKind.Beam => Positive,
             BlankKind.RoundTube or BlankKind.Elbow or BlankKind.Tee or BlankKind.Coupling
                 or BlankKind.Pump or BlankKind.Camlock => Tube,
             BlankKind.RoundBar or BlankKind.Bolt or BlankKind.Rivet or BlankKind.Washer or BlankKind.Nut => Violet,
@@ -84,6 +88,23 @@ internal static class BlankIcons
             }
             switch (kind)
             {
+                case BlankKind.Print3D:
+                    Facet(face,new(10,3),new(22,3),new(22,10),new(16,15),new(10,10));
+                    g.DrawLine(edge,16,15,16,18);
+                    for (int y=20;y<=26;y+=3) g.DrawLine(edge,7,y,25,y);
+                    g.DrawLine(edge,3,29,29,29);
+                    break;
+                case BlankKind.SealProfile:
+                    Oval(wall,2,7,28,19);
+                    Oval(bore,7,11,18,10);
+                    g.DrawArc(edge,2,5,28,18,12,156);
+                    break;
+                case BlankKind.ReadyPart:
+                    Facet(wall,new(4,10),new(16,16),new(16,29),new(4,23));
+                    Facet(wall,new(16,16),new(28,10),new(28,23),new(16,29));
+                    Facet(face,new(4,10),new(16,4),new(28,10),new(16,16));
+                    g.DrawLines(edge,new Point[]{new(10,7),new(22,13),new(22,18)});
+                    break;
                 case BlankKind.Part:
                     // A single step with a bore. All exposed edges use the same 2:1 slope.
                     Facet(wall,new(2,9),new(12,14),new(12,20),new(18,23),new(18,29),new(2,21));
@@ -327,6 +348,16 @@ internal static class BlankIcons
                         g.FillPath(face,end);
                         g.DrawPath(edge,end);
                     }
+                    break;
+                case BlankKind.Beam:
+                    Facet(wall,new(2,9),new(12,3),new(30,3),new(30,7),new(23,7),new(23,18),new(30,18),
+                        new(30,22),new(20,28),new(2,28),new(2,24),new(9,20),new(9,13),new(2,13));
+                    Facet(face,new(2,9),new(20,9),new(20,13),new(13,13),new(13,24),new(20,24),new(20,28),
+                        new(2,28),new(2,24),new(9,24),new(9,13),new(2,13));
+                    g.DrawLine(edge,20,9,30,3);
+                    g.DrawLine(edge,20,13,30,7);
+                    g.DrawLine(edge,20,24,30,18);
+                    g.DrawLine(edge,13,24,23,18);
                     break;
                 case BlankKind.ProfileTube:
                     using (var tube=new GraphicsPath())

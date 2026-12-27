@@ -16,10 +16,10 @@ internal sealed partial class SheetEdits
     // Keep a separate history per cutting profile. Marking and bend labels
     // can be regenerated without changing any placement.
     private const ExportOptions ShapeOptions = ExportOptions.Allowance | ExportOptions.MaxThickness | ExportOptions.RemoveChamfers;
-    private readonly HashSet<(ComponentRow Row, ExportOptions Shape)> rows;
+    private readonly HashSet<(ComponentRow Row, ExportOptions Shape, string? Choice)> rows;
 
-    private static IEnumerable<(ComponentRow Row, ExportOptions Shape)> Blanks(IEnumerable<ProductionItem> items) =>
-        items.Where(i=>i.Row.CanDxf).Select(i=>(i.Row,i.LayoutOptions & ShapeOptions));
+    private static IEnumerable<(ComponentRow Row, ExportOptions Shape, string? Choice)> Blanks(IEnumerable<ProductionItem> items) =>
+        items.Where(i=>i.Row.CanDxf).Select(i=>(i.Row,i.LayoutOptions & ShapeOptions,i.Row.CutChoice?.Key));
 
     // Keep the original sheet id apart from the visible number. Removing
     // an empty sheet renumbers subsequent sheets, undo restores their ids.
@@ -49,9 +49,11 @@ internal sealed partial class SheetEdits
         AllowCutouts=plan.UseCutouts;
         groups=plan.Groups.ToArray();
         sheets=groups.SelectMany(g=>g.Boards.Select(b=>(g,b))).ToArray();
-        rows=new HashSet<(ComponentRow,ExportOptions)>(Blanks(SheetLayoutFile.Positions(groups,plan)));
+        rows=new HashSet<(ComponentRow,ExportOptions,string?)>(Blanks(SheetLayoutFile.Positions(groups,plan)));
         history.Add(new Change { State=sheets.Select((s,i)=>(i,s.Original)).ToArray() });
     }
+
+    internal bool Includes(ComponentRow row) => rows.Any(entry=>entry.Row==row);
 
     internal bool Matches(IEnumerable<ProductionItem> items,ProductionOptions options) =>
         plan.Gap==options.SheetGap && plan.UseCutouts==options.UseCutouts &&

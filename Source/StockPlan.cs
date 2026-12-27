@@ -80,7 +80,31 @@ internal sealed class StockPlan
     internal int Nested => Groups.Sum(g=>g.Boards.Sum(b=>b.Parts.Count(p=>p.Host!=null)));
     internal bool HasCutouts => UseCutouts || Nested>0;
     internal int Bars => Groups.Sum(g=>g.Bars.Count);
-    internal int Missed => Notes.Where(n=>n.Omitted).Sum(n=>n.Item.Row.Quantity);
+    internal bool HasBeams => input.Any(i=>i.CuttingRow.Spec.Beam);
+    internal string BarsTitle => HasBeams ? "Хлысты" : "Трубы";
+    internal int Missed => Notes.Where(n=>n.Omitted && !n.Item.Row.MissingLink).Sum(n=>n.Item.Row.Quantity);
+    internal readonly int MissingModels;
+    internal static int CountMissingModels(IEnumerable<ProductionItem> items,IEnumerable<ComponentRow>? source=null)
+    {
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int unnamed=0;
+        // A report may select only leaf parts. Keep missing assemblies in the
+        // product warning, without assigning them a made-up quantity of blanks.
+        var rows=items.Select(i=>i.Row);
+        if (source!=null) rows=rows.Concat(source);
+        foreach (var row in rows.Where(r=>r.MissingLink).Distinct())
+        {
+            string path=row.FileName.Split('|')[0];
+            if (path.Length==0) unnamed++;
+            else paths.Add(path);
+        }
+        return paths.Count+unnamed;
+    }
+    internal static string Incomplete(int count) => count==0 ? "" : $"Состав неполный · не найдено моделей {count}";
+    internal int Unclassified => Additional.Where(i=>i.StockKind==BlankKind.Unknown && !i.InPurchase).Sum(i=>i.Row.Quantity);
+    internal int InPurchasedAssembly => Additional.Where(i=>i.InPurchase).Sum(i=>i.Row.Quantity);
+    internal int WithoutKind => Unclassified+InPurchasedAssembly;
+    internal int PendingSeals => Additional.Where(i=>i.StockKind==BlankKind.SealProfile && i.Choice==null).Sum(i=>i.Row.Quantity);
     internal IReadOnlyList<StockNote> ExportNotes(ProductionOptions order,bool standalonePart)
     {
         // A part DXF needs no stock size. Keep the full calculation in the reports and layout log.
@@ -91,6 +115,10 @@ internal sealed class StockPlan
     internal string Summary => (Subset ? "По выбору" : "На изделие") + $" · листов {Sheets} · хлыстов {Bars}" +
         (HasCutouts && Sheets>0 ? $" · в вырезах {Nested} шт." : "") +
         (Missed==0 ? "" : $" · не размещено {Missed} шт.")+
+        (WithoutKind==0 ? "" : $" · вид не определён {WithoutKind} шт.")+
+        (InPurchasedAssembly==0 ? "" : $" (в стандартных и прочих узлах {InPurchasedAssembly}, вне них {Unclassified})")+
+        (PendingSeals==0 ? "" : $" · уточнить поставку уплотнений {PendingSeals} шт.")+
+        (MissingModels==0 ? "" : " · "+Incomplete(MissingModels))+
         (Edits?.Changed==true ? " · ручная правка" : "");
     internal string Parameters => $"Край листа {Edge} мм · зазор {ProductMaterial.Mm(Gap)} мм · пропил между отрезками {ProductMaterial.Mm(Kerf)} мм";
     internal string Details => string.Join(Environment.NewLine,new[]{Summary,Parameters,Variant}.Where(s=>s.Length!=0)
@@ -101,6 +129,7 @@ internal sealed class StockPlan
     {
         input=items.ToArray();
         sourceRows=source.ToArray();
+        MissingModels=CountMissingModels(input,sourceRows);
         Variant=sourceRows.FirstOrDefault(r=>r.Kind==ComponentKind.Product)?.Variant ?? "";
         (Subset, Volume, Gap, Kerf) = (options.Subset,options.Volume,options.SheetGap,options.Kerf);
         UseCutouts=options.UseCutouts;
@@ -140,19 +169,41 @@ internal sealed class StockPlan
         {
             token.ThrowIfCancellationRequested();
             var row=item.CuttingRow;
+            if (row.MissingLink)
+            {
+                Skip("Потеряна связь. Выполните «Восстановить связи…» и проверьте исполнение");
+                continue;
+            }
             if (row.Purchased || row.Section==SpecificationSection.Materials)
             {
                 plan.Supplies.Add(row);
                 continue;
             }
             if (!row.IsItem) continue;
+            if (row.Problem.Length>0)
+            {
+                Skip(row.Problem);
+                continue;
+            }
+            if (row.SheetIssue.Length>0 && !row.CanDxf)
+            {
+                Skip(row.SheetIssue);
+                continue;
+            }
             if (row.MissingTubeStock.Length!=0)
             {
                 Skip(row.MissingTubeStock);
                 continue;
             }
             var spec=row.Spec;
-            if (!spec.Sheet && !spec.Pipe)
+            if (row.LengthIssue.Length!=0) plan.Notes.Add(new(item,row.LengthIssue,false));
+            if (row.DensityIssue.Length>0) plan.Notes.Add(new(item,row.DensityIssue,false));
+            if (row.BeamIssue.Length>0)
+            {
+                Skip(row.BeamIssue);
+                continue;
+            }
+            if (!spec.Sheet && !spec.BarStock)
             {
                 plan.Additional.Add(item);
                 continue;
@@ -160,16 +211,26 @@ internal sealed class StockPlan
             void Skip(string message) => plan.Notes.Add(new(item,message,true));
             double width=0, length=0;
             string name=Material(row);
-            if (row.Problem.Length!=0)
+            if (row.SourceChanged && !row.ChangeApproved)
             {
-                Skip(row.Problem);
+                Skip(row.Warning);
                 continue;
             }
             if (spec.Sheet)
             {
+                if (item.Layout?.Preview is { } projection && projection.Selection!=row.CutChoice)
+                {
+                    Skip(CutSelection.Stale);
+                    continue;
+                }
+                if (item.Layout?.Preview?.CutIssue is { Length: >0 } cutIssue)
+                {
+                    Skip(cutIssue);
+                    continue;
+                }
                 if (!row.CanDxf || item.Layout?.Preview == null || !item.Area.HasValue)
                 {
-                    Skip(row.FlatIssue != "" ? row.FlatIssue : "Нет замкнутой развёртки для раскроя");
+                    Skip(item.SheetFailure);
                     continue;
                 }
                 var size=spec.SheetSize;
@@ -188,7 +249,7 @@ internal sealed class StockPlan
                 {
                     if (!formats.TryGetValue(spec.StockKey,out var known) || known.Length!=1)
                     {
-                        plan.Notes.Add(new(item,"Не задан однозначный формат листа. Откройте «Раскрой → Габариты листа».",
+                        plan.Notes.Add(new(item,"Не задан однозначный формат листа · "+spec.ShortName+". Откройте «Раскрой → Габариты листа».",
                             true,missingSheetFormat:true));
                         continue;
                     }
@@ -206,9 +267,9 @@ internal sealed class StockPlan
             }
             else
             {
-                if (!row.CanIges || !(item.Millimeters is double mm) || !(mm>0) || spec.Stock=="Труба")
+                if ((!row.CanIges && row.Beam==null) || !(item.Millimeters is double mm) || !(mm>0) || spec.Stock=="Труба")
                 {
-                    Skip("Не определены сечение или длина трубы");
+                    Skip(spec.Beam ? "Не определены сечение или длина двутавра" : "Не определены сечение или длина трубы");
                     continue;
                 }
                 if (mm>12000)

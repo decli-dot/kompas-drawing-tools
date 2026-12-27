@@ -24,7 +24,7 @@ internal sealed partial class AssemblyPage
         if (!search.Found && (automatic || search.Links.Count == 0))
         {
             if (search.Links.Count > 0)
-                Message("В папке сборки не найдены модели для восстановления. " +
+                Message($"Не найдено файлов по связям · {search.Links.Count}. Верните недостающие модели в папку комплекта и повторите поиск. " +
                     (search.Skipped > 0 ? $"Недоступно при поиске · {search.Skipped}." : ""));
             else if (!automatic) Message("Нет потерянных связей с файлами моделей.");
             if (automatic) OfferSetup(data);

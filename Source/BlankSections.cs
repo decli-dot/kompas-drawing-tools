@@ -21,6 +21,10 @@ internal sealed class BlankSections
         (AllStock,Standard,Other,Materials,Plates,PlateVolume)=(allStock,standard,other,materials,plates,plateVolume);
     }
 
+    internal static string EmptyHint(bool hasItems) => hasItems
+        ? "В ведомости нет металла. В «Разделах» включите «Добавить изделия-заготовки и остальные детали»."
+        : "В составе нет изготавливаемых деталей. Выберите разделы комплектующих.";
+
     internal bool Includes(BlankReportRow row) => AllStock || row.Metal;
     internal bool Includes(SpecificationSection section) => section switch
     {

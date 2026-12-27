@@ -60,6 +60,8 @@ internal sealed class SolidProfile
     private static bool Near(double actual, double expected) =>
         Math.Abs(actual - expected) <= Math.Max(1e-6, Math.Abs(expected) * 1e-7);
 
+    internal const string VolumeMismatch = "Объём тела не подтверждает постоянную толщину";
+
     internal string Check(SolidProfile back, double frontArea, double backArea, double depth, double? m3,
         double? singlePartM3 = null)
     {
@@ -74,7 +76,7 @@ internal sealed class SolidProfile
         double expected = frontArea * depth;
         if (m3 is not (> 0 and < double.PositiveInfinity) ||
             !Near(m3.Value * 1e9, expected) && !(singlePartM3 is double part && Near(part * 1e9, expected)))
-            return "Объём тела не подтверждает постоянную толщину";
+            return VolumeMismatch;
         return "";
     }
 }

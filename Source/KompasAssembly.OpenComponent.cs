@@ -23,7 +23,7 @@ internal sealed partial class KompasAssembly
     // An inspection changes the active CAD tab, but must not replace the
     // composition, clear its selections or use a temporary export copy.
     internal (bool Away, string Message, string Warning, int Frame) OpenComponent(
-        AssemblyComposition data, ComponentNode node, CancellationToken token, bool rebuild=false)
+        AssemblyComposition data, ComponentNode node, CancellationToken token, bool rebuild=false,Func<bool>? confirmChanged=null)
     {
         token.ThrowIfCancellationRequested();
         var owner = node.ModelOwner;
@@ -34,7 +34,7 @@ internal sealed partial class KompasAssembly
         using var root = LoadedProduct(docs, data);
         if (rebuild)
         {
-            if (node!=owner || !row.CanRebuild || !root.GetBool("Active") ||
+            if (node!=owner || !data.AllowsRebuild(node) || !root.GetBool("Active") ||
                 !File.Exists(path) || File.GetLastWriteTimeUtc(path)!=row.FileTime)
                 throw new UserInputException("Сборка изменилась. Обновите состав перед перестроением.");
             WithCurrentPart(root,data,row,token,null);
@@ -58,23 +58,48 @@ internal sealed partial class KompasAssembly
                 using var model=As(doc,"IKompasDocument3D");
                 using var part=model.RequireObject("TopPart");
                 using var versions=As(part,"IEmbodimentsManager");
-                if (doc.GetBool("ReadOnly") || doc.GetBool("Changed") ||
-                    versions.GetInt("CurrentEmbodimentIndex")!=row.Embodiment)
-                    warning="Проверьте права записи, исполнение и несохранённые изменения. Сборка не перестроена.";
+                using var feature=As(part,"IFeature7");
+                long stamp=Convert.ToInt64(feature.Get<object>("UpdateStamp"));
+                int reference=doc.GetInt("Reference");
+                bool changed=doc.GetBool("Changed");
+                if (doc.GetBool("ReadOnly"))
+                    warning="Сборка открыта только для чтения. Откройте копию комплекта для редактирования и обновите состав.";
+                else if (versions.GetInt("CurrentEmbodimentIndex")!=row.Embodiment)
+                    warning="В файле другое исполнение. Выберите нужное исполнение в КОМПАСе и обновите состав.";
+                else if (changed && confirmChanged?.Invoke()!=true)
+                    warning="Перестроение отменено. В документе есть несохранённые изменения.";
                 else
                 {
+                    // The user can change tabs or edit the CAD model while
+                    // confirming. Consent applies only to the exact state shown.
+                    token.ThrowIfCancellationRequested();
+                    using var active=application.RequireObject("ActiveDocument");
+                    using var now=model.RequireObject("TopPart");
+                    using var state=As(now,"IFeature7");
+                    using var execution=As(now,"IEmbodimentsManager");
+                    if (!active.IsSameObject(doc) || !doc.GetBool("Visible") || doc.GetBool("ReadOnly") ||
+                        !path.Equals(doc.Get<string>("PathName"),StringComparison.OrdinalIgnoreCase) ||
+                        doc.GetInt("Reference")!=reference || changed!=doc.GetBool("Changed") ||
+                        File.GetLastWriteTimeUtc(path)!=row.FileTime || !part.IsSameObject(now) ||
+                        Convert.ToInt64(state.Get<object>("UpdateStamp"))!=stamp ||
+                        execution.GetInt("CurrentEmbodimentIndex")!=row.Embodiment)
+                        throw new UserInputException("Документ изменился. Перестроение отменено. Обновите состав.");
                     bool ok=Convert.ToBoolean(model.Call("RebuildDocument"));
                     using var current=model.RequireObject("TopPart");
                     using var check=As(current,"IFeature7");
-                    if (!ok || !check.GetBool("Valid") || check.GetInt("ObjectError")!=0)
+                    using var selected=As(current,"IEmbodimentsManager");
+                    if (!ok || !check.GetBool("Valid") || check.GetInt("ObjectError")!=0 ||
+                        selected.GetInt("CurrentEmbodimentIndex")!=row.Embodiment)
                         warning="После перестроения остались ошибки. Проверьте дерево модели в КОМПАСе.";
                 }
             }
-            catch (Exception ex) when (ex is COMException or UserInputException)
+            catch (Exception ex) when (ex is COMException or UserInputException && !AssemblyUnavailableException.Shared(ex))
             {
                 warning="Проверьте результат перестроения в КОМПАСе. "+ex.Message;
             }
-            return (!product,"Проверьте и сохраните результат в КОМПАСе, затем обновите состав.",warning,ActiveFrame(doc));
+            string next=product ? "Проверьте и сохраните результат в КОМПАСе, затем обновите состав." :
+                "Проверьте и сохраните подсборку. Вернитесь к головной сборке, перестройте её и обновите состав.";
+            return (!product,warning.Length==0 ? next : warning,warning,ActiveFrame(doc));
         }
         if (!product || node.Item.Kind == ComponentKind.Body)
         {

@@ -68,7 +68,8 @@ internal sealed partial class SheetEdits
             Items=positions.Select(p=>new Item
             {
                 Id=Id(p.Row),Label=p.Row.Description,Material=p.Row.Material,Thickness=p.Row.ModelThickness,
-                Quantity=p.Row.Quantity,Options=(int)(p.LayoutOptions&Flags),Unfold=p.Row.Unfold,Geometry=Fingerprint(p)
+                Quantity=p.Row.Quantity,Options=(int)(p.LayoutOptions&Flags),Unfold=p.Row.Unfold,Geometry=Fingerprint(p),
+                ReviewedCut=p.Layout?.Preview?.Selection!=null
             }).ToArray(),
             Original=sheets.Select(s=>new Sheet
             {

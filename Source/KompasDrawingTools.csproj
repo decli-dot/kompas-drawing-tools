@@ -15,7 +15,7 @@
     <AssemblyTitle>$(Product)</AssemblyTitle>
     <Deterministic>true</Deterministic>
     <PathMap Condition="'$(Configuration)' == 'Release'">$(MSBuildProjectDirectory)=/_/Source</PathMap>
-    <Version>0.12.0</Version>
+    <Version>0.12.1</Version>
     <Authors>Павел П.</Authors>
     <Company>Павел П.</Company>
   </PropertyGroup>

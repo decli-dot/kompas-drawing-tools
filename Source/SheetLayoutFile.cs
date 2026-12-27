@@ -30,6 +30,7 @@ internal sealed class SheetLayoutFile
         [DataMember] internal int Quantity,Options;
         [DataMember] internal double? Thickness;
         [DataMember] internal bool Unfold;
+        [DataMember(EmitDefaultValue=false)] internal bool ReviewedCut;
     }
 
     [DataContract]
@@ -99,9 +100,11 @@ internal sealed class SheetLayoutFile
     // Curve order and the traversal direction of a straight edge can change
     // when a model is reopened. Include internal holes, arcs and bend axes,
     // even when bounding dimensions are unchanged. Text is regenerated.
-    internal static string Geometry(ProductionItem item)
+    internal static string Geometry(ProductionItem item) =>
+        item.Layout?.Preview is CuttingDxf flat ? Geometry(flat.Geometry) : "";
+
+    internal static string Geometry(IEnumerable<CuttingDxf.Curve> source)
     {
-        if (item.Layout?.Preview is not CuttingDxf flat) return "";
         string Number(double n) => Math.Round(n,6).ToString("0.######",CultureInfo.InvariantCulture);
         string Vector(double[] v) => string.Join(",",v.Select(Number));
         string Curve(CuttingDxf.Curve c)
@@ -114,7 +117,8 @@ internal sealed class SheetLayoutFile
             }
             return string.Join("|",c.Kind,c.Style,points,Vector(c.Weights),Vector(c.Knots));
         }
-        var curves=flat.Geometry.Where(c=>c.Style!=CuttingDxf.Thin).Select(Curve).OrderBy(s=>s,StringComparer.Ordinal);
+        var curves=source.Where(c=>c.Style!=CuttingDxf.Thin || c.Engraving)
+            .Select(c=>c.Engraving ? "E|"+Curve(c) : Curve(c)).OrderBy(s=>s,StringComparer.Ordinal);
         return Hash(Encoding.UTF8.GetBytes(string.Join("\n",curves)));
     }
 
@@ -134,6 +138,8 @@ internal sealed class SheetLayoutFile
             if (matches.Count()!=1)
                 throw new UserInputException(entry.Label+" · деталь не найдена в сборке или её нельзя определить однозначно.");
             var row=matches.Single();
+            if (entry.ReviewedCut && row.CutChoice==null)
+                throw new UserInputException(entry.Label+" · подтвердите обработку в «Раскрой → Контуры реза» и снова откройте раскрой.");
             if (!row.CanDxf) throw new UserInputException(entry.Label+" · "+row.BlankHint);
             if (((ExportOptions)entry.Options & (ExportOptions.MaxThickness|ExportOptions.RemoveChamfers))!=row.Preparation)
                 throw new UserInputException(entry.Label+" · изменился способ подготовки заготовки.");

@@ -63,6 +63,21 @@ internal static partial class Program
         Expect(End(0,0,0,30,true),End(1542.7,.3,.4,30,true),1555,true);
         Expect(End(0,0,0,30,true),End(12,0,0,30,true),12,false);
         var flat=End(0,0,0,30);
+        var sides=new List<double>{50,50,30,30,44,44,24,24}.Select(w=>w*500).ToList();
+        var corners=new List<(double,double)>();
+        string? Identity(ProfileTubeEnd last,double volume=444*500e-9) =>
+            ProfileTubeEnd.StraightKey(tube.Spec,new[]{flat,last},sides,corners,volume);
+        Check(Identity(End(500,0,0,30))!=null && Identity(End(500,.01,0,30))==null &&
+            Identity(End(500,0,0,30),443*500e-9)==null,"A mitre or a missing volume invalidates a straight profile");
+        sides[0]-=1;
+        Check(Identity(End(500,0,0,30))==null,"A machined wall cannot share a simple tube key");
+        sides=new List<double>{38,38,18,18,38,38,18,18}.Select(w=>w*500).ToList();
+        corners=Enumerable.Repeat((6d,Math.PI*6*250),4).Concat(Enumerable.Repeat((3d,Math.PI*3*250),4)).ToList();
+        string? RoundedKey()=>ProfileTubeEnd.StraightKey(tube.Spec,new[]{End(0,0,0,30,true),End(500,0,0,30,true)},
+            sides,corners,(444-(4-Math.PI)*27)*500e-9);
+        Check(RoundedKey()!=null,"Full rounded profile with two plain ends");
+        corners.Add((3,45));
+        Check(RoundedKey()==null,"Additional cylindrical faces invalidate a straight profile");
         var broken=End(500,0,0,30);
         broken.Walls.RemoveAt(0);
         var partial=ProfileTubeEnd.Measure(tube.Spec,new[]{broken,End(0,.5,0,30)});

@@ -61,6 +61,7 @@ internal sealed class ReportView : UserControl
     private bool binding;
     internal event Action<StockPlan,int,int>? EditLayout;
     internal event Action? SetFormats;
+    internal event Action? ChooseStock;
 
     internal ReportView(ProductionReports reports,ProductionOptions? options=null)
     {
@@ -100,7 +101,8 @@ internal sealed class ReportView : UserControl
         tips.SetToolTip(sections,"Состав ведомости и предпросмотр комплектующих для Excel");
         sections.Click+=(_,_)=>
         {
-            var selected=ProductionDialog.ChooseSections(this,settings.Sections,data.Plan.Supplies,data.Plan.Volume);
+            var selected=ProductionDialog.ChooseSections(this,settings.Sections,
+                data.Plan.Supplies.Concat(data.Lines.Keys.Select(i=>i.CuttingRow)),data.Plan.Volume);
             if (selected!=null) ApplySections(selected);
         };
         Rows(header,0,1);
@@ -254,9 +256,9 @@ internal sealed class ReportView : UserControl
         groups.HorizontalScrollbar=tiny;
         groups.HorizontalExtent=tiny ? this.Dp(215):0;
         side.Padding=new Padding(pad,0,pad,pad);
-        side.RowStyles[0].Height=this.Dp(shortView?40:70);
+        side.RowStyles[0].Height=this.Dp(shortView ? 40 : tiny ? 86 : 70);
         identity.ColumnStyles[0].Width=this.Dp(tiny?30:42);
-        identity.RowStyles[0].Height=shortView?0:this.Dp(24);
+        identity.RowStyles[0].Height=shortView ? 0 : this.Dp(tiny ? 40 : 24);
         position.TextAlign=shortView?ContentAlignment.MiddleLeft:ContentAlignment.TopLeft;
         side.RowStyles[1].Height=picker.Items.Count!=0?this.Dp(40):0;
         side.RowStyles[3].Height=shortView?0:this.Dp(Height<this.Dp(380)?58:82);
@@ -278,7 +280,7 @@ internal sealed class ReportView : UserControl
         edit.Icon=tiny?Symbol.None:Symbol.Pen;
         list.Text=tiny?"Ведомость":$"Ведомость  {numbers.Count}";
         sheets.Text=(small?"Листы":"Раскрой листов")+"  "+data.Sheets.Count;
-        tubes.Text=(small?"Трубы":"Раскрой труб")+"  "+data.Tubes.Count;
+        tubes.Text=(small ? data.Plan.BarsTitle : data.Plan.HasBeams ? "Раскрой хлыстов" : "Раскрой труб")+"  "+data.Tubes.Count;
         edit.Text=board==null ? tiny?"Формат…":"Габариты листа…" : tiny?"Правка…":"Редактор раскроя…";
         foreach (var b in new[]{list,sheets,tubes,edit,sections,reset,formatWarning})
         {
@@ -309,7 +311,8 @@ internal sealed class ReportView : UserControl
             bool many=n>=11 && n<=14 || n%10==0 || n%10>=5;
             unit+=many?"ов":n%10==1?"":"а";
         }
-        string qty=Num(group.Quantity)+" "+unit;
+        string qty=MaterialAmount.Number(group.Quantity,unit)+" "+unit;
+        if (group.ShortTitle!=null) return qty;
         if (group.Missed>0 && !group.Rows.Any(r=>r.Quantity.HasValue)) qty="Вне раскроя";
         return qty+" · "+Kg(group.Mass)+" кг"+(group.Missed>0?" *":"");
     }
@@ -325,7 +328,7 @@ internal sealed class ReportView : UserControl
         var (symbol,color)=data.Groups[e.Index].Title switch
         {
             "Листовой прокат"=>(Symbol.Sheets,Blue),
-            "Трубы"=>(Symbol.Pipe,Tube),
+            "Трубы" or "Двутавры"=>(Symbol.Pipe,Tube),
             "Круг"=>(Symbol.Round,Violet),
             "Стандартные изделия"=>(Symbol.Bolt,Warning),
             "Прочие изделия"=>(Symbol.Assembly,Positive),
@@ -335,7 +338,9 @@ internal sealed class ReportView : UserControl
         WorkshopIcons.Draw(e.Graphics,symbol,new Rectangle(b.X+x,b.Y+(b.Height-icon)/2,icon,icon),contrast?SelectedInk:color);
         var area=new Rectangle(b.X+2*x+icon,b.Y+this.Dp(5),b.Width-x*3-icon,b.Height/2-this.Dp(4));
         var flags=TextFormatFlags.EndEllipsis|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix;
-        TextRenderer.DrawText(e.Graphics,data.Groups[e.Index].Title,this.UiFont(b.Width<this.Dp(230)?Small:Strong),area,contrast?SelectedInk:active?Blue:Ink,flags);
+        var group=data.Groups[e.Index];
+        string title=group.ShortTitle ?? group.Title;
+        TextRenderer.DrawText(e.Graphics,title,this.UiFont(b.Width<this.Dp(230)?Small:Strong),area,contrast?SelectedInk:active?Blue:Ink,flags);
         area.Offset(0,b.Height/2-this.Dp(3));
         TextRenderer.DrawText(e.Graphics,sectionTotals[e.Index],this.UiFont(Small),area,contrast?SelectedInk:Muted,flags);
         if (active)
@@ -405,6 +410,13 @@ internal sealed class ReportView : UserControl
         {
             var cell=row.Cells["detail"];
             cell.ToolTipText=BlankIcons.Caption(blank.Kind)+Environment.NewLine+blank.Detail;
+            var info=blank.Information(data.Plan);
+            if (info.Length!=0)
+            {
+                cell.ToolTipText+=Environment.NewLine+info;
+                if (grid.Columns.Contains("mass")) row.Cells["mass"].ToolTipText=info;
+                if (grid.Columns.Contains("length")) row.Cells["length"].ToolTipText=info;
+            }
             cell.AccessibilityObject.Name=BlankIcons.Caption(blank.Kind)+" · "+blank.Detail;
         }
     }
@@ -446,6 +458,8 @@ internal sealed class ReportView : UserControl
                 grid.CurrentCell=grid[blanks?1:0,Math.Min(row,grid.Rows.Count-1)];
             }
             tips.SetToolTip(heading,heading.Text);
+            if (data.Plan.MissingModels>0)
+                summary.Text=StockPlan.Incomplete(data.Plan.MissingModels)+" · "+summary.Text;
             tips.SetToolTip(summary,summary.Text);
             ResizeReport();
         }
@@ -555,14 +569,27 @@ internal sealed class ReportView : UserControl
                 if (r.Note!="") cell.ToolTipText+=Environment.NewLine+r.Note;
             }
         }
+        else if (group.ShortTitle!=null)
+        {
+            Column("stock","Позиция и материал",43,172);
+            Column("qty","Кол-во, "+group.Unit,14,86,true);
+            Column("info","Сведения",43,225);
+            foreach (var r in group.Rows)
+                Add(r,r.Name,MaterialAmount.Number(r.Quantity,group.Unit),r.Information);
+        }
         else
         {
             Column("stock","Материал и стандарт",47,195);
             Column("format","Формат или длина, мм",22,100);
-            Column("qty",group.Unit=="лист"?"Листы, шт.":group.Unit=="хлыст"?"Хлысты, шт.":"Нужно, шт.",14,80,true);
+            Column("qty",group.Unit=="лист"?"Листы, шт.":group.Unit=="хлыст"?"Хлысты, шт.":"Нужно, "+group.Unit,14,80,true);
             Column("mass","Масса заготовок, кг",17,100,true);
             foreach (var r in group.Rows)
+            {
                 Add(r,r.Name,r.Unplaced==0?r.Format:$"Вне раскроя {r.Unplaced} шт.",Num(r.Quantity),Kg(r.Mass));
+                if (r.Information!="")
+                    foreach (DataGridViewCell cell in grid.Rows[grid.Rows.Count-1].Cells)
+                        cell.ToolTipText+=Environment.NewLine+r.Information;
+            }
         }
         summary.Text=$"Листов {data.Plan.Sheets} · хлыстов {data.Plan.Bars} · "+Weight(data.KnownMass,data.Unknown)+
             (data.Plan.Missed>0?$" · * вне раскроя {data.Plan.Missed} шт.":"");
@@ -583,7 +610,7 @@ internal sealed class ReportView : UserControl
         if (sheet) Column("angle","Угол",10,64,true);
         if (layout==null)
         {
-            summary.Text=sheet?"Нет размещённых листовых заготовок. Проверьте габариты листа.":"Нет размещённых труб.";
+            summary.Text=sheet?"Нет размещённых листовых заготовок. Проверьте габариты листа.":"На хлыстах нет заготовок.";
             return;
         }
         double start=0;
@@ -628,9 +655,10 @@ internal sealed class ReportView : UserControl
         if (page==Page.Pdo) return;
         bool blanks=page==Page.List;
         var line=grid.CurrentRow?.Tag as BlankReportRow;
-        locate.Icon=blanks?Symbol.Arrow:Symbol.Back;
-        locate.Text=blanks?"В раскрой":"К ведомости";
-        locate.Enabled=!blanks || line!=null && data.Locations[line].Count!=0;
+        bool choice=CanChooseStock(line);
+        locate.Icon=choice ? Symbol.None : blanks ? Symbol.Arrow : Symbol.Back;
+        locate.Text=choice ? "Выбрать заготовку…" : blanks ? "В раскрой" : "К ведомости";
+        locate.Enabled=choice || !blanks || line!=null && data.Locations[line].Count!=0;
         if (blanks)
         {
             current=line;
@@ -641,6 +669,8 @@ internal sealed class ReportView : UserControl
         }
         PaintSelection(line);
     }
+
+    internal ComponentRow? SelectedPart => (grid.CurrentRow?.Tag as BlankReportRow)?.Sources.FirstOrDefault()?.Row;
 
     private void PaintSelection(BlankReportRow? line)
     {
@@ -658,20 +688,30 @@ internal sealed class ReportView : UserControl
         drawing.Set(layout,data.Plan.Kerf,selected);
         drawing.Visible=layout!=null;
         empty.Visible=layout==null;
-        empty.Text=line==null?"Нет данных":line.Kind==BlankKind.Billet?"Готовая заготовка · раскрой не требуется":
-            line.Kind==BlankKind.RoundBar?"Круг · токарная обработка":"Вне раскроя";
+        empty.Text=line==null ? (blanks && numbers.Count==0 ? BlankSections.EmptyHint(data.Blanks.Count>0) : "Нет данных") :
+            line.Kind==BlankKind.Billet?"Готовая заготовка · раскрой не требуется":
+            line.Kind==BlankKind.RoundBar?"Круг · токарная обработка":
+            line.Kind is BlankKind.Print3D or BlankKind.SealProfile or BlankKind.ReadyPart ? line.Information(data.Plan) :
+            line.Sources.FirstOrDefault()?.InPurchase==true ? "Уточните поставку узла" : "Вне раскроя";
         if (line!=null && layout==null)
         {
             var problem=data.Plan.Notes.FirstOrDefault(n=>n.Omitted && line.Sources.Contains(n.Item)).Note;
             if (!string.IsNullOrEmpty(problem)) empty.Text+=Environment.NewLine+problem;
+            else if (line.Kind==BlankKind.Unknown) empty.Text=line.Sources[0].StockReason;
         }
         tips.SetToolTip(empty,empty.Text);
         string size=layout==null?"":layout.Bar is { } stock ? $"{stock.Length} мм · остаток {Num((double)stock.Remaining)} мм" :
             layout.Group.Format+" мм";
         meta.Text=line==null?"":(size!=""?size+Environment.NewLine:"")+(blanks ?
             $"{line.Quantity} шт. × {Kg(line.MassKg)} кг"+Environment.NewLine+"Всего   "+Kg(line.Quantity*line.MassKg)+" кг" : line.Material);
-        tips.SetToolTip(meta,meta.Text);
-        tips.SetToolTip(position,type.Text+Environment.NewLine+position.Text+Environment.NewLine+meta.Text);
+        string info=line?.Information(data.Plan) ?? "";
+        if (blanks && line!=null && !line.MassKg.HasValue)
+            meta.Text=$"Количество   {line.Quantity} шт." + (line.LengthMm.HasValue ?
+                Environment.NewLine+"Длина   "+Num(line.LengthMm)+" мм/шт." : Environment.NewLine+"Масса не рассчитана");
+        if (line?.Sources.Any(i=>i.Row.DensityIssue.Length>0)==true) meta.Text="Сверьте плотность материала";
+        tips.SetToolTip(meta,info.Length==0 ? meta.Text : info);
+        tips.SetToolTip(position,type.Text+Environment.NewLine+position.Text+Environment.NewLine+meta.Text+
+            (info.Length>0 ? Environment.NewLine+info : ""));
     }
 
     private void PickLayout()
@@ -693,9 +733,14 @@ internal sealed class ReportView : UserControl
         else grid.CurrentCell=grid[1,index];
     }
 
+    private bool CanChooseStock(BlankReportRow? line) =>
+        ChooseStock!=null && page==Page.List && line!=null && data.Locations[line].Count==0 &&
+        line.Kind!=BlankKind.Print3D && line.Sources.Count==1 && ManualStock.Available(line.Sources[0].Row);
+
     private void Jump()
     {
-        if (page==Page.List && picker.SelectedItem is ReportLayout layout)
+        if (CanChooseStock(grid.CurrentRow?.Tag as BlankReportRow)) ChooseStock?.Invoke();
+        else if (page==Page.List && picker.SelectedItem is ReportLayout layout)
         {
             if (layout.Bar==null) board=layout;else bar=layout;
             ShowPage(layout.Bar==null?Page.Sheets:Page.Tubes,Array.FindIndex(layout.Items,i=>data.Lines[i]==current));

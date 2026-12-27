@@ -68,8 +68,16 @@ internal sealed class ProductionReports
         (KnownMass,Unknown)=Total(Blanks);
         var sheets = new RequirementGroup("Листовой прокат","лист");
         var tubes = new RequirementGroup("Трубы","хлыст");
+        var beams = new RequirementGroup("Двутавры","хлыст");
         var round = new RequirementGroup("Круг","шт.");
         var other = new RequirementGroup("Другие заготовки","шт.");
+        var seals=new RequirementGroup("Уплотнения · уточнить поставку","шт.",shortTitle:"Уплотнения");
+        var cutSeals=new RequirementGroup("Уплотнительные профили","м",shortTitle:"Профиль, м");
+        var printed=new RequirementGroup("3D-печать","шт.",shortTitle:"3D-печать");
+        var ready=new RequirementGroup("Готовые детали","шт.",shortTitle:"Готовые детали");
+        var purchased=new RequirementGroup("Стандартные и прочие узлы · уточнить поставку","шт.",shortTitle:"Внутри узлов");
+        var unknown=new RequirementGroup("Уточнить вид заготовки","шт.",shortTitle:"Без вида");
+        var blocked=new RequirementGroup("Изготовление остановлено","шт.",shortTitle:"Остановлено");
         Groups.AddRange(new[]{sheets,tubes,round});
         var placed = new Dictionary<ProductionItem,int>();
         void Include(ReportLayout layout,Requirement row)
@@ -83,6 +91,11 @@ internal sealed class ProductionReports
                 placed.TryGetValue(item,out int count);
                 placed[item]=count+1;
                 row.Mass+=line.MassKg;
+                if (item.Row.DensityIssue!="") row.AddNotice(item.Row.DensityIssue);
+                if (item.Row.LengthIssue!="") row.AddNotice(item.Row.LengthIssue);
+                if (item.Choice!=null) row.AddNotice(item.Choice.Description);
+                if (item.Row.Beam?.Oblique==true) row.AddNotice("Есть косые торцы. Сверьте припуск по КД");
+                if (item.Row.CuttingTube is { LocalProfile:false }) row.AddNotice("Уточните плотность материала унаследованного профиля");
             }
         }
         foreach (var group in Plan.Groups)
@@ -110,7 +123,7 @@ internal sealed class ProductionReports
                     if (!lengths.TryGetValue(bar.Length,out var need))
                     {
                         lengths[bar.Length]=need=new Requirement(group.Name,bar.Length.ToString(),0);
-                        tubes.Rows.Add(need);
+                        (group.Items[0].CuttingRow.Spec.Beam ? beams : tubes).Rows.Add(need);
                     }
                     need.Quantity++;
                     var layout=new ReportLayout(Tubes.Count+1,group,null,bar);
@@ -131,20 +144,37 @@ internal sealed class ProductionReports
             placed.TryGetValue(item,out int n);
             int rest=item.Row.Quantity-n;
             if (rest<=0) continue;
-            var section=stock.Spec.Sheet ? sheets : stock.Spec.Pipe ? tubes : stock.Spec.RoundBar ? round : other;
+            var omitted=plan.Notes.FirstOrDefault(n=>n.Item==item && n.Omitted).Note;
+            var section=stock.Spec.Sheet ? sheets : stock.Spec.Pipe ? tubes :
+                stock.Spec.Beam ? beams : stock.Spec.RoundBar ? round : pair.Value.Kind switch
+                {
+                    BlankKind.Print3D=>printed,
+                    BlankKind.SealProfile=>pair.Value.LengthMm.HasValue ? cutSeals : seals,
+                    BlankKind.ReadyPart=>ready,
+                    BlankKind.Unknown when !string.IsNullOrEmpty(omitted)=>blocked,
+                    BlankKind.Unknown=>item.InPurchase ? purchased : unknown,
+                    _=>other
+                };
             string material=StockPlan.Material(stock);
+            if (section==printed || section==ready || section==purchased || section==blocked || section==unknown)
+                material=pair.Value.Detail+(material=="" ? "" : " · "+material);
             if (material.Length==0) material="н/д · "+pair.Value.Detail;
             var key=(section,material);
             if (!unplaced.TryGetValue(key,out var need))
             {
-                unplaced[key]=need=new Requirement(material,"",section==sheets || section==tubes ? null : (double?)0);
+                unplaced[key]=need=new Requirement(material,"",section==sheets || section==tubes || section==beams ? null : (double?)0);
                 section.Rows.Add(need);
             }
-            if (need.Quantity.HasValue) need.Quantity+=rest;
+            if (section==cutSeals) need.Quantity+=rest*pair.Value.LengthMm/1000;
+            else if (need.Quantity.HasValue) need.Quantity+=rest;
             else need.Unplaced+=rest;
             need.Mass+=rest*pair.Value.MassKg;
+            if (!string.IsNullOrEmpty(omitted)) need.AddNotice(omitted);
+            else if (item.StockReason!="") need.AddNotice(item.StockReason);
+            if (item.Row.DensityIssue!="") need.AddNotice(item.Row.DensityIssue);
         }
-        if (other.Rows.Count>0) Groups.Add(other);
+        foreach (var group in new[]{beams,other,printed,cutSeals,seals,ready,purchased,unknown,blocked})
+            if (group.Rows.Count>0) Groups.Add(group);
         Groups.AddRange(Supplies(Plan));
     }
 
@@ -194,10 +224,12 @@ internal sealed class ProductionReports
 internal sealed class RequirementGroup
 {
     internal readonly string Title;
+    internal readonly string? ShortTitle;
     private readonly string defaultUnit;
     internal readonly bool Supply;
     internal readonly List<Requirement> Rows=new();
-    internal RequirementGroup(string title,string unit,bool supply=false) => (Title,defaultUnit,Supply)=(title,unit,supply);
+    internal RequirementGroup(string title,string unit,bool supply=false,string? shortTitle=null) =>
+        (Title,defaultUnit,Supply,ShortTitle)=(title,unit,supply,shortTitle);
     internal string Unit => !Supply || Rows.Count==0 ? defaultUnit :
         Rows.All(r=>r.Unit==Rows[0].Unit) ? Rows[0].Unit : "";
     internal int Missed => Rows.Sum(r=>r.Unplaced);
@@ -214,6 +246,14 @@ internal sealed class Requirement
     internal BlankKind Kind;
     internal string Code="",Note="";
     internal int Unplaced;
+    private readonly List<string> notices=new();
+    internal void AddNotice(string message)
+    {
+        if (!notices.Contains(message)) notices.Add(message);
+    }
+    internal string Information => string.Join("\n",new[]{Unplaced>0 ? $"Вне раскроя {Unplaced} шт." : ""}
+        .Concat(notices.Take(3)).Concat(new[]{notices.Count>3 ? "Остальные причины см. в ведомости заготовок" : ""})
+        .Where(s=>s.Length!=0));
     internal double? Quantity,Mass=0;
     internal Requirement(string name,string format,double? quantity) => (Name,Format,Quantity)=(name,format,quantity);
 }

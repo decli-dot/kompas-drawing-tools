@@ -148,6 +148,7 @@ internal static partial class Program
 
     private static void CheckStockPlan(string folder)
     {
+        CheckManufacturingSafety(folder);
         CheckPipeTails();
         CheckUnspecifiedTube();
         CheckInheritedTubes();
@@ -415,6 +416,11 @@ internal static partial class Program
             "Zero gap permits contact without crossing a cutout vertex");
         options.SheetGap=3;
         var island=Frame(d=>{Window(d,10,10,80,80);d.Circle(50,50,10);});
+        Check(Plan(island).Missed==1,"Unverified island must not enter the cutting plan");
+        var islandReview=new CutReview(island.Layout!.Preview!);
+        islandReview.Mark(islandReview.Rings,false);
+        island.Row.CutChoice=islandReview.Confirm();
+        island.SetLayout(new ExportResult {Preview=island.Row.CutChoice.Apply(island.Layout.Preview!)});
         var islandBoard=Plan(island).SheetLayouts().Single().Board;
         Check(islandBoard.Hit(50,50)==0 && islandBoard.Hit(58,58)==-1 && islandBoard.Hit(8,58)==0,
             "Hit test must respect circular material islands, cutouts and outer material");

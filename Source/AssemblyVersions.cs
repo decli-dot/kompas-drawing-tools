@@ -17,6 +17,8 @@ internal sealed class AssemblyVersion
         [DataMember] internal string Id = "", Code = "", Name = "", Geometry = "", Material = "";
         [DataMember] internal int Quantity, Options;
         [DataMember] internal bool Cutting;
+        [DataMember(EmitDefaultValue=false)] internal string? CutSelectionKey;
+        [DataMember(EmitDefaultValue=false)] internal string? ManualStock;
         internal ComponentRow? Current;
     }
 
@@ -55,7 +57,8 @@ internal sealed class AssemblyVersion
                 Id = string.Join("|", row.Kind, source, row.Embodiment,
                     row.Kind == ComponentKind.Body ? row.BodyId : 0),
                 Code = row.ExportMarking, Name = row.Name, Material = row.Material,
-                Quantity = row.Quantity, Current = row, Options = (int)flags, Cutting = row.CanDxf || row.CanIges
+                Quantity = row.Quantity, Current = row, Options = (int)flags, Cutting = row.CanDxf || row.CanIges,
+                CutSelectionKey = row.CutChoice?.Key, ManualStock = row.Manual?.Description
             };
             if (row.IsItem) e.Geometry = geometry(row);
             snapshot.Items.Add(e);
@@ -113,7 +116,7 @@ internal sealed class AssemblyVersion
             }
         }
 
-        Match(e => (e.Id, e.Code, e.Name, e.Material, e.Quantity, e.Geometry, e.Options, e.Cutting), identical: true);
+        Match(e => (e.Id, e.Code, e.Name, e.Material, e.Quantity, e.Geometry, e.Options, e.Cutting, e.CutSelectionKey, e.ManualStock), identical: true);
         Match(e => (e.Id, e.Code, e.Name));
         Match(e => (e.Id, e.Code));
         Match(e => (e.Id, e.Name));
@@ -132,6 +135,8 @@ internal sealed class AssemblyVersion
             if (old.Name != item.Name) notes.Add("Наименование было " + old.Name);
             if (old.Material != item.Material) notes.Add("Изменён материал");
             if (old.Cutting != item.Cutting || old.Options != item.Options) notes.Add("Изменены параметры выгрузки");
+            if (old.ManualStock != item.ManualStock) notes.Add("Изменён ручной выбор заготовки");
+            if (old.CutSelectionKey != item.CutSelectionKey) notes.Add("Изменена обработка контуров реза");
             if (old.Quantity != item.Quantity)
             {
                 notes.Add($"{old.Quantity} → {item.Quantity} шт.");

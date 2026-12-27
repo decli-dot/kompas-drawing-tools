@@ -118,7 +118,7 @@ internal sealed partial class AssemblyPage
             Post(()=>
             {
                 if (!activity.Cancelling) reportHint.SetStep(2);
-                Message("Расчёт раскроя листов и труб…");
+                Message("Расчёт раскроя листов и хлыстов…");
             });
             batch.PlanStock(settings,token);
             var result=new ProductionReports(batch,token);
@@ -150,6 +150,7 @@ internal sealed partial class AssemblyPage
             reportView=new ReportView(value,production);
             reportView.SectionsChanged+=()=>UpdateReportTabs(ClientSize.Width);
             reportView.SetFormats+=ConfigureFormats;
+            reportView.ChooseStock+=()=>Post(ChooseStock);
             reportView.EditLayout+=(plan,index,cut)=>
             {
                 var edits=plan.Edits??=new SheetEdits(plan);
@@ -178,11 +179,11 @@ internal sealed partial class AssemblyPage
             var session=preview.Worker.Connect();
             data.CheckCurrent(session.Read(token,data));
             session.CheckLayoutSources(value.Plan,token);
-            session.CheckOutputSources(data,token);
+            session.CheckOutputSources(data,token,value.Lines.Keys);
             token.ThrowIfCancellationRequested();
             Post(()=>Message(pdo?"Запись отчёта ПДО…":"Запись ведомости и раскроя…"));
             var result=new ExportResult { StockSummary=value.Plan.Summary, StockDetails=value.Plan.Details };
-            value.WriteExcel(folderName,pdo,result,token,()=>session.CheckOutputSources(data,token),sections);
+            value.WriteExcel(folderName,pdo,result,token,()=>session.CheckOutputSources(data,token,value.Lines.Keys),sections);
             return result;
         },result=>{log.Clear(); ClearIssues(); CompleteFiles(result);});
     }

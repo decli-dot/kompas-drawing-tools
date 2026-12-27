@@ -170,6 +170,12 @@ internal sealed class ComponentRow
     internal string BlankHint => Blank==null ? "" : "Для развёртки включите «"+Blank.Option+"». "+Blank.Description;
     internal ExportOptions Preparation => Blank!=null && PrepareBlank ? Blank.Flag : ExportOptions.None;
     internal string FlatIssue = "";
+    internal string GaugeIssue = "", DensityIssue = "";
+    internal string ThicknessIssue => GaugeIssue.Length!=0 ? GaugeIssue :
+        Spec.Sheet && Spec.Thickness is double t && ModelThickness is double actual && Math.Abs(t-actual)>.0001
+        ? $"Материал {ProductMaterial.Mm(t)} мм, модель {ProductMaterial.Mm(actual)} мм. Сверьте толщину по КД. DXF и раскрой остановлены" : "";
+    internal string SheetIssue => ThicknessIssue.Length==0 ? FlatIssue : ThicknessIssue;
+    internal CutSelection? CutChoice;
     internal string PurchaseIssue => NameFromFile && Name.StartsWith("PLib_", StringComparison.OrdinalIgnoreCase)
         ? "Нет наименования, показано имя файла. Уточните стандарт и типоразмер"
         : Purchased && Kind == ComponentKind.Body && Spec.Pipe ? "Профиль в разделе «" + SectionTitle + "». Уточните способ поставки" : "";
@@ -184,6 +190,8 @@ internal sealed class ComponentRow
     }
     internal ReviewIssue[] SheetIssues = Array.Empty<ReviewIssue>();
     internal double? TubeLengthMm;
+    internal double? MeasuredLengthMm, DeclaredLengthMm;
+    internal string LengthIssue = "", LengthSource = "";
     internal double? BarLengthMm;
     internal MaterialAmount Amount;
     internal int[] PartPath = Array.Empty<int>();
@@ -213,6 +221,8 @@ internal sealed class ComponentRow
         _ => "Комплекты"
     };
     internal string FullMaterial => Purchased && !(Kind == ComponentKind.Body && Spec.Pipe) ? "" :
+        Beam!=null && !ProductMaterial.UnpackFraction(Material).TrimStart().StartsWith("Двутавр",StringComparison.OrdinalIgnoreCase)
+            ? Spec.Stock+"\n"+Material :
         ProductMaterial.UnpackFraction(ConfirmedProfile ?? Material).Replace(";", "\n");
     internal string MaterialKey => Regex.Replace(Material, @"\s+", " ").ToUpperInvariant();
     internal BlankKind SupplyKind => Section == SpecificationSection.Materials
@@ -258,6 +268,12 @@ internal sealed class ComponentRow
             Spec = new ProductMaterial(material);
             ConfirmedProfile = null;
             CuttingTube = null;
+            Seal = null;
+            Turned = null;
+            Manual = null;
+            StockReason = "";
+            Beam = null;
+            BeamIssue = "";
             ProfileIssue = "";
         }
     }
@@ -266,7 +282,33 @@ internal sealed class ComponentRow
     internal string ProfileIssue { get; private set; } = "";
     internal string CaptionIssue = "";
     internal bool ObliqueTubeCut;
+    internal BeamStock? Beam { get; private set; }
+    internal string BeamIssue = "";
+    internal bool BeamCandidate => Spec.Beam || Spec.FlatCandidate &&
+        Regex.IsMatch(Name,@"\bдвутавр(?:ная|ный|ное)?\b",RegexOptions.IgnoreCase) &&
+        BendRules.IdentifiedMetal(Material);
+
+    internal void SetBeam(BeamStock? beam)
+    {
+        if (beam==null)
+        {
+            BeamIssue="Не подтверждены сечение и торцы двутавра. Проверьте геометрию профиля";
+            return;
+        }
+        Beam=beam;
+        BeamIssue="";
+        Spec=new ProductMaterial(Material,beam);
+        Dimensions=ProductMaterial.Dimension(beam.Length);
+        LengthSource="по крайним точкам вдоль оси профиля";
+        if (Spec.Grade.Length==0) BeamIssue="Укажите марку металла двутавра в модели";
+    }
     internal TubeStock? CuttingTube;
+    internal SealProfile? Seal;
+    internal RoundBlank? Turned;
+    internal ManualStock? Manual;
+    internal string SupplyContext = "";
+    // An unsupported contour is not a failed sheet or a model error.
+    internal string StockReason = "";
     internal string MissingTubeStock = "";
     internal bool AssemblyMachining;
     internal string StockIssue = "";
@@ -325,8 +367,8 @@ internal sealed class ComponentRow
             if (IsItem && Name.IndexOf("нерж",StringComparison.OrdinalIgnoreCase)>=0 && Regex.IsMatch(Name,@"\bнерж",RegexOptions.IgnoreCase) &&
                 Regex.IsMatch(Spec.Grade,@"^(09Г2С?|Ст[0-9]+|10|20|45)$",RegexOptions.IgnoreCase))
                 return "В названии «нерж», в материале "+Spec.Grade+". Уточните марку.";
-            if (Spec.Thickness is double t && ModelThickness is double actual && Math.Abs(t - actual) > 0.0001)
-                return $"Материал {ProductMaterial.Mm(t)} мм, модель {ProductMaterial.Mm(actual)} мм";
+            if (ThicknessIssue.Length>0) return ThicknessIssue;
+            if (DensityIssue.Length>0) return DensityIssue;
             if (StockIssue.Length>0) return StockIssue;
             if (Blank!=null && !PrepareBlank) return BlankHint;
             if (FlatIssue != "") return FlatIssue;
@@ -346,7 +388,7 @@ internal sealed class ComponentRow
     internal bool IsItem => !Purchased && Section != SpecificationSection.Materials &&
         (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
     internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
-    internal bool BaseDxf => Problem.Length == 0 && IsItem && Spec.Sheet &&
+    internal bool BaseDxf => Problem.Length == 0 && IsItem && Spec.Sheet && ThicknessIssue.Length==0 &&
         (Sheet && !FlangePart || Rectangle || ProfileKey!=null || Blank!=null);
     internal bool CanDxf => BaseDxf && (Blank==null || PrepareBlank);
     // Keep the original KOMPAS spelling in keys, snapshots and geometry checks.
@@ -382,6 +424,8 @@ internal sealed class ComponentRow
         Rectangle ? "Пластина БЧ · прямоугольник проверен" :
         Spec.MeasuredSheet && ProfileKey!=null ? $"Плоская деталь · толщина по модели {ProductMaterial.Mm(ModelThickness!.Value)} мм" :
         ProfileKey != null ? "Контур тела · проверены обе стороны" :
+        BeamIssue.Length!=0 ? BeamIssue :
+        Beam!=null ? "Двутавр · "+Beam.Section :
         Spec.Sheet && !Sheet ? "Нет развёртки" :
         CanDxf && !Unfold ? "Авторазвёртка" : "";
 
@@ -403,7 +447,10 @@ internal sealed class ComponentRow
     internal string Key => SourceKeyFor(GroupMarking) + (CreatedByEasySteel ? "\0EasySteel" : "") + (Section == SpecificationSection.Materials
         ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}") +
             (Amount.Metres.HasValue ? FormattableString.Invariant($"\0{Amount.Metres:R}") : "")
-        : CuttingTube!=null ? FormattableString.Invariant($"\0{CuttingTube.Material}\0{TubeLengthMm:R}") :
+        : Turned!=null ? "\0Turned\0" + Turned.Key :
+            Seal!=null ? "\0Seal\0" + Seal.Key :
+            CuttingTube!=null ? FormattableString.Invariant($"\0{CuttingTube.Material}\0{CuttingTube.LocalProfile}\0{TubeLengthMm:R}") :
+            Beam!=null ? FormattableString.Invariant($"\0{Spec.StockKey}\0{Beam.Length:R}") :
             Spec.MeasuredSheet ? "\0" + Spec.StockKey : "");
 }
 
@@ -500,7 +547,9 @@ internal sealed partial class AssemblyComposition
                 existing.ProfileKey = null;
                 existing.FlatIssue = "Вхождения не подтверждают общий контур. Проверьте тела";
             }
+            if (existing.GaugeIssue.Length==0 && row.ThicknessIssue.Length>0) existing.GaugeIssue=row.ThicknessIssue;
             existing.ObliqueTubeCut |= row.ObliqueTubeCut;
+            if (existing.LengthIssue.Length==0) existing.LengthIssue=row.LengthIssue;
             if (row.Spec.Pipe && existing.CaptionIssue.Length==0) existing.CaptionIssue=row.CaptionIssue;
             existing.NoDrawing &= row.NoDrawing;
             row = existing;
@@ -523,6 +572,10 @@ internal sealed partial class AssemblyComposition
         else if (parent != null && slot >= 0) (node.PartIndices ??= new HashSet<int>()).Add(slot);
         return node;
     }
+
+    internal bool AllowsRebuild(ComponentNode node) =>
+        !Complete.FromDisk && (node.Item.CanRebuild || node==Root && !StandalonePart &&
+        Product.SourceChanged && Product.FileName.EndsWith(".a3d",StringComparison.OrdinalIgnoreCase));
 
     internal void ExplainMissingLinks()
     {
@@ -577,14 +630,16 @@ internal sealed partial class AssemblyComposition
                 row.BodyId == other.BodyId && row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
                 row.ConfirmedProfile == other.ConfirmedProfile && row.CaptionIssue == other.CaptionIssue &&
-                row.ObliqueTubeCut == other.ObliqueTubeCut &&
+                row.ObliqueTubeCut == other.ObliqueTubeCut && row.LengthIssue == other.LengthIssue && row.LengthSource==other.LengthSource &&
                 row.AssemblyMachining == other.AssemblyMachining && row.StockIssue == other.StockIssue &&
-                row.MissingTubeStock == other.MissingTubeStock &&
+                row.MissingTubeStock == other.MissingTubeStock && row.BeamIssue==other.BeamIssue &&
+                row.Beam?.Oblique==other.Beam?.Oblique &&
                 row.RolledShell == other.RolledShell && row.RollDiameter == other.RollDiameter &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
                 row.HasSheetChamfers == other.HasSheetChamfers &&
                 row.HasBends == other.HasBends && row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
+                row.GaugeIssue==other.GaugeIssue && row.DensityIssue==other.DensityIssue &&
                 row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold &&
                 row.TubeLengthMm == other.TubeLengthMm && row.BarLengthMm == other.BarLengthMm &&
                 (!row.Spec.Billet || row.Amount.Kg == other.Amount.Kg) &&
@@ -633,6 +688,8 @@ internal sealed class ExportResult
     internal ReviewIssue[] CheckSheet(ComponentRow row)
     {
         var issues = BendReport(row).Issues.Select(i => new ReviewIssue(i.Message,i.Level));
+        if (Preview?.CutIssue is { Length: >0 } problem)
+            issues=issues.Append(new ReviewIssue(problem,IssueLevel.Error));
         return PlateWarning.Length == 0 ? issues.ToArray() : issues.Append(new ReviewIssue(PlateWarning)).ToArray();
     }
     internal string Dimensions = "";

@@ -93,7 +93,8 @@ internal sealed class AssemblyAnalysis
             if (row.MissingLink) Add("Связи",row.Problem.Length==0 ? "Не найден связанный файл" : row.Problem);
             if (row.ReportProblem) Add("Модель",row.Problem);
             if (row.SourceChanged) Add("Актуальность","КОМПАС вернул Changed. Состояние на диске может отличаться от открытой модели.");
-            if (row.FlatIssue!="") Add("Контур",row.FlatIssue);
+            if (row.SheetIssue!="") Add("Контур",row.SheetIssue);
+            if (row.DensityIssue!="") Add("Масса",row.DensityIssue);
             if (measurements != null && measurements.TryGetValue(row,out var measure)) Add("Габариты",measure);
             if (row.FeatureProblem!="") Add("IGES",row.FeatureProblem);
             if (row.Blank!=null && !row.PrepareBlank) Add("Настройки",row.BlankHint);
@@ -116,10 +117,11 @@ internal sealed class AssemblyAnalysis
             {
                 Issues[row] = string.Join("\n", issues.Select(i => i.Value + " · " + i.Key));
                 if (row.ReportProblem || row.PreviewProblem.Length != 0 || row.SheetIssues.Length > 0 ||
-                    row.FlatIssue.Length > 0 || row.FeatureProblem.Length > 0 || failures[row].Any() ||
+                    row.SheetIssue.Length > 0 || row.FeatureProblem.Length > 0 || failures[row].Any() ||
+                    row.DensityIssue.Length>0 || row.BeamIssue.Length>0 ||
                     saved?.Errors.Count > 0 || measurements?.ContainsKey(row) == true ||
                     found?.Any(note => note.Level!=IssueLevel.Recommendation) == true ||
-                    row.CaptionIssue.Length > 0)
+                    row.CaptionIssue.Length > 0 || row.LengthIssue.Length>0)
                     Failures.Add(row);
             }
             Affected++;

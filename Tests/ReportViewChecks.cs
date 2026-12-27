@@ -98,7 +98,7 @@ internal static partial class Program
         using (var book=new ZipArchive(File.OpenRead(files.Files[0]),ZipArchiveMode.Read))
         {
             Check(Names(book)=="Заготовки,Листы,Трубы" && book.Entries.Count(e=>e.FullName.StartsWith("xl/media/"))==
-                reports.Sheets.Count+reports.Tubes.Count && Doc(book,"worksheets/sheet1").Descendants(ns+"filterColumn").Count()==5,
+                reports.Sheets.Count+reports.Tubes.Count && Doc(book,"worksheets/sheet1").Descendants(ns+"filterColumn").Count()==6,
                 "Blank book must contain both layouts and keep D/G filters");
         }
         using (var book=new ZipArchive(File.OpenRead(files.Files[1]),ZipArchiveMode.Read))
@@ -128,7 +128,8 @@ internal static partial class Program
             var sheet=Doc(book,"worksheets/sheet"+index);
             var cells=sheet.Descendants(ns+"row").Single(r=>r.Elements(ns+"c").Any(c=>c.Value=="EURO-лайт"))
                 .Elements(ns+"c").ToArray();
-            Check(Names(book).EndsWith(pdo?"Комплектация":"Комплектующие") &&
+            Check((int?)Doc(book,"workbook").Descendants(ns+"workbookView").Single().Attribute("activeTab")==index-1 &&
+                Names(book).EndsWith(pdo?"Комплектация":"Комплектующие") &&
                 cells.Single(c=>((string)c.Attribute("r")!).StartsWith("C")).Value==(pdo?"м³":"пласт.") &&
                 cells.Single(c=>((string)c.Attribute("r")!).StartsWith("D")).Value==(pdo?"0.04":"2") &&
                 sheet.Root!.Value.Contains("Болт М8")==pdo,"EURO-лайт must only convert in the blanks workbook");

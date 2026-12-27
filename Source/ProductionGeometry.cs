@@ -6,11 +6,18 @@ using System.Security.Cryptography;
 
 namespace KompasDrawingTools;
 
-internal sealed class BlockedPassageException : UserInputException
+internal class TubePreparationException : UserInputException
+{
+    internal readonly string Reason;
+    internal TubePreparationException(string reason,ExportOptions options) : base("IGES заблокирован. "+reason+
+        " Отключите «"+(options.HasFlag(ExportOptions.RemoveThreads) ? "Убрать резьбу" : "Убрать фаски")+
+        "» или выгрузите исходную деталь.") => Reason=reason;
+}
+
+internal sealed class BlockedPassageException : TubePreparationException
 {
     internal BlockedPassageException(ExportOptions options) : base(
-        "IGES заблокирован. После упрощения перекрыт сквозной проход. Отключите «" +
-        (options.HasFlag(ExportOptions.RemoveThreads) ? "Убрать резьбу" : "Убрать фаски") + "» или выгрузите исходную деталь.") { }
+        "После упрощения перекрыт сквозной проход.",options) { }
 }
 
 internal sealed partial class PreviewMesh
@@ -112,7 +119,7 @@ internal static class FlatComparison
 {
     // Manufacturing duplicates concern only the laser cut. Bends, text and
     // centrelines can differ. Never merge parts or identify a mirror as a rotation.
-    internal static string CutKey(CuttingDxf flat)
+    internal static string CutKey(CuttingDxf flat,bool precise=false)
     {
         var cut = flat.Geometry.Where(c => c.Style == CuttingDxf.Cut).ToArray();
         if (cut.Length == 0) return "";
@@ -120,7 +127,7 @@ internal static class FlatComparison
         for (int angle = 0; angle < 360; angle += 90)
         {
             var rotated = angle == 0 ? cut : cut.Select(c => c.Transform(angle)).ToArray();
-            string key = string.Join("|", Signature(rotated, 1, 1));
+            string key = string.Join("|", Signature(rotated, 1, 1,precise));
             if (best == null || string.CompareOrdinal(key, best) < 0) best = key;
         }
         return best!;
@@ -141,14 +148,16 @@ internal static class FlatComparison
     private static CuttingDxf.Curve[] Edges(CuttingDxf flat) => flat.Geometry
         .Where(c => !c.Marking && c.Style is CuttingDxf.Cut or CuttingDxf.Fold).ToArray();
 
-    private static string[] Signature(CuttingDxf.Curve[] edges, int sx, int sy)
+    private static string[] Signature(CuttingDxf.Curve[] edges, int sx, int sy,bool precise=false)
     {
         double Min(int i, int sign) => edges.Min(c => sign * (c.Kind != "LINE" ? c.Points[i] :
             sign > 0 ? Math.Min(c.Points[i], c.Points[i+2]) : Math.Max(c.Points[i], c.Points[i+2])));
         double x0 = Min(0, sx), y0 = Min(1, sy);
-        long Q(double x) => (long)Math.Round(x * 1000);
+        long scale=precise ? 100000 : 1000;
+        long turn=360*scale;
+        long Q(double x) => (long)Math.Round(x * scale);
         (long,long) Point(double x, double y) => (Q(sx*x-x0), Q(sy*y-y0));
-        long Angle(double degrees) => (Q((sx < 0 ? 180 : 0) + sx * sy * degrees) % 360000 + 360000) % 360000;
+        long Angle(double degrees) => (Q((sx < 0 ? 180 : 0) + sx * sy * degrees) % turn + turn) % turn;
         string Key(CuttingDxf.Curve curve)
         {
             var p = curve.Points;

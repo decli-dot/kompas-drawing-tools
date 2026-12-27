@@ -12,8 +12,11 @@ internal static partial class ProductionDialog
         IEnumerable<ComponentRow> components,bool volume)
     {
         using var form=Window("Разделы отчёта по заготовкам",680,531);
-        var rows=components.Where(c=>c.Purchased || c.Section==SpecificationSection.Materials).ToList();
-        Caption(form,"Ведомость · металлический лист, трубы и круг",12,Section);
+        var source=components.ToList();
+        var rows=source.Where(c=>c.Purchased || c.Section==SpecificationSection.Materials).ToList();
+        var items=source.Where(c=>c.IsItem).ToList();
+        int metal=items.Count(r=>r.CuttingTube!=null || BendRules.MetalStock(r));
+        var heading=Caption(form,"",12,Section);
         OptionCheck Option(string title,bool value,int x,int y,int width)
         {
             var box=new OptionCheck(title){Dock=DockStyle.None,Checked=value};
@@ -64,6 +67,7 @@ internal static partial class ProductionDialog
         preview.AlternatingRowsDefaultCellStyle.ForeColor=Ink;
         preview.DefaultCellStyle.Padding=new Padding(0,form.Dp(3),0,form.Dp(3));
         form.Controls.Add(preview);
+        var apply=Actions(form,"Применить",130);
         BlankSections Selection()=>new(all.Checked,standard.Checked,other.Checked,materials.Checked,plates.Checked,size.Value);
         void Update()
         {
@@ -79,15 +83,19 @@ internal static partial class ProductionDialog
                 int i=preview.Rows.Add(name,MaterialAmount.Number(item.Quantity,item.Unit),item.Unit);
                 preview.Rows[i].Cells[1].ToolTipText=item.Note;
             }
+            all.Enabled=items.Count>0;
+            heading.Text=items.Count==0 ? "Заготовок нет · выберите комплектующие" :
+                !all.Checked && metal==0 ? $"В отборе нет металла · можно добавить позиций {items.Count}" :
+                all.Checked ? $"Все заготовки · позиций {items.Count}" : $"Лист, трубы, двутавры и круг · позиций {metal}";
+            apply.Enabled=(all.Checked ? items.Count : metal)>0 || preview.Rows.Count>0;
             if (preview.Rows.Count==0)
                 preview.Rows.Add(selected.HasSupplies ? "В выбранных разделах нет позиций" : "Выберите разделы комплектующих");
             preview.SizeContent();
             preview.ClearSelection();
         }
-        foreach (var check in new[]{standard,other,materials,plates}) check.CheckedChanged+=(_,_)=>Update();
+        foreach (var check in new[]{all,standard,other,materials,plates}) check.CheckedChanged+=(_,_)=>Update();
         size.ValueChanged+=(_,_)=>Update();
         Update();
-        Actions(form,"Применить",130);
         return ScaleWindow(form).ShowDialog(owner)==DialogResult.OK ? Selection() : null;
     }
 }

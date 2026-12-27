@@ -9,7 +9,7 @@ internal sealed partial class KompasAssembly
     // KOMPAS returns trimmed cylinders and cones with two complete circular
     // boundary edges. Reject partial arcs, seams and oblique axes.
     private RoundBlank? ReadRoundBlank(ComDispatch solid, PlateBlank.Plane main,
-        List<PlateBlank.Plane> planes, double? m3, bool flange=false, FlangeRim? rim=null)
+        List<PlateBlank.Plane> planes, double? m3, bool flange=false, FlangeRim? rim=null, bool allowPlain=false)
     {
         if (planes.Any(p=>main.Alignment(p)<1-1e-8)) return null;
         var walls=new List<RoundBlank.Wall>();
@@ -67,7 +67,7 @@ internal sealed partial class KompasAssembly
                 return null;
             walls.Add(wall);
         }
-        return RoundBlank.Analyze(walls,levels,m3,flange,
+        return RoundBlank.Analyze(walls,levels,m3,flange || allowPlain,
             flange && rim==null ? planes.Select(p=>p.Area).ToArray() : null);
     }
 }

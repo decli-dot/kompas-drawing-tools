@@ -485,11 +485,14 @@ internal sealed partial class AssemblyPage : TabPage
         }, "Чтение отменено.");
     }
 
+    private readonly AssemblySupplies assemblySupplies=new();
+
     internal void Display(AssemblyComposition? data, bool offerSetup = false)
     {
         awaitingComposition = false;
         filling = true;
         bool newSource = data?.Complete != composition?.Complete;
+        if (newSource && data!=null) assemblySupplies.Observe(data.Complete);
         if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
         composition = data;
         reportTab=ReportTab.Details;
@@ -771,11 +774,19 @@ internal sealed partial class AssemblyPage : TabPage
         if (item.RolledShell) text.Add(item.RollDiameter is double d ?
             "Обечайка · внутренний диаметр вальцовки Ø" + ProductMaterial.Mm(d) + " мм" : "Обечайка");
         text.AddRange(StockChecks.Issues(item));
-        if (item.Plate != null) text.Add("Пластина БЧ · в названии " + item.Plate.Description);
+        if (item.CutChoice!=null) text.Add(item.CutChoice.Description);
+        if (item.Manual!=null) text.Add(item.Manual.Description);
+        else if (item.Seal!=null) text.Add(item.Seal.Description);
+        else if (item.Turned!=null && ManualStock.Available(item))
+            text.Add(item.Turned.Limits+". Раскрой → Выбрать заготовку…");
+        if (item.Beam!=null)
+            text.Add("Двутавр · "+item.Beam.Section+" · длина "+ProductMaterial.Mm(item.Beam.Length)+" мм "+item.LengthSource);
+        else if (item.Plate != null) text.Add("Пластина БЧ · в названии " + item.Plate.Description);
         else if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
             text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " :
                 item.CaptionIssue.Contains(StockChecks.UnverifiedLength) ? "Длина для расчёта без проверки " :
-                item.ObliqueTubeCut ? "Габаритная длина трубы " : "Длина трубы ") + item.Dimensions + " мм");
+                item.ObliqueTubeCut ? "Габаритная длина трубы " : "Длина трубы ") + item.Dimensions + " мм" +
+                (item.LengthSource.Length>0 ? " · "+item.LengthSource : ""));
         if (item.Warning.Length > 0) text.Add(item.Warning);
         if (item.CanIges || item.CanDxf)
             text.Add(production.Naming.Stem(item) + (item.CanDxf ? ".dxf" : ".igs"));
@@ -994,10 +1005,10 @@ internal sealed partial class AssemblyPage : TabPage
             int index = 0, files = 0;
             bool ok = true;
             void Status(string value) => Post(() => Message(value));
-            bool KeepThreads(ExportChoice choice) => (bool)Invoke(new Func<bool>(() =>
+            bool KeepThreads(ExportChoice choice,string reason) => (bool)Invoke(new Func<bool>(() =>
                 !closeAfter && !token.IsCancellationRequested && ContentDialog.Ask(this,
                     "Сохранить резьбу в IGES?", choice.Row.Description +
-                    "\r\n\r\nПосле упрощения перекрыт сквозной проход. Файл не создан. " +
+                    "\r\n\r\n"+reason+" Файл не создан. " +
                     "Повторить выгрузку этой детали с сохранением резьбы? " +
                     (choice.Options.HasFlag(ExportOptions.RemoveChamfers) ? "Удаление фасок останется включённым. " : "") +
                     "При отмене деталь будет пропущена.", "Повторить с резьбой")));
@@ -1034,8 +1045,8 @@ internal sealed partial class AssemblyPage : TabPage
             var docs = session.InspectProduct(data, requested, order.Report, true, token, Status, flats, order.Cards,
                 blankReport: order.Pdo || order.BlankReport, prepareVersion: all && track && ok, progress:InspectProgress);
             Status("Расчёт раскроя листов и труб…");
-            session.CheckOutputSources(data,token);
-            docs.WriteDocuments(target, order, token, true, ()=>session.CheckOutputSources(data,token));
+            session.CheckOutputSources(data,token,docs.Items);
+            docs.WriteDocuments(target, order, token, true, ()=>session.CheckOutputSources(data,token,docs.Items));
             var extra = docs.Output;
             if (track && ok && extra.Errors.Count == 0)
             {

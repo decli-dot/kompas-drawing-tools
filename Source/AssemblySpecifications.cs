@@ -129,14 +129,15 @@ internal sealed class SpecificationDrawings
     private readonly Dictionary<string,List<string>> byCode = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
     internal int Inaccessible { get; private set; }
-    internal void Scan(string root, CancellationToken token, bool recursive = true)
+    internal readonly List<(string Path,bool Archive)> Drawings=new();
+    internal void Scan(string root, CancellationToken token, bool recursive = true,bool includeArchive=false)
     {
-        var folders = new Stack<string>();
-        folders.Push(root);
+        var folders = new Stack<(string Path,bool Archive)>();
+        folders.Push((root,false));
         while (folders.Count > 0)
         {
             token.ThrowIfCancellationRequested();
-            var path = folders.Pop();
+            var (path,archive) = folders.Pop();
             if (!seen.Add(path)) continue;
             try
             {
@@ -146,11 +147,13 @@ internal sealed class SpecificationDrawings
                     if ((folder.Attributes & FileAttributes.ReparsePoint) != 0 || folder.Name.StartsWith("~")) continue;
                     if ((folder.Attributes & FileAttributes.Directory) != 0)
                     {
-                        if (recursive && !Regex.IsMatch(folder.Name, @"^(?:архив|archive|backup|backups|old|старые)(?:$|[\s_.-])", RegexOptions.IgnoreCase))
-                            folders.Push(folder.FullName);
+                        bool old=archive || Regex.IsMatch(folder.Name, @"^(?:архив|archive|backup|backups|old|старые)(?:$|[\s_.-])", RegexOptions.IgnoreCase);
+                        if (recursive && (includeArchive || !old)) folders.Push((folder.FullName,old));
                         continue;
                     }
                     if (!folder.Extension.Equals(".cdw", StringComparison.OrdinalIgnoreCase)) continue;
+                    Drawings.Add((folder.FullName,archive));
+                    if (archive) continue; // Reference only, never a candidate for replacement.
                     var stem = Path.GetFileNameWithoutExtension(folder.Name);
                     string code = Regex.Split(stem, @"\s+[-_–—]\s*|\s*_\s+")[0];
                     code = SpecificationRows.AssemblyNumber(code);

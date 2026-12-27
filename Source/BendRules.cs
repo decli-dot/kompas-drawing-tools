@@ -20,9 +20,13 @@ internal static class BendRules
         @"\b(?:паронит|резин|МБС|ТМКЩ|ПОН[- ]|ПВХ|ПНД|ПВД|ПЭТ|фторопласт|текстолит|стеклотекстолит|пластик|полиэтилен|поликарбонат|полипропилен|полиамид|полиуретан|капролон|оргстекл|фанер|силикон|картон|PTFE|PVC|EPDM|NBR)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    internal static bool IdentifiedMetal(string material) => !NonMetal.IsMatch(material) &&
+        Regex.IsMatch(material.Trim(),@"^(?:сталь\b|ст[0-9]|\d{2}[ХГ][\d\p{L}]+\b|AISI\s*\d|алюминий\b|медь\b|латунь\b|бронза\b)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     internal static bool MetalStock(ComponentRow row) =>
-        (row.Spec.Sheet && (!row.Spec.MeasuredSheet || row.Sheet && !row.FromSolid) ||
-            row.Spec.Pipe || row.Spec.RoundBar) &&
+        (row.Spec.Sheet && (!row.Spec.MeasuredSheet || row.Sheet && !row.FromSolid || IdentifiedMetal(row.Material)) ||
+            row.Spec.BarStock || row.Spec.RoundBar || row.Turned!=null && row.Manual?.Kind!=BlankKind.ReadyPart) &&
         !NonMetal.IsMatch(row.ConfirmedProfile ?? row.Material);
 
     internal static bool MetalSheet(ComponentRow row) => row.Spec.Sheet && MetalStock(row);

@@ -114,6 +114,7 @@ internal sealed partial class KompasAssembly
         {
             // A generic material does not itself imply a manufacturing defect.
             if (!candidate) row.FlatIssue = reason;
+            else row.StockReason = reason;
             return null;
         }
         try
@@ -185,6 +186,15 @@ internal sealed partial class KompasAssembly
                 row.FlatIssue="";
                 return blank.Profile.Flat;
             }
+            // A turned envelope validates dimensions, but cannot tell a round
+            // bar from a thick-walled tube. Never use it to enable sheet DXF.
+            void MeasureTurned(bool plain=false)
+            {
+                if (candidate && !other && faces<=128 && BendRules.IdentifiedMetal(row.Material) &&
+                    ReadRoundBlank(solid,main,planes,m3,allowPlain:plain) is { } turned &&
+                    turned.Openings==(turned.Bore>0 ? 1 : 0)) row.Turned=turned;
+            }
+            if (cone || parallel.Length>1) MeasureTurned();
             if (parallel.Length > 1)
                 return Reject("Несколько уровней поверхности. Проверьте ступень или несквозную выборку" +
                     (cone ? " и конические грани" : ""));
@@ -224,6 +234,16 @@ internal sealed partial class KompasAssembly
             {
                 var back = ReadProfile(caps[b], main);
                 string issue = front.Check(back, main.Area, opposite.Area, depth, m3, singlePartM3);
+                if (issue==SolidProfile.VolumeMismatch && m3 is >0 and <double.PositiveInfinity && inherited==null)
+                {
+                    // Even with a generic material both caps now prove a flat
+                    // outline. Never substitute a different standalone execution.
+                    string size=new SheetLayout(front.Flat).Dimensions;
+                    row.FlatIssue=$"{issue}. Контур {size} мм, толщина {ProductMaterial.Mm(depth)} мм. "+
+                        $"По граням {ProductMaterial.Mm(main.Area*depth)} мм³, в модели {ProductMaterial.Mm(m3.Value*1e9)} мм³. "+
+                        "Сверьте исполнение и параметры детали в сборке и исходной модели";
+                    return null;
+                }
                 if (issue != "") return Reject(issue);
             }
             var layout = new SheetLayout(front.Flat);
@@ -231,7 +251,10 @@ internal sealed partial class KompasAssembly
             if (candidate || row.Spec.MeasuredSheet)
             {
                 if (depth>=Math.Min(layout.Width,layout.Height)-.0001)
+                {
+                    MeasureTurned(plain:true);
                     return Reject("Толщина не меньше поперечного габарита детали");
+                }
                 row.ConfirmFlatMaterial(depth);
             }
             row.Dimensions = row.CaptionIssue == "" ? row.Plate?.Size ?? layout.Dimensions : layout.Dimensions;

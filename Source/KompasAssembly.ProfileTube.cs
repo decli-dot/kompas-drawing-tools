@@ -52,6 +52,31 @@ internal sealed class ProfileTubeEnd
         return (null,oblique);
     }
 
+    // Use this key only when there is no extra machined surface. The two
+    // ends have to bound the same straight extrusion and account for all
+    // eight flat strips, every quarter cylinder and the complete body volume.
+    internal static string? StraightKey(ProductMaterial spec,IReadOnlyList<ProfileTubeEnd> ends,
+        List<double> walls,List<(double Radius,double Area)> corners,double? m3)
+    {
+        if (spec.ProfileSection is not { } size || spec.WallThickness is not double t ||
+            ends.Count!=2 || walls.Count!=8 || m3 is not (>0 and <double.PositiveInfinity) ||
+            Measure(spec,ends) is not { Length:double length, Oblique:false } ||
+            ends[0].Radii() is not { } r || ends.Any(e=>e.Corners.Count!=corners.Count ||
+                e.Walls.Any(w=>Math.Abs(Dot(w,e.plane))>1e-9))) return null;
+        static bool Near(double x,double y) => x>0 && y>0 && Math.Abs(x-y)<=Math.Max(1e-6,y*1e-8);
+        double w=Math.Max(size.Width,size.Height),h=Math.Min(size.Width,size.Height);
+        double section=2*t*(w+h-2*t)-(4-Math.PI)*(r.Outer*r.Outer-r.Inner*r.Inner);
+        if (ends.Any(e=>!Near(e.area,section)) || !Near(m3.Value*1e9,section*length)) return null;
+        var strips=new[]{w-2*r.Outer,h-2*r.Outer,w-2*(r.Inner+t),h-2*(r.Inner+t)};
+        var expected=strips.Concat(strips).OrderBy(a=>a).Select(a=>a*length);
+        if (!walls.OrderBy(a=>a).Zip(expected,Near).All(ok=>ok)) return null;
+        var radii=ends[0].Corners.OrderBy(s=>s).ToArray();
+        int i=0;
+        foreach (var (radius,area) in corners.OrderBy(c=>c.Radius))
+            if (!Near(radius,radii[i++]) || !Near(area,Math.PI*radius*length/2)) return null;
+        return FormattableString.Invariant($"profile/{w:F5}/{h:F5}/{t:F5}/{r.Outer:F5}/{r.Inner:F5}/{length:F5}");
+    }
+
     private (double? Length,bool Oblique) MeasureTo(ProductMaterial spec,ProfileTubeEnd? other)
     {
         if (spec.ProfileSection is not { } size || spec.WallThickness is not double wall || Walls.Count!=8)
@@ -99,6 +124,46 @@ internal sealed class ProfileTubeEnd
 
 internal sealed partial class KompasAssembly
 {
+    private ProfileTubeEnd ReadProfileEnd(ComDispatch face)
+    {
+        using var surface=face.RequireObject("MathSurface");
+        var end=new ProfileTubeEnd(Matrix(surface),Convert.ToDouble(face.Call("GetArea",1)));
+        foreach (var obj in Objects(face.Get<object>("ConnectedFaces")))
+        {
+            using var side=As(obj,"IFace");
+            if (side.GetBool("IsPlanar"))
+            {
+                using var wall=side.RequireObject("MathSurface");
+                end.Walls.Add(Matrix(wall));
+            }
+            else if (side.GetBool("IsCylinder")) end.Corners.Add(side.Get<double>("Radius"));
+            else { end.Walls.Clear(); break; }
+        }
+        return end;
+    }
+
+    private string? StraightProfileKey(ComDispatch body,ProductMaterial spec,CancellationToken token)
+    {
+        using var feature=As(body,"IFeature7");
+        var ends=new List<ProfileTubeEnd>();
+        var walls=new List<double>();
+        var corners=new List<(double,double)>();
+        foreach (var item in Objects(feature.Get<object>("ModelObjects",6)))
+        {
+            token.ThrowIfCancellationRequested();
+            using var face=As(item,"IFace");
+            int loops=Objects(face.Get<object>("Loops")).Count();
+            bool planar=face.GetBool("IsPlanar");
+            if (loops==2 && planar) ends.Add(ReadProfileEnd(face));
+            else if (loops!=1) return null;
+            else if (planar) walls.Add(Convert.ToDouble(face.Call("GetArea",1)));
+            else if (face.GetBool("IsCylinder"))
+                corners.Add((face.Get<double>("Radius"),Convert.ToDouble(face.Call("GetArea",1))));
+            else return null;
+        }
+        return ProfileTubeEnd.StraightKey(spec,ends,walls,corners,ReadAmount(body).M3);
+    }
+
     private (double? Length,bool Oblique) MeasureProfileTube(ComDispatch solid,ProductMaterial spec,
         CancellationToken token)
     {
@@ -111,19 +176,7 @@ internal sealed partial class KompasAssembly
                 token.ThrowIfCancellationRequested();
                 using var face=As(item,"IFace");
                 if (!face.GetBool("IsPlanar") || Objects(face.Get<object>("Loops")).Count()!=2) continue;
-                using var surface=face.RequireObject("MathSurface");
-                var end=new ProfileTubeEnd(Matrix(surface),Convert.ToDouble(face.Call("GetArea",1)));
-                foreach (var obj in Objects(face.Get<object>("ConnectedFaces")))
-                {
-                    using var side=As(obj,"IFace");
-                    if (side.GetBool("IsPlanar"))
-                    {
-                        using var wall=side.RequireObject("MathSurface");
-                        end.Walls.Add(Matrix(wall));
-                    }
-                    else if (side.GetBool("IsCylinder")) end.Corners.Add(side.Get<double>("Radius"));
-                    else { end.Walls.Clear(); break; }
-                }
+                var end=ReadProfileEnd(face);
                 if (end.Walls.Count==8) ends.Add(end);
             }
             return ProfileTubeEnd.Measure(spec,ends);

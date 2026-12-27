@@ -14,7 +14,8 @@ internal sealed class CuttingDxf
 {
     internal const int Cut = 1, Thin = 2, Fold = 8;
     internal const string ChamferLayer = "CHAMFER";
-    internal enum Detail { None, Marking, Centre, Chamfer }
+    internal const string EngravingLayer = "ENGRAVING";
+    internal enum Detail { None, Marking, Centre, Chamfer, Engraving }
     internal sealed class Curve
     {
         internal readonly string Kind;
@@ -23,8 +24,9 @@ internal sealed class CuttingDxf
         internal bool Marking => Role == Detail.Marking;
         internal bool Centre => Role == Detail.Centre;
         internal bool Chamfer => Role == Detail.Chamfer;
+        internal bool Engraving => Role == Detail.Engraving;
         internal string Layer => Style == Cut ? "0" : Style == Fold ? "BEND" :
-            Chamfer ? ChamferLayer : Centre ? "HOLE_CENTERS" : Marking ? "MARKING" : "BEND_ANGLES";
+            Engraving ? EngravingLayer : Chamfer ? ChamferLayer : Centre ? "HOLE_CENTERS" : Marking ? "MARKING" : "BEND_ANGLES";
         // Signed area between an elliptic arc and its chord, or the area of a full ellipse.
         internal readonly double? EllipseArea;
         internal readonly double[] Points, Weights, Knots;
@@ -60,6 +62,7 @@ internal sealed class CuttingDxf
 
     // One snapshot supplies the DXF and its optional native diagnostic fragment.
     internal bool DiagonalMark { get; set; }
+    internal CutSelection? Selection;
     // Remember their presence even if the user hides them in the finished file.
     internal bool HasChamferLines { get; private set; }
     private readonly List<Curve> geometry = new();
@@ -87,7 +90,7 @@ internal sealed class CuttingDxf
     private void Add(Curve curve, string key)
     {
         if (!curves.Add(curve.Kind + curve.Layer + key)) throw new UserInputException("В развёртке есть повторяющиеся линии.");
-        if (curve.Style == Cut) cutCount++;
+        if (curve.Style == Cut) { cutCount++; cutIssue=null; ApprovedIslands=null; }
         if (curve.Chamfer) HasChamferLines = true;
         geometry.Add(curve);
     }
@@ -391,11 +394,45 @@ internal sealed class CuttingDxf
     // These strokes never contribute to the cutting endpoints or cut count.
     internal void HideChamferLines() => geometry.RemoveAll(c => c.Chamfer);
 
+    private string? cutIssue;
+    internal HashSet<string>? ApprovedIslands;
+    internal void RecordContours(IReadOnlyList<FlatArea.Loop> rings) => cutIssue=CutReview.Problem(rings,ApprovedIslands);
+    internal string CutIssue
+    {
+        get
+        {
+            if (cutIssue==null && Closed) FlatArea.Measure(this);
+            return cutIssue ?? "Не удалось восстановить замкнутые контуры реза";
+        }
+    }
+
+    internal CuttingDxf Route(IEnumerable<Curve> marking,IEnumerable<Curve> omit)
+    {
+        var engraving=new HashSet<Curve>(marking);
+        var removed=new HashSet<Curve>(omit);
+        var result=new CuttingDxf { DiagonalMark=DiagonalMark,HasChamferLines=HasChamferLines };
+        foreach (var curve in geometry)
+        {
+            if (removed.Contains(curve)) continue;
+            var p=curve.Points;
+            if (engraving.Contains(curve))
+                result.geometry.Add(new Curve(curve.Kind,Thin,p,curve.Weights,curve.Knots,Detail.Engraving,curve.EllipseArea));
+            else if (curve.Style!=Cut) result.geometry.Add(curve);
+            else if (curve.Kind=="LINE") result.Line(p[0],p[1],p[2],p[3]);
+            else if (curve.Kind=="CIRCLE") result.Circle(p[0],p[1],p[2]);
+            else if (curve.Kind=="ARC") result.Arc(p[0],p[1],p[2],p[3],p[4],false);
+            else if (curve.Kind=="SPLINE") result.Spline(p,curve.Weights,curve.Knots,ellipseArea:curve.EllipseArea);
+            else throw new UserInputException("Неизвестная кривая развёртки.");
+        }
+        return result;
+    }
+
     private void CheckContours()
     {
         if (cutCount == 0) throw new UserInputException("КОМПАС не вернул контуры развёртки.");
         if (!Closed)
             throw new UserInputException("Контур разомкнут или имеет ответвления. Проверьте развёртку.");
+        if (CutIssue.Length!=0) throw new UserInputException(CutIssue);
     }
 
     internal void Save(string path) => WriteFile(path,default,null,(this,0,0,0));
@@ -406,7 +443,9 @@ internal sealed class CuttingDxf
         var instances=board.Parts.Select(part=>
         {
             var shape=part.Shape;
-            return (shape.Item.Layout!.Preview!,shape.Angle,
+            var flat=shape.Item.Layout!.Preview!;
+            if (flat.Selection!=shape.Item.Row.CutChoice) throw new UserInputException(CutSelection.Stale);
+            return (flat,shape.Angle,
                 StockPlan.Edge+part.X-shape.OriginX,StockPlan.Edge+part.Y-shape.OriginY);
         }).ToArray();
         new CuttingDxf().WriteFile(path,token,group,instances);
@@ -491,7 +530,7 @@ internal sealed class CuttingDxf
         Record("LAYER", "7", "1", "AcDbLayerTableRecord", "BEND");
         Pair(70, "0"); Pair(62, "7"); Pair(6, DashTwoDots); Pair(370, DetailWeight);
         foreach (var (id,name) in new[] { ("8","BEND_ANGLES"), ("14","HOLE_CENTERS"),
-                     ("13","MARKING"), ("15",ChamferLayer) })
+                     ("13","MARKING"), ("15",ChamferLayer), ("16",EngravingLayer) })
         {
             if (!details.Contains(name)) continue;
             Record("LAYER", id, "1", "AcDbLayerTableRecord", name);

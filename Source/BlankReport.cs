@@ -10,7 +10,7 @@ internal enum BlankKind
 {
     Unknown, PlainPlate, Plate, BentSheet, ProfileTube, RoundTube, RoundBar, Shell, Billet,
     Part, Hose, Insulation, Bolt, Washer, Nut, Elbow, Tee, Coupling,
-    Motor, Engine, Pump, Camlock, Rivet
+    Motor, Engine, Pump, Camlock, Rivet, Beam, SealProfile, Print3D, ReadyPart
 }
 
 // Both the assembly tree and the cutting report use the same stock rules.
@@ -69,6 +69,9 @@ internal static class BlankTypes
             var fitting=Fitting(row.Name);
             return fitting!=BlankKind.Unknown ? fitting : Fitting(row.Material);
         }
+        if (row.IsItem && row.Manual!=null) return row.Manual.Kind;
+        if (row.IsItem && (row.Spec.Beam || row.Seal!=null || row.CuttingTube!=null || measured==BlankKind.Print3D))
+            return measured ?? For(row);
         if (row.Section==SpecificationSection.Parts && row.Kind is ComponentKind.Part or ComponentKind.Body &&
             !row.CanIges && !row.CanDxf) return BlankKind.Part;
         return measured ?? For(row);
@@ -77,7 +80,8 @@ internal static class BlankTypes
     internal static BlankKind For(ComponentRow row, bool? folds = null)
     {
         if (!row.IsItem) return BlankKind.Unknown;
-        var spec = row.Spec;
+        if (row.Seal!=null) return BlankKind.SealProfile;
+        var spec = row.CuttingTube?.Spec ?? row.Spec;
         if (spec.Billet) return BlankKind.Billet;
         if (spec.Sheet)
         {
@@ -85,6 +89,7 @@ internal static class BlankTypes
             if (folds ?? (row.Sheet && row.HasBends && !row.FromSolid)) return BlankKind.BentSheet;
             return row.NoDrawing || DrawingSuffix.IsMatch(row.ExportMarking) ? BlankKind.PlainPlate : BlankKind.Plate;
         }
+        if (spec.Beam) return BlankKind.Beam;
         if (spec.RoundBar) return BlankKind.RoundBar;
         if (spec.RoundPipe) return BlankKind.RoundTube;
         return spec.Pipe && spec.WallThickness.HasValue ? BlankKind.ProfileTube : BlankKind.Unknown;
@@ -102,6 +107,47 @@ internal sealed class BlankReportRow
     internal readonly BlankKind Kind;
     internal readonly double? LengthMm, MassKg;
 
+    // Keep the reason beside the quantity in both the standalone workbook
+    // and the view of a finished plan. A blank list can be built without a plan.
+    internal string Information(StockPlan? plan=null)
+    {
+        IEnumerable<string> Lines(ProductionItem item)
+        {
+            var row=item.Row;
+            string? omitted=plan?.Notes.FirstOrDefault(n=>n.Item==item && n.Omitted).Note;
+            if (string.IsNullOrEmpty(omitted))
+            {
+                if (row.Problem!="") omitted=row.Problem;
+                else if (row.SheetIssue!="") omitted=row.SheetIssue;
+                else if (row.BeamIssue!="") omitted=row.BeamIssue;
+                else if (row.MissingTubeStock!="") omitted=row.MissingTubeStock;
+                else if (row.SourceChanged && !row.ChangeApproved) omitted=row.Warning;
+                else if (item.Layout?.Preview?.CutIssue is { Length:>0 } cut) omitted=cut;
+                else if (row.Spec.Sheet && (!row.CanDxf || !item.Area.HasValue)) omitted=item.SheetFailure;
+                else if (Kind==BlankKind.Unknown) omitted=item.StockReason;
+            }
+            if (!string.IsNullOrEmpty(omitted)) yield return "Вне раскроя · "+omitted;
+            if (row.DensityIssue!="") yield return row.DensityIssue;
+            if (row.LengthIssue!="") yield return row.LengthIssue;
+            else if (Linear && row.LengthSource!="") yield return "Длина "+row.LengthSource;
+            if (row.Beam?.Oblique==true) yield return "Косой рез. Сверьте торцы и припуск по КД";
+            if (row.CutChoice!=null) yield return row.CutChoice.Description;
+            if (row.CuttingTube is { LocalProfile:true }) yield return "Сечение и длина профиля проверены по телу";
+            if (row.CuttingTube is { LocalProfile:false }) yield return "Марка по свойствам проката. Уточните плотность материала";
+            if (row.ChangeApproved) yield return row.Warning;
+            if (item.Choice!=null || item.PrintDrawing!=null || row.Seal!=null)
+            {
+                yield return item.StockReason;
+                if (item.Choice!=null && row.Seal is { Measurements.Length:>0 } seal) yield return seal.Measurements;
+                if (Kind is BlankKind.ReadyPart or BlankKind.Print3D or BlankKind.SealProfile) yield break;
+            }
+            if (!MassKg.HasValue && row.DensityIssue=="" && string.IsNullOrEmpty(omitted) && row.CuttingTube is not { LocalProfile:false })
+                yield return item.InspectionError.Length!=0 ? item.InspectionError :
+                    row.Amount.DensityKgM3==null ? "Нет плотности для расчёта массы" : "Масса заготовки не определена";
+        }
+        return string.Join("\n",Sources.SelectMany(Lines).Distinct());
+    }
+
     internal static List<BlankReportRow> Build(IEnumerable<ProductionItem> items,CancellationToken token)
     {
         var rows=new List<BlankReportRow>();
@@ -118,7 +164,7 @@ internal sealed class BlankReportRow
                 if (group.Key!="" && group.Count()>1 && line.MassKg is double mass &&
                     (line.Linear || item.Layout?.Preview!=null))
                 {
-                    string cut=line.Linear ? "" : FlatComparison.CutKey(item.Layout!.Preview!);
+                    string cut=line.Linear ? "" : item.Row.CutChoice?.Key ?? FlatComparison.CutKey(item.Layout!.Preview!);
                     var key=(line.Detail,line.Material,line.Operation,item.Row.EmbodimentKey,line.LengthMm,Math.Round(mass,9),cut);
                     if (same.TryGetValue(key,out var previous))
                     {
@@ -144,7 +190,7 @@ internal sealed class BlankReportRow
     internal BlankReportRow(ProductionItem item)
     {
         Sources.Add(item);
-        var row=item.VerifiedStock ?? item.Row;
+        var row=item.Row.Spec.Sheet ? item.Row : item.VerifiedStock ?? item.Row;
         var spec=row.Spec;
         string marking=BlankTypes.DrawingSuffix.Replace(row.ExportMarking,"");
         bool noDrawing=row.NoDrawing || marking!=row.ExportMarking;
@@ -153,20 +199,46 @@ internal sealed class BlankReportRow
         Detail=string.Join(" - ",new[]{marking,row.DisplayName}.Where(s=>!string.IsNullOrWhiteSpace(s)));
         Quantity=row.Quantity;
         Material=Regex.Replace(row.FullMaterial,@"\s+"," ").Trim();
-        Linear=spec.Pipe || spec.RoundBar;
+        Linear=spec.BarStock || spec.RoundBar;
         Metal=BendRules.MetalStock(row);
-        Kind=BlankTypes.For(row,item.Layout?.HasFolds);
+        Kind=item.StockKind;
+        if (Kind is BlankKind.Print3D or BlankKind.SealProfile or BlankKind.ReadyPart)
+        {
+            Operation=Kind switch
+            {
+                BlankKind.Print3D=>"3D-печать",
+                BlankKind.ReadyPart=>"Готовая деталь",
+                _=>item.Choice==null ? "Уплотнительный профиль" : "Резка профиля"
+            };
+            if (Kind==BlankKind.SealProfile && item.Choice!=null)
+            {
+                Linear=true;
+                LengthMm=item.Choice.Length;
+            }
+            Metal=false;
+            return;
+        }
         if (spec.Billet)
         {
             Operation="-";
             if (row.Problem=="" && (!row.SourceChanged || row.ChangeApproved)) MassKg=row.Amount.Kg;
             return;
         }
-        Operation=row.RolledShell ? "Вальцовочный станок" : spec.RoundBar ? "Токарный станок" :
+        Operation=Kind==BlankKind.Unknown && (row.Problem!="" || row.SheetIssue!="") ? "Проверить модель" :
+            item.InPurchase ? "Уточнить поставку" :
+            Kind==BlankKind.Unknown && ManualStock.Available(row) ? "Выбрать заготовку" :
+            item.Choice!=null ? "Токарный станок" : row.RolledShell ? "Вальцовочный станок" : spec.RoundBar ? "Токарный станок" :
+            spec.Beam ? "Лентопильный станок" :
             spec.Pipe ? (noDrawing ? "Лентопильный станок" : "Лазерный труборез") :
             spec.Sheet ? (!noDrawing && Kind==BlankKind.BentSheet ? SheetOperation(item) : "-") : "н/д";
 
-        if (row.Problem!="" || row.SourceChanged && !row.ChangeApproved) return;
+        if (row.Spec.Sheet && item.VerifiedStock is { } other && other.Spec.Thickness!=spec.Thickness)
+        {
+            item.Issues.Add("Конфликт толщины детали и тела. Сверьте материал по КД",IssueLevel.Error);
+            return;
+        }
+        if (row.Problem!="" || row.SourceChanged && !row.ChangeApproved || row.SheetIssue.Length!=0 ||
+            row.BeamIssue.Length!=0 || row.DensityIssue.Length!=0) return;
         double? volume;
         if (Linear)
         {
@@ -203,12 +275,13 @@ internal sealed class BlankReportRow
         }
         else
         {
-            item.Issues.Add("Не определён вид заготовки");
+            if (item.TechnologyIssue=="" && !item.Issues.Contains(item.StockReason))
+                item.Issues.Add(item.StockReason,item.InPurchase ? IssueLevel.Recommendation : IssueLevel.Warning);
             return;
         }
         if (volume*row.Amount.DensityKgM3 is double kg && kg>0 && kg<double.PositiveInfinity)
             MassKg=kg;
-        else if (item.Row.CuttingTube==null) item.Issues.Add("Для расчёта массы заготовки нужна плотность материала модели");
+        else if (item.Row.CuttingTube is not { LocalProfile:false }) item.Issues.Add("Для расчёта массы заготовки нужна плотность материала модели");
     }
 }
 
@@ -238,12 +311,6 @@ internal sealed partial class KompasAssembly
                     var stock=row.ForBranch(row.Quantity);
                     stock.Material=material;
                     stock.Amount=ReadAmount(body);
-                    if (row.Spec.Sheet && stock.Spec.Sheet && stock.Spec.Thickness!=row.Spec.Thickness &&
-                        InspectFlatBody(part,body,stock,stock.Amount.M3) is { } flat)
-                    {
-                        FlatArea.Measure(flat,null,out item.OutsideArea);
-                        if (item.OutsideArea!=null) item.VerifiedStock=stock;
-                    }
                     if (row.Spec.Pipe && stock.Spec.Pipe && !stock.Spec.RoundPipe && bounds is { } b &&
                         row.Spec.AxialMillimeters(b.X,b.Y,b.Z)==null &&
                         stock.Spec.AxialMillimeters(b.X,b.Y,b.Z) is double size)

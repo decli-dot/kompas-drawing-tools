@@ -82,7 +82,7 @@ internal sealed partial class AssemblyPage
         {
             ActionItem("Проверить изделие", () => Review());
             if (!FromDisk && composition is { } data)
-                foreach (var node in data.UniqueComponents.Append(data.Root).Where(n=>n.Item.CanRebuild))
+                foreach (var node in data.UniqueComponents.Append(data.Root).Where(data.AllowsRebuild))
                     ActionItem("Перестроить сборку "+node.Item.ExportMarking+"…",()=>OfferRebuild(data,node));
             ActionItem("Проверить и сообщить об ошибке…",()=>Review(offerReport:true));
             ActionItem("Только с замечаниями", () => onlyIssues.Checked = !onlyIssues.Checked, onlyIssues.Checked);
@@ -103,7 +103,10 @@ internal sealed partial class AssemblyPage
                     " · листов " + previous.Sheets + (previous.Edits?.Changed==true ? " · ручная правка" : ""),
                     () => ShowLayout(previous));
             menu.Items.Add(new ToolStripSeparator());
+            ActionItem("Выбрать заготовку…",ChooseStock);
             ActionItem("Подготовка заготовок…",ConfigureBlanks);
+            if (table.CurrentRow?.Tag is ComponentNode cut && cut.Item.CanDxf)
+                ActionItem("Контуры реза…",()=>ReviewCut(cut.Item),cut.Item.CutChoice!=null);
             ActionItem("Габариты листа…", ConfigureFormats,production.Formats.Length!=0);
             ActionItem("Раскрой листов · DXF · " + scope,
                 () => Review(new ProductionOptions { SheetDxf = true, Subset = selected.Count>0 }));
@@ -413,12 +416,14 @@ internal sealed partial class AssemblyPage
             review.Clear();
             verified.Clear();
             results.Clear();
+            foreach (var warning in batch.Output.Warnings) log.Add(warning);
             coverage=$"Проверка изделия · {DateTime.Now:HH:mm:ss} · позиций {batch.Items.Count} · " +
                 $"контуров {batch.Items.Count(i=>i.Layout!=null)} · вне раскроя {batch.Plan?.Missed}";
         }
         foreach (var (entry,issues) in batch.Review())
         {
             var row = entry.Row;
+            UpdatePositionKind(row,entry.StockKind);
             if (entry.Layout != null) SetLayoutDimensions(row,entry.Size,entry.Layout);
             if (issues.Length == 0)
             {
@@ -469,7 +474,7 @@ internal sealed partial class AssemblyPage
             // Include unavailable leaf sheets in a full preview so that
             // the user can see which blanks could not be placed.
             options = options.Where(p => (selected.Count == 0 || selected.Contains(p.Key)) &&
-                (p.Key.CanDxf || parameters.Workbook && (p.Key.CanIges || p.Key.CuttingTube!=null) ||
+                (p.Key.CanDxf || parameters.Workbook && (p.Key.CanIges || p.Key.CuttingTube!=null || p.Key.Spec.Beam || p.Key.Manual!=null) ||
                  previewLayout && !parameters.Subset && p.Key.IsItem && p.Key.Spec.Sheet))
                 .ToDictionary(p=>p.Key,p=>p.Value);
             if (options.Count == 0) { Message(previewLayout ? "Нет листовых деталей для предпросмотра." :
@@ -485,11 +490,11 @@ internal sealed partial class AssemblyPage
             Post(()=>Message(previewLayout ? "Размещение заготовок на листах…" :
                 parameters.BlankReport ? "Расчёт массы заготовок…" :
                 parameters.Cards && !parameters.Workbook && !parameters.Report && !parameters.SheetDxf ?
-                "Создание карт гибов…" : "Расчёт раскроя листов и труб…"));
+                "Создание карт гибов…" : "Расчёт раскроя листов и хлыстов…"));
             if (write)
             {
-                session.CheckOutputSources(data,token);
-                batch.WriteDocuments(target!,parameters,token,beforePublish:()=>session.CheckOutputSources(data,token));
+                session.CheckOutputSources(data,token,batch.Items);
+                batch.WriteDocuments(target!,parameters,token,beforePublish:()=>session.CheckOutputSources(data,token,batch.Items));
             }
             else batch.PlanStock(parameters,token);
             token.ThrowIfCancellationRequested();

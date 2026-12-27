@@ -12,7 +12,7 @@ internal sealed partial class AssemblyPage
     private readonly HashSet<string> offeredRecovery=new(StringComparer.OrdinalIgnoreCase);
     internal event Action<Action<Preferences>>? ProductionPreferencesChanged;
 
-    internal bool ConfirmLayoutChanges(string action)
+    internal bool ConfirmLayoutChanges(string action,ComponentRow? affected=null)
     {
         if (composition==null) return true;
         var product=composition.Product;
@@ -21,7 +21,7 @@ internal sealed partial class AssemblyPage
         for (int i=0;i<variants.Length;i++)
         {
             var edits=variants[i];
-            if (!edits.Unsaved) continue;
+            if (!edits.Unsaved || affected!=null && !edits.Includes(affected)) continue;
             string scope=edits.Subset ? "выбранные позиции" : "вся сборка";
             string recovery=edits.AutosavedAt.HasValue && File.Exists(edits.RecoveryPath)
                 ? "Автокопия останется доступна для восстановления."

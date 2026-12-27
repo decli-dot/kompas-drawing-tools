@@ -13,7 +13,7 @@ internal sealed partial class KompasAssembly
         if (solids != 1 || row.HasBodies)
             throw new UserInputException("Для отдельного DXF нужна деталь с одним твёрдым телом.");
         if (!row.CanDxf)
-            throw new UserInputException("Не удалось подтвердить листовую заготовку для DXF. " + row.FlatIssue);
+            throw new UserInputException("Не удалось подтвердить листовую заготовку для DXF. " + row.SheetIssue);
     }
 
     // Keep the live document on this STA. Only the proposed name and the user's

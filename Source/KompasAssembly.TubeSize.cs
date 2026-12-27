@@ -57,12 +57,12 @@ internal sealed partial class KompasAssembly
         result.Notes.Add(result.TubeComparison);
     }
 
-    // Only use a rotation-independent comparison after verifying two complete
-    // concentric cylinders and two annular ends. A drilled or bevelled tube
-    // must still take the regular mesh comparison path.
+    // Require the complete surfaces of a round or rectangular tube.
+    // Drilled, bevelled and mitred tubes still use the full mesh comparison.
     private string? SimpleTube(AssemblyComposition data, ComponentRow row, System.Threading.CancellationToken token)
     {
-        if (row.Kind != ComponentKind.Body || !row.Spec.RoundPipe) return null;
+        if (row.Kind!=ComponentKind.Body || !row.Spec.RoundPipe &&
+            (row.Spec.ProfileSection==null || row.ObliqueTubeCut || row.AssemblyMachining)) return null;
         string? key = null;
         try
         {
@@ -71,6 +71,11 @@ internal sealed partial class KompasAssembly
             {
                 using var feature = As(part, "IFeature7");
                 using var body = FindBody(doc, feature, row);
+                if (!row.Spec.RoundPipe)
+                {
+                    key=StraightProfileKey(body,row.Spec,token);
+                    return;
+                }
                 if (BodyBounds(body) is not { } b ||
                     RoundSection(body, new[] { b.X, b.Y, b.Z }) is not { } size) return;
                 using var solid = As(body, "IFeature7");

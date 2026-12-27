@@ -7,7 +7,7 @@ namespace KompasDrawingTools;
 
 internal sealed class ProductMaterial
 {
-    private static readonly Regex Prefix = new(@"^(Лист|Труба|Круг|Пруток\s+круглый)(?!\p{L})", RegexOptions.IgnoreCase);
+    private static readonly Regex Prefix = new(@"^(Лист|Труба|Двутавр|Круг|Пруток\s+круглый)(?!\p{L})", RegexOptions.IgnoreCase);
     private static readonly Regex BilletPrefix = new(@"^изделие(?:\s*[-‐‑–—]\s*|\s+)заготовка\b", RegexOptions.IgnoreCase);
     internal static bool BilletField(string name) => BilletPrefix.Match(name) is { Success:true } m && m.Length==name.Length;
     internal static string BilletMaterial(string description) =>
@@ -29,7 +29,9 @@ internal sealed class ProductMaterial
     internal bool FlatCandidate { get; }
     internal bool MeasuredSheet { get; }
     internal bool Billet { get; }
-    internal bool CheckBody => Sheet || Pipe || RoundBar || FlatCandidate;
+    internal bool CheckBody => Sheet || Pipe || Beam || RoundBar || FlatCandidate;
+    internal bool Beam { get; }
+    internal bool BarStock => Pipe || Beam;
     internal bool Sheet { get; }
     internal bool Pipe { get; }
     internal bool RoundPipe { get; }
@@ -120,6 +122,17 @@ internal sealed class ProductMaterial
             ? StockFraction.Replace(text, "$1;", 1) : text;
     }
 
+    internal ProductMaterial(string material, BeamStock beam)
+    {
+        var original=new ProductMaterial(material);
+        string raw=Regex.Replace(UnpackFraction(material),@"\s+"," ").Trim();
+        Beam=true;
+        Stock=original.Beam ? original.Stock : "Двутавр "+beam.Section;
+        Grade=original.Beam ? original.Grade : Standard.Replace(raw,"").Trim();
+        SectionAreaMm2=beam.Area;
+        StockKey="ДВУТАВР|"+beam.Key+"|"+raw.ToUpperInvariant();
+    }
+
     internal ProductMaterial(string material)
     {
         // KOMPAS stores a fraction as $d<stock and standard>;<grade and standard>$.
@@ -140,10 +153,18 @@ internal sealed class ProductMaterial
         }
         Sheet = prefix.Value.Equals("Лист", StringComparison.OrdinalIgnoreCase);
         Pipe = prefix.Value.Equals("Труба", StringComparison.OrdinalIgnoreCase);
-        RoundBar = !Sheet && !Pipe;
+        Beam = prefix.Value.Equals("Двутавр",StringComparison.OrdinalIgnoreCase);
+        RoundBar = !Sheet && !Pipe && !Beam;
         string body = raw.Substring(prefix.Length).Trim();
         string[] parts = body.Split(';');
         string first = Standard.Replace(parts[0], "").Trim();
+        if (Beam)
+        {
+            Stock=("Двутавр "+first).Trim();
+            Grade=parts.Length>1 ? Standard.Replace(parts[1],"").Trim() : "";
+            StockKey=raw.ToUpperInvariant();
+            return;
+        }
         if (RoundBar)
         {
             Stock = "Круг";

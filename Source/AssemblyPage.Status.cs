@@ -273,7 +273,13 @@ internal sealed partial class AssemblyPage
     {
         UpdateActions();
         if (Busy || composition == null) return;
-        if (ReviewOnly) { Message("Для этой детали нет DXF или IGES."); return; }
+        if (ReviewOnly)
+        {
+            var item=composition.Product;
+            Message(item.Manual?.Description ?? (ManualStock.Available(item)
+                ? "Способ поставки · Раскрой → Выбрать заготовку…" : "Для этой детали нет DXF или IGES."));
+            return;
+        }
         bool some = selected.Count != 0;
         var items = some ? selected.ToList() : composition.Rows.Where(r => r.CanDxf || r.CanIges).ToList();
         var text = new List<string> { some ? $"Выбрано {items.Count}" :

@@ -7,12 +7,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.0/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.0/KompasDrawingTools-0.12.0-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools-0.12.1-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.12.0"><strong>Версия 0.12.0</strong></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.12.1"><strong>Версия 0.12.1</strong></a>
   &nbsp; · &nbsp; КОМПАС-3D v23 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; .NET Framework 4.8
 </p>
 
@@ -177,11 +177,11 @@
 
 ## Первый запуск
 
-1. Скачайте EXE или ZIP с инструкцией. Сверьте SHA-256 файла с [контрольными суммами версии 0.12.0](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.0/SHA256SUMS.txt).
+1. Скачайте EXE или ZIP с инструкцией. Сверьте SHA-256 файла с [контрольными суммами версии 0.12.1](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/SHA256SUMS.txt).
 2. Если выбрали ZIP, распакуйте архив. Поместите `KompasDrawingTools.exe` в локальную папку с правом записи. Запустите КОМПАС-3D v23 и приложение с одинаковыми правами. Установка не требуется.
 3. На вкладке **«Технологическая проработка»** нажмите **«Из открытого документа»** или выберите модель с диска через <kbd>Ctrl</kbd>+<kbd>O</kbd>. Чтобы опробовать **«Заполнение чертежа»**, откройте копию `.cdw`.
 
-**Уже пользуетесь 0.11.5?** Нажмите <kbd>F1</kbd> → **«Проверить обновления»**, дождитесь загрузки и выберите **«Установить и перезапустить»**. После запуска окно получит название **KOMPAS Engineering Tools**.
+**Обновление с 0.12.0 и 0.11.5.** Нажмите <kbd>F1</kbd> → **«Проверить обновления»**, дождитесь загрузки и выберите **«Установить и перезапустить»**. Программа заменит EXE в той же папке. Настройки и каталог ТТ сохранятся.
 
 <details>
 <summary><strong>Обновления и перенос настроек</strong></summary>
@@ -192,12 +192,12 @@
 
 </details>
 
-## Новое в 0.12.0
+## Новое в 0.12.1
 
-- **Большие сборки.** Быстрее работают поиск, сброс фильтров и массовый выбор деталей. После очистки поиска таблица возвращается к выбранному вхождению.
-- **[Сравнение версий](docs/assembly.md#версии-изделия).** Если у двух деталей совпадают имена файлов и наименования, добавление одной больше не отправляет неизменённую деталь в повторную выгрузку.
-- **Раскрой труб.** Программа быстрее подбирает подходящий остаток хлыста для каждого отрезка.
-- **[Обновление на месте](docs/setup.md#проверка-обновлений).** После успешного запуска программа убирает распознанные резервные копии прошлых обновлений. Имя EXE и ярлыки сохраняются.
+- **[Выбор заготовки](docs/assembly.md#как-уточнить-вид-заготовки).** Для деталей вращения можно указать круг, круглую трубу или готовую деталь. Для уплотнения выберите поставку целиком или задайте длину отрезка с припуском.
+- **[Контуры реза](docs/assembly.md#контуры-реза-и-гравировка).** Перед выгрузкой DXF можно выбрать диаметр по чертежу и перенести надпись на слой гравировки `ENGRAVING`.
+- **Раскрой профилей.** Программа учитывает прямые двутавры с косыми торцами и сверяет сечение и длину профильной трубы с геометрией тела.
+- **[Ведомость и ПДО](docs/assembly.md#уплотнительные-профили-и-3d-печать).** Программа выделяет детали для 3D-печати по требованиям чертежа и показывает, где нужно уточнить комплект поставки или исправить модель.
 
 [Последний выпуск](https://github.com/decli-dot/kompas-drawing-tools/releases/latest) · [История изменений](CHANGELOG.md)
 

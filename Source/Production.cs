@@ -62,27 +62,75 @@ internal sealed class ProductionItem
     internal readonly ComponentRow Row;
     internal string Geometry = "";
     internal string? VerifiedTube;
+    internal BlankDrawing? PrintDrawing;
+    internal string TechnologyIssue="";
+    internal readonly ManualStock? Choice;
+    internal BlankKind StockKind => Choice?.Kind ?? (PrintDrawing!=null ? BlankKind.Print3D :
+        BlankTypes.For(Row.Spec.Sheet ? Row : VerifiedStock ?? Row,Layout?.HasFolds));
+    internal bool InPurchase => StockKind==BlankKind.Unknown && Row.SupplyContext!="" &&
+        Row.Problem=="" && Row.SheetIssue=="" && Row.MissingTubeStock=="" && Row.BeamIssue=="" && !Row.MissingLink;
+    internal string StockReason
+    {
+        get
+        {
+            if (Choice!=null) return Choice.Description;
+            if (PrintDrawing!=null) return "3D-печать по ТТ · "+PrintDrawing.Path;
+            if (Row.Seal!=null) return Row.Seal.Description;
+            if (StockKind!=BlankKind.Unknown || !Row.IsItem) return "";
+            string reason=TechnologyIssue!="" ? TechnologyIssue :
+                Row.Material=="" ? "Материал не задан" :
+                Row.Turned is { } part && ManualStock.Available(Row)
+                    ? part.Limits+". Выберите заготовку с припуском или готовую деталь в меню «Раскрой»" :
+                Row.StockReason!="" ? Row.StockReason :
+                "По материалу и геометрии нельзя установить способ изготовления";
+            return (InPurchase ? "В составе узла. "+Row.SupplyContext+
+                ". Уточните, требуется ли отдельное изготовление. " : "Не определён вид заготовки. ")+reason;
+        }
+    }
     internal ExportOptions LayoutOptions;
     internal readonly ReviewIssues Issues = new();
     internal ExportResult? Layout;
     internal bool ProjectionFailed { get; private set; }
+    internal string InspectionError { get; private set; } = "";
+    internal string SheetFailure
+    {
+        get
+        {
+            if (Row.SheetIssue.Length!=0) return Row.SheetIssue;
+            if (Row.Blank!=null && !Row.PrepareBlank) return Row.BlankHint;
+            if (InspectionError.Length!=0) return InspectionError;
+            if (Row.SourceChanged && !Row.ChangeApproved) return Row.Warning;
+            if (!Row.CanDxf) return "Нет листовой геометрии для развёртки";
+            if (Layout?.Preview==null) return "Развёртка не получена. Проверьте модель и повторите построение";
+            return Layout.Preview.Closed ? "Не определена площадь контура заготовки" : "Разомкнут контур развёртки";
+        }
+    }
     internal double? Area, OutsideArea, ProfileSectionMm2;
     internal ComponentRow? VerifiedStock;
     internal readonly ComponentRow CuttingRow;
     internal readonly List<FlatArea.Loop> Contours = new();
-    internal string Size => Layout?.Dimensions ?? Row.Dimensions;
-    internal double? Millimeters => Row.TubeLengthMm ?? (Row.CanIges && double.TryParse(Row.Dimensions.Replace(',', '.'),
+    internal string Size => Choice?.Length is double length ? ProductMaterial.Mm(length) :
+        Layout?.Dimensions ?? Row.Dimensions;
+    internal double? Millimeters => Choice?.Length ?? Row.Beam?.Length ?? Row.TubeLengthMm ?? (Row.CanIges && double.TryParse(Row.Dimensions.Replace(',', '.'),
         NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mm) ? mm : (double?)null);
     internal double? Length => Millimeters / 1000;
     internal ProductionItem(ComponentRow row)
     {
         CuttingRow = Row = row;
-        if (row.CuttingTube is { } tube)
+        Choice=row.Manual;
+        if (Choice!=null)
+        {
+            CuttingRow=Choice.CuttingCopy(row);
+            if (CuttingRow!=row) VerifiedStock=CuttingRow;
+        }
+        else if (row.CuttingTube is { } tube)
         {
             // A stock override must not change the source snapshot or enable IGES.
             CuttingRow=row.ForBranch(row.Quantity);
             CuttingRow.Material=tube.Material;
-            CuttingRow.Amount=default; // The model density belongs to the assembly.
+            if (tube.LocalProfile && row.TubeLengthMm is double length && length>0)
+                ProfileSectionMm2=row.Amount.M3*1e9/length;
+            else CuttingRow.Amount=default; // Inherited density belongs to the assembly.
             VerifiedStock=CuttingRow;
         }
         Issues.AddRange(ModelIssues(row));
@@ -104,16 +152,20 @@ internal sealed class ProductionItem
         foreach (var issue in StockChecks.Findings(row)) yield return issue;
         if (row.Material.Length == 0) yield return new("Не задан материал");
         if (row.ExportMarking.Length == 0) yield return new("Нет обозначения");
-        if (row.Spec.Sheet && !row.BaseDxf && row.FlatIssue == "") yield return new("Нет листовой геометрии для развёртки",IssueLevel.Error);
+        if (row.SheetIssue.Length>0 && row.SheetIssue!=warning)
+            yield return new(row.SheetIssue,IssueLevel.Error);
+        if (row.DensityIssue.Length>0 && row.DensityIssue!=warning) yield return new(row.DensityIssue);
+        if (row.Spec.Sheet && !row.BaseDxf && row.SheetIssue=="") yield return new("Нет листовой геометрии для развёртки",IssueLevel.Error);
     }
 
     internal static ReviewIssue ModelNotice(ComponentRow row,string text) => new(text,
         text == StockChecks.SourceNotice ? IssueLevel.Recommendation :
-        row.FlatIssue.Length != 0 && text == row.FlatIssue ? IssueLevel.Error : IssueLevel.Warning);
+        row.SheetIssue.Length != 0 && text == row.SheetIssue ? IssueLevel.Error : IssueLevel.Warning);
 
     internal void RecordInspectionFailure(Exception ex)
     {
         ProjectionFailed = Row.CanDxf && Layout == null;
+        InspectionError=ex.Message;
         var failure = ReviewIssue.InspectionFailure(ex.Message,ex);
         Issues.Add(failure.Text,failure.Level);
     }
@@ -184,6 +236,32 @@ internal sealed class ProductionBatch
         return a.LeftHanded != b.LeftHanded || FlatComparison.Mirrored(first.Layout.Preview, second.Layout.Preview);
     }
 
+    // Ignore only triangulation differences. The two opposite faces of each
+    // solid have already been checked in the common frame by InspectFlatBody.
+    // A contour alone says nothing about a bend, a chamfer or a blind recess.
+    private static bool IdenticalPrisms(ProductionItem a,ProductionItem b)
+    {
+        static bool Verified(ProductionItem item)
+        {
+            var row=item.Row;
+            return row.Kind==ComponentKind.Body && row.NoDrawing && row.CanDxf && row.FromSolid &&
+                !row.Sheet && !row.RolledShell && row.Blank==null && row.Flange==null && !row.AssemblyMachining &&
+                (row.Rectangle || row.ProfileKey is { Length: >0 } key && !key.StartsWith("Chamfer/",StringComparison.Ordinal)) &&
+                row.CutChoice==null && row.Spec.Grade.Length>0 && row.Spec.StockKey.Length>0 &&
+                item.Layout is { FromPreviewStore:false, Errors.Count:0, HasFolds:false, Preview.Closed:true } result &&
+                result.Preview.CutIssue.Length==0 && result.Preview.Geometry.All(c=>
+                    c.Marking || c.Style==CuttingDxf.Cut && c.Kind is "LINE" or "ARC" or "CIRCLE") &&
+                item.Area is >0 && row.ModelThickness is >0 && row.Amount.M3 is double volume &&
+                Math.Abs(item.Area.Value*row.ModelThickness.Value/1000-volume)<=volume*1e-7;
+        }
+        if (!Verified(a) || !Verified(b) || a.Row.EmbodimentKey!=b.Row.EmbodimentKey ||
+            a.Row.Spec.StockKey!=b.Row.Spec.StockKey || a.Row.ModelThickness!=b.Row.ModelThickness ||
+            a.Row.Amount.Kg is not double mass || b.Row.Amount.Kg is not double other ||
+            Math.Abs(mass-other)>mass*1e-7 || !a.Row.Amount.SameDensity(b.Row.Amount)) return false;
+        string key=FlatComparison.CutKey(a.Layout!.Preview!,precise:true);
+        return key.Length!=0 && key==FlatComparison.CutKey(b.Layout!.Preview!,precise:true);
+    }
+
     internal void CheckDuplicates()
     {
         var known = Items.Where(i => i.Row.IsItem && i.Geometry.Length > 0 && i.Row.ExportMarking.Length > 0).ToArray();
@@ -193,9 +271,12 @@ internal sealed class ProductionBatch
             string Shape(ProductionItem i) => measured ? i.VerifiedTube! : i.Geometry;
             if (group.Select(Shape).Distinct().Count() <= 1) continue;
             foreach (var item in group)
-                item.Issues.Add("Одинаковое обозначение, разная геометрия · " +
-                    string.Join(", ", group.Where(i => Shape(i) != Shape(item))
-                        .Select(i => i.Row.Description).Distinct().Take(5)),IssueLevel.Error);
+            {
+                var conflicts=group.Where(i=>Shape(i)!=Shape(item) && !IdenticalPrisms(item,i))
+                    .Select(i=>i.Row.Description).Distinct().Take(5).ToArray();
+                if (conflicts.Length>0) item.Issues.Add("Одинаковое обозначение, разная геометрия · "+
+                    string.Join(", ",conflicts),IssueLevel.Error);
+            }
         }
         var sheets = Items.Where(i => i.Layout?.Preview != null && i.Row.ExportMarking.Length > 0 &&
             i.Row.Spec.StockKey.Length > 0 && i.Row.Spec.Thickness.HasValue && i.Row.Spec.Grade.Length > 0);
@@ -238,20 +319,23 @@ internal sealed class ProductionBatch
     internal void WriteDocuments(string target, ProductionOptions options, CancellationToken token, bool summary = false,
         Action? beforePublish = null)
     {
+        if (options.Workbook || options.SheetDxf || options.Report || summary) PlanStock(options,token);
         if (options.BlankReport)
         {
             var report = BlankReportRow.Build(Items,token).Where(options.Sections.Includes).ToList();
             var components=options.Sections.Components(Items.Select(i=>i.Row),options.Volume);
-            if (report.Count == 0 && components.Count == 0) Output.Errors.Add("В выбранных разделах нет позиций для отчёта.");
+            if (report.Count == 0 && components.Count == 0) Output.Errors.Add(BlankSections.EmptyHint(Items.Any(i=>i.Row.IsItem)));
             else
             {
                 int missing = report.Count(r=>!r.MassKg.HasValue);
-                Output.StockSummary = $"Заготовки · позиций {report.Count} · штук {report.Sum(r=>r.Quantity)} · без расчёта массы {missing}";
+                Output.StockSummary = report.Count==0 ? $"Комплектующие · позиций {components.Sum(g=>g.Rows.Count)}" :
+                    $"Заготовки · позиций {report.Count} · штук {report.Sum(r=>r.Quantity)} · без расчёта массы {missing}";
+                int incomplete=Plan?.MissingModels ?? StockPlan.CountMissingModels(Items,source);
+                if (incomplete!=0) Output.StockSummary+=" · "+StockPlan.Incomplete(incomplete);
                 ExportFiles.Write(Output,ProductionOptions.Next(target,"Отчёт по заготовкам",".xlsx"),
-                    file=>StockWorkbook.WriteBlankReport(file,Product,report,token,components:components),beforePublish);
+                    file=>StockWorkbook.WriteBlankReport(file,Product,report,token,components:components,inspection:Plan,missingModels:incomplete),beforePublish);
             }
         }
-        if (options.Workbook || options.SheetDxf || options.Report || summary) PlanStock(options,token);
         if (options.Workbook)
         {
             if (Items.Count == 0) Output.Errors.Add("Нет позиций для ведомости");
@@ -407,8 +491,7 @@ internal sealed partial class KompasAssembly
                     var section = verified ? data.Geometry.Section(row,pair.Value) : null;
                     i.Issues.AddRange(section ?? PreviewTube(data, row, pair.Value, token).Warnings);
                 }
-                if (blankReport && (row.Spec.Pipe && !row.Spec.RoundPipe ||
-                    row.Spec.Sheet && !row.Sheet && !row.BaseDxf && row.ModelThickness!=null))
+                if (blankReport && row.Spec.Pipe && !row.Spec.RoundPipe)
                     InspectBlankStock(data,i,token);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -425,6 +508,15 @@ internal sealed partial class KompasAssembly
                 foreach (var item in group) item.VerifiedTube = SimpleTube(data, item.Row, token);
             }
             batch.CheckDuplicates();
+        }
+        if (check || sheets || blankReport) CheckBlankDrawings(data,batch,token,status,check);
+        foreach (var item in batch.Items.Where(i=>i.Row.IsItem && i.Row.Problem=="" && i.Row.SheetIssue=="" &&
+            i.Row.BeamIssue=="" && i.Row.MissingTubeStock==""))
+        {
+            string reason=item.StockReason;
+            if (reason!="" && item.PrintDrawing==null && item.TechnologyIssue=="")
+                item.Issues.Add(reason,item.InPurchase || item.Choice!=null || item.Row.Seal!=null
+                    ? IssueLevel.Recommendation : IssueLevel.Warning);
         }
         int reused=data.Flats.Hits-initialHits;
         status(reused>0 ? $"Повторная сверка состава · использовано готовых развёрток {reused} из {total}" :
@@ -445,9 +537,13 @@ internal static class FlatArea
         internal readonly List<(double X,double Y)> Points = new();
         internal readonly List<bool> Curved = new();
         internal (double X,double Y,double Radius)? Circle;
+        internal int Depth;
+        internal Loop? Parent;
+        internal readonly List<CuttingDxf.Curve> Curves=new();
         internal bool Hole;
         internal void Add((double X,double Y)[] points,CuttingDxf.Curve curve)
         {
+            Curves.Add(curve);
             if (curve.Kind=="CIRCLE") Circle=(curve.Points[0],curve.Points[1],curve.Points[2]);
             if (Points.Count==0) Points.Add(points[0]);
             for (int j=1;j<points.Length;j++)
@@ -488,33 +584,52 @@ internal static class FlatArea
     {
         outsideArea=null;
         if (!flat.Closed) return null;
-        var edges = flat.Geometry.Where(c => c.Style == CuttingDxf.Cut).Select(c =>
+        var edges=flat.Geometry.Where(c=>c.Style==CuttingDxf.Cut).Select(c=>
         {
-            var points = SheetLayout.Sample(c).ToArray();
-            return (Points:points, Area:TwiceArea(c,points), Curve:c);
-        }).ToList();
+            var points=SheetLayout.Sample(c).ToArray();
+            return (Points:points, Area:TwiceArea(c,points), Curve:c,
+                A:flat.Connection(points[0]), B:flat.Connection(points[points.Length-1]));
+        }).ToArray();
+        // The DXF validator already checks endpoint degrees. Link the same
+        // snapped endpoints once instead of scanning every unused edge for
+        // each segment of a long engraving or perforated sheet.
+        var links=new Dictionary<(long,long),(int First,int Second)>();
+        var used=new bool[edges.Length];
+        bool Index((long,long) end,int i)
+        {
+            if (!links.TryGetValue(end,out var value)) links.Add(end,(i,-1));
+            else if (value.Second<0) links[end]=(value.First,i);
+            else return false;
+            return true;
+        }
+        for (int i=0;i<edges.Length;i++)
+        {
+            var edge=edges[i];
+            if (edge.A!=edge.B && (!Index(edge.A,i) || !Index(edge.B,i))) return null;
+        }
         var loops = new List<(Loop Path, double Area, double Left, double Bottom, double Right, double Top)>();
-        while (edges.Count > 0)
+        for (int i=edges.Length-1;i>=0;i--)
         {
-            var first = edges[edges.Count-1];
+            if (used[i]) continue;
+            used[i]=true;
+            var first=edges[i];
             var path = new Loop();
             path.Add(first.Points,first.Curve);
             var ring = path.Points;
             double area = first.Area;
-            edges.RemoveAt(edges.Count-1);
-            var origin = flat.Connection(ring[0]);
-            while (origin != flat.Connection(ring[ring.Count-1]))
+            var end=first.B;
+            while (end!=first.A)
             {
-                var end = flat.Connection(ring[ring.Count-1]);
-                int next = edges.FindIndex(e => flat.Connection(e.Points[0]) == end ||
-                    flat.Connection(e.Points[e.Points.Length-1]) == end);
-                if (next < 0) return null;
-                var segment = edges[next].Points;
-                bool reverse = flat.Connection(segment[0]) != end;
-                area += reverse ? -edges[next].Area : edges[next].Area;
-                if (reverse) Array.Reverse(segment);
-                path.Add(segment,edges[next].Curve);
-                edges.RemoveAt(next);
+                if (!links.TryGetValue(end,out var pair)) return null;
+                int next=used[pair.First] ? pair.Second : pair.First;
+                if (next<0 || used[next]) return null;
+                used[next]=true;
+                var edge=edges[next];
+                bool reverse=edge.A!=end;
+                area+=reverse ? -edge.Area : edge.Area;
+                if (reverse) Array.Reverse(edge.Points);
+                path.Add(edge.Points,edge.Curve);
+                end=reverse ? edge.A : edge.B;
             }
             // sin(2π) is slightly negative. A tiny gap at the seam of a
             // circle changes the crossing parity for other holes in its row.
@@ -527,7 +642,8 @@ internal static class FlatArea
         {
             var p = path.Points[0];
             int depth = 0;
-            foreach (var (other,_,left,bottom,right,top) in loops)
+            double parentArea=double.PositiveInfinity;
+            foreach (var (other,otherArea,left,bottom,right,top) in loops)
             {
                 // Most holes on perforated sheets cannot contain this point.
                 if (other == path || p.X < left || p.X > right || p.Y < bottom || p.Y > top) continue;
@@ -539,16 +655,25 @@ internal static class FlatArea
                     if ((a.Y > p.Y) != (b.Y > p.Y) && p.X < (p.Y-a.Y)*(b.X-a.X)/(b.Y-a.Y)+a.X) inside = !inside;
                 }
                 // Two ray crossings of the same hole leave the point outside.
-                if (inside) depth++;
+                if (!inside) continue;
+                depth++;
+                if (otherArea>area && otherArea<parentArea)
+                {
+                    path.Parent=other;
+                    parentArea=otherArea;
+                }
             }
+            path.Depth=depth;
             path.Hole=(depth & 1)!=0;
             sum += area * (path.Hole ? -1 : 1);
             // Count the outer envelope once, including material inside holes.
             // Any island inside a hole is already covered by that envelope.
             if (depth == 0) outside += area;
         }
-        if (sum > 0 && outside > 0) outsideArea=outside / 2e6;
-        return sum > 0 ? sum / 2e6 : null;
+        if (!(sum>0) || !(outside>0)) return null;
+        flat.RecordContours(loops.Select(l=>l.Path).ToArray());
+        outsideArea=outside / 2e6;
+        return sum / 2e6;
     }
 
     internal static bool MarkIntersects(CuttingDxf dxf)

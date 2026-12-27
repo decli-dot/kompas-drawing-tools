@@ -37,13 +37,20 @@ internal sealed partial class AssemblyPage
 
     private void OfferRebuild(AssemblyComposition data, ComponentNode node)
     {
-        if (Busy || closeAfter || FromDisk || inspectingModel || composition!=data || !node.Item.CanRebuild) return;
+        if (Busy || closeAfter || FromDisk || inspectingModel || composition!=data || !data.AllowsRebuild(node)) return;
         if (!ContentDialog.Ask(this,"Перестроить сборку в КОМПАСе?",
-            node.Item.Description+"\r\nОперация с ошибкой · "+node.Item.InvalidOperation+
+            node.Item.Description+(node.Item.InvalidOperation.Length>0 ? "\r\nОперация с ошибкой · "+node.Item.InvalidOperation :
+                "\r\nКОМПАС отметил изменения в головной сборке.")+
             "\r\n\r\nКОМПАС пересчитает геометрию. Проверьте результат, сохраните модель в КОМПАСе и обновите состав. "+
+            "Работайте на копии комплекта. При сохранении сборки КОМПАС может записать и подсборки. "+
             "Программа не сохраняет изменения автоматически.","Перестроить")) return;
         NavigateModel(node.Item.Description,false,
-            token=>preview.Worker.Connect().OpenComponent(data,node,token,rebuild:true));
+            token=>preview.Worker.Connect().OpenComponent(data,node,token,rebuild:true,
+                confirmChanged:()=>(bool)Invoke(new Func<bool>(()=>!closeAfter && !token.IsCancellationRequested &&
+                    ContentDialog.Ask(this,"Перестроить с несохранёнными изменениями?",
+                        node.Item.Description+"\r\n\r\nДокумент уже изменён в памяти КОМПАСа. "+
+                        "Перестроение затронет его текущее состояние. Проверьте, что открыта нужная копия. "+
+                        "Файл останется открытым без автоматического сохранения.","Перестроить")))));
     }
 
     internal void NavigateModel(string description, bool resume,

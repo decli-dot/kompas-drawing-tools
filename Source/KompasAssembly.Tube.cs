@@ -55,6 +55,21 @@ internal sealed partial class KompasAssembly
         return (chamfers, threads);
     }
 
+    internal static void VerifyTubeOperations((int Chamfers,int Threads) before,(int Chamfers,int Threads) after,
+        ExportOptions options)
+    {
+        bool chamfers=options.HasFlag(ExportOptions.RemoveChamfers);
+        bool threads=options.HasFlag(ExportOptions.RemoveThreads);
+        if (after==(chamfers ? 0 : before.Chamfers,threads ? 0 : before.Threads)) return;
+        if (threads && !chamfers && after.Chamfers<before.Chamfers)
+            throw new TubePreparationException("Вместе с резьбой отключены зависимые фаски. "+
+                $"Активных операций фаски было {before.Chamfers}, осталось {after.Chamfers}.",options);
+        if (chamfers && !threads && after.Threads<before.Threads)
+            throw new TubePreparationException("Вместе с фасками отключены зависимые резьбы. "+
+                $"Активных резьб было {before.Threads}, осталось {after.Threads}.",options);
+        throw new UserInputException("Не удалось исключить только выбранные операции. Проверьте зависимости модели.");
+    }
+
     // Called only on the privately opened M3D copy, in the chosen embodiment.
     private void SimplifyTube(ComDispatch model, ComDispatch part, ExportChoice choice, ExportResult result)
     {
@@ -69,10 +84,10 @@ internal sealed partial class KompasAssembly
             throw new UserInputException("Не удалось перестроить трубу после исключения операций.");
         using var rebuilt = model.RequireObject("TopPart");
         using var feature = As(rebuilt, "IFeature7");
+        VerifyTubeOperations(before,InspectTube(rebuilt),choice.Options);
         if (!feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0 ||
-            InspectTube(rebuilt) != (chamfers ? 0 : before.Chamfers, threads ? 0 : before.Threads) ||
             Objects(feature.GetById(2010, "ResultBodies")).Count(IsSolid) != 1)
-            throw new UserInputException("Не удалось исключить только выбранные операции. Проверьте зависимости модели.");
+            throw new UserInputException("После упрощения трубы не подтверждено одно исправное тело. Проверьте зависимости модели.");
         if (chamfers) result.Notes.Add($"Исключено операций фаски при экспорте IGES · {before.Chamfers}");
         if (threads) result.Notes.Add($"Исключено резьб при экспорте IGES · {before.Threads}");
         CheckTubeSize(rebuilt,choice.Row,original,TubeBounds(rebuilt),result);

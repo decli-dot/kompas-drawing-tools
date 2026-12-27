@@ -139,7 +139,8 @@ internal static partial class Program
         unknown.Amount=new MaterialAmount(1,.0005);
         var last=new ProductionItem(unknown);
         last.SetLayout(new ExportResult { Preview=disk });
-        var batch=new ProductionBatch(tree.Product);
+        var missing=new ComponentRow {Kind=ComponentKind.Assembly,MissingLink=true,FileName="absent.a3d"};
+        var batch=new ProductionBatch(tree.Product,tree.Rows.Concat(new[]{missing,missing.ForBranch(2)}));
         batch.Items.AddRange(new[]{last,new ProductionItem(branch.Item),new ProductionItem(pipe),first,second,
             new ProductionItem(bar),new ProductionItem(profile),new ProductionItem(new ComponentRow{Kind=ComponentKind.Part,Standard=true}),
             new ProductionItem(new ComponentRow{Kind=ComponentKind.Part,HasBodies=true}),
@@ -155,15 +156,17 @@ internal static partial class Program
         XNamespace ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         var page=XDocument.Load(stream).Root!;
         var cells=page.Descendants(ns+"c").ToDictionary(c=>(string)c.Attribute("r")!);
+        Check(cells["A2"].Value.Contains(StockPlan.Incomplete(1)) && batch.Output.StockSummary.Contains(StockPlan.Incomplete(1)),
+            "Missing assemblies must remain visible in a parts-only workbook, including when no plan is needed");
         double Number(string address) => double.Parse(cells[address].Element(ns+"v")!.Value,CultureInfo.InvariantCulture);
         Check(book.GetEntry("xl/worksheets/sheet2.xml")==null &&
-            (string?)page.Element(ns+"autoFilter")?.Attribute("ref")=="A3:G9" &&
+            (string?)page.Element(ns+"autoFilter")?.Attribute("ref")=="A3:H9" &&
             page.Element(ns+"autoFilter")!.ElementsAfterSelf().First().Name==ns+"mergeCells" &&
             (string?)page.Descendants(ns+"pane").Single().Attribute("ySplit")=="3" &&
-            "ABCDEFG".Select(c=>cells[c+"3"].Value).SequenceEqual(new[]{"№ п/п","Деталь","Кол-во, шт","Материал",
-                "Масса заготовки материала, кг","Длина заготовки, мм","Вид обработки"}),"One filtered table with PDO headers");
+            "ABCDEFGH".Select(c=>cells[c+"3"].Value).SequenceEqual(new[]{"№ п/п","Деталь","Кол-во, шт","Материал",
+                "Масса заготовки материала, кг","Длина заготовки, мм","Вид обработки","Сведения"}),"One filtered table with PDO headers");
         var hidden=page.Element(ns+"autoFilter")!.Elements(ns+"filterColumn").ToArray();
-        Check(hidden.Select(c=>(int)c.Attribute("colId")!).SequenceEqual(new[]{0,1,2,4,5}) &&
+        Check(hidden.Select(c=>(int)c.Attribute("colId")!).SequenceEqual(new[]{0,1,2,4,5,7}) &&
             hidden.All(c=>(bool?)c.Attribute("hiddenButton")==true && (bool?)c.Attribute("showButton")!=false),
             "D and G must open their own menus when clicked, without grouping them with A and E");
         Check(Number("A4")==1 && Number("A9")==6 && Number("C4")==3 && cells["B4"].Value==bent.Detail &&
@@ -197,8 +200,8 @@ internal static partial class Program
         physical.ModelThickness=3;
         physical.Amount=new MaterialAmount(1,.1,7850);
         var checkedPlate=new BlankReportRow(new ProductionItem(sheet){VerifiedStock=physical,OutsideArea=.004});
-        Check(checkedPlate.Material=="Лист 3" && Near(checkedPlate.MassKg,.004*.003*7850) &&
-            sheet.Spec.Thickness==2 && sheet.Amount.DensityKgM3==7900,"Thickness and density from the same body");
+        Check(checkedPlate.Material==bent.Material && checkedPlate.MassKg==null &&
+            sheet.Spec.Thickness==2 && sheet.Amount.DensityKgM3==7900,"A sheet must not silently switch to a different body material");
         sheet.NoDrawing=true;
         Check(new BlankReportRow(first).Operation=="-","БЧ has priority over bends");
         var open=new CuttingDxf();

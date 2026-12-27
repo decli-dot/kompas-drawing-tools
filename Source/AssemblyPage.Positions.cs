@@ -57,7 +57,7 @@ internal sealed partial class AssemblyPage
     {
         if (item.FullMaterial.Length == 0) return "";
         var spec = item.Spec;
-        if (spec.Stock.Length == 0 || !spec.Sheet && !spec.Pipe) return item.FullMaterial;
+        if (spec.Stock.Length == 0 || !spec.Sheet && !spec.BarStock) return item.FullMaterial;
         return spec.Grade.Length == 0 || spec.Stock == spec.Grade ? spec.Stock : spec.Stock + "\n" + spec.Grade;
     }
 
