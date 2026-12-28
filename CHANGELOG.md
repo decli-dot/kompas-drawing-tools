@@ -1,6 +1,6 @@
 # История выпусков
 
-## [0.12.1](https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.12.1) · 27 декабря 2026
+## [0.12.1](https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.12.1) · 28 декабря 2026
 
 ### Заготовки и потребность в материалах
 
