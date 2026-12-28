@@ -1,210 +1,154 @@
-<h1 align="center">
-  <img src="docs/images/overview.svg" width="680" alt="KOMPAS Engineering Tools">
-</h1>
-
 <p align="center">
-  Проверка сборок, раскрой металла и выпуск конструкторской документации в КОМПАС-3D
-</p>
-
-<p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools.exe"><img src="docs/images/download-exe.svg" alt="Скачать EXE" width="146" height="44"></a>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools-0.12.1-win-x64.zip"><img src="docs/images/download-zip.svg" alt="Скачать ZIP с инструкцией" width="176" height="44"></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.12.1"><strong>Версия 0.12.1</strong></a>
-  &nbsp; · &nbsp; КОМПАС-3D v23 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; .NET Framework 4.8
-</p>
-
-<p align="center">
-  <a href="#первый-запуск">Первый запуск</a> &nbsp; · &nbsp;
-  <a href="#новое-в-0120">Что нового</a> &nbsp; · &nbsp;
-  <a href="#руководства-и-поддержка">Руководства и поддержка</a>
-</p>
-
-<table>
-  <tr>
-    <th width="33%">Модель</th>
-    <th width="34%">Развёртка</th>
-    <th width="33%">Карта гибов</th>
-  </tr>
-  <tr>
-    <td><img src="docs/images/iso.png" alt="Листовая крышка с двумя отгибами и семью прорезями"></td>
-    <td><img src="docs/images/flat.png" alt="Развёртка крышки 1096 × 479 мм. От каждой короткой кромки до оси гиба 65 мм"></td>
-    <td><img src="docs/images/bends.jpg" alt="Карта гибов крышки в PDF. В таблице для осей Г1 и Г2 указаны направление, угол и внутренний радиус"></td>
-  </tr>
-</table>
-
-Из модели крышки программа готовит **DXF для резки** в масштабе 1:1 и **карту гибов в PDF**. Для каждой оси на карте указаны направление, угол и внутренний радиус.
-
-<p align="center">
-  <a href="#проверка-сборки">Проверка</a> &nbsp; · &nbsp;
-  <a href="#раскрой-листа">Раскрой</a> &nbsp; · &nbsp;
-  <a href="#заготовки-и-пдо">Отчёты</a> &nbsp; · &nbsp;
-  <a href="#файлы-для-производства">Выгрузка</a> &nbsp; · &nbsp;
-  <a href="#сборка-и-кд">Сборка и КД</a> &nbsp; · &nbsp;
-  <a href="#оформление-чертежей">Чертежи</a>
-</p>
-
-## Проверка сборки
-
-Откройте сборку `.a3d` или деталь `.m3d` на вкладке **«Технологическая проработка»**. Запустите **«Проверить → Проверить изделие»**. Нажмите на счётчик внизу окна, чтобы увидеть позиции с ошибками, предупреждениями или рекомендациями.
-
-<a href="docs/images/bend-check-light.png" title="Открыть полный снимок в светлой теме">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/bend-check-dark.png">
-    <img src="docs/images/bend-check-light.png" width="100%" alt="Проверка приводного модуля. Красным выделен первый гиб кронштейна в 10 мм от кромки при минимуме 12 мм">
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/cover-mobile-dark.webp">
+    <source media="(max-width: 560px)" srcset="docs/images/product/cover-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/cover-dark.webp">
+    <img src="docs/images/product/cover.webp" width="100%" alt="KOMPAS Engineering Tools — от сборки до раскроя. Проверка моделей, заготовки и чертежи для КОМПАС-3D">
   </picture>
-</a>
+</p>
 
-У кронштейна из листа толщиной 2 мм первый гиб проходит в **10 мм от кромки**. Минимум по правилам проверки — **12 мм**. Красным отмечена проблемная ось. Нажмите <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, чтобы открыть деталь в КОМПАСе.
+<p align="center">
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools.exe"><picture><source media="(max-width: 560px)" srcset="docs/images/product/exe-small.svg"><img src="docs/images/product/exe.svg" alt="Скачать EXE для Windows x64"></picture></a>
+  <a href="docs/media/engineering-tools.mp4"><picture><source media="(max-width: 560px)" srcset="docs/images/product/trailer-small.svg"><img src="docs/images/product/trailer.svg" alt="KOMPAS Engineering Tools в работе. Трейлер с музыкой, 2 мин 8 с, MP4"></picture></a>
+</p>
 
-<details>
-<summary><strong>Что ещё можно проверить до выгрузки</strong></summary>
+<p align="center">
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.12.1"><strong>Версия 0.12.1</strong></a> для КОМПАС-3D&nbsp;v23 &nbsp; Windows&nbsp;x64&nbsp;·&nbsp;.NET&nbsp;Framework&nbsp;4.8<br>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools-0.12.1-win-x64.zip" title="Скачать ZIP с инструкцией">ZIP</a> · <a href="#первый-запуск">Запуск</a> · <a href="CHANGELOG.md">Что&nbsp;нового</a> · <a href="#руководства-и-поддержка">Помощь</a>
+</p>
 
-- [Линейка](docs/assembly.md#измерения-и-сравнение-в-предпросмотре) измеряет расстояния между кромками, осями и центрами отверстий. Наведите курсор на ось гиба, чтобы увидеть этот гиб в 3D.
-- [Проверка гибов](docs/assembly.md#проверка-и-документы-для-производства) учитывает угол, внутренний радиус и шаг между осями П-образного профиля. Вальцовку программа проверяет отдельно.
-- Для подтверждённых [зеркальных исполнений](docs/assembly.md#защита-исходных-моделей) с разными обозначениями программа строит отдельные развёртки.
-- [Отчёт о проверке](docs/assembly.md#быстрая-выгрузка-документов) собирает замечания по всему изделию в один PDF.
+## Один лист на 22 детали
 
-</details>
+<p align="center">
+  <a href="docs/media/engineering-tools.mp4"><picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/product/flow-still.webp">
+    <img src="docs/images/product/flow.webp" width="100%" alt="Смотреть трейлер целиком, 2 мин 8 с. От проверки гибов и выбора кромок до раскроя, DXF и оформления чертежа">
+  </picture></a>
+</p>
 
-## Раскрой листа
+В примере из ролика **12 деталей** поместились в вырезах других заготовок. [Контуры из DXF](docs/images/product/layout.svg)
 
-**15 заготовок на одном листе 2500 × 1250 мм.** Семь из них помещаются в вырезы других деталей. Посмотрите на переднюю панель № 2 — внутри неё лежат планки № 5, 6 и 7.
+## Проверьте детали до резки
 
-![Раскрой листа с нумерацией деталей. Планки № 5, 6 и 7 расположены внутри передней панели](docs/images/nesting.png)
+У кожуха два гиба радиусом **3 мм** вместо заданных **2,5 мм**. [Карта гибов (PDF)](docs/media/hood-bends.pdf)
 
-После автоматического раскроя можно [повернуть деталь или перенести группу](docs/assembly.md#ручная-правка-раскроя) на другой лист. Программа подсветит нарушение зазора. Сохраните раскладку в `.kdtcut` для дальнейших правок или [получите DXF на каждый лист](docs/assembly.md#раскрой-листов-в-dxf).
+<p align="center">
+  <a href="docs/images/product/screen-detail.webp"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/open-detail-dark.webp">
+    <img src="docs/images/product/open-detail.webp" width="32%" alt="Открыть модель кожуха в окне проверки сборки">
+  </picture></a>
+  <a href="docs/images/product/screen-projection.webp"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/open-projection-dark.webp">
+    <img src="docs/images/product/open-projection.webp" width="32%" alt="Открыть развёртку 324,6 × 128 мм с двумя отмеченными осями">
+  </picture></a>
+  <a href="docs/media/hood-bends.pdf"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/open-card-dark.webp">
+    <img src="docs/images/product/open-card.webp" width="32%" alt="Открыть карту гибов в PDF с направлениями, углами и радиусами">
+  </picture></a>
+</p>
 
-[Размеры листов](docs/assembly.md#габариты-листа) · [Сохранение раскроя](docs/assembly.md#сохранение-и-открытие-раскроя) · [Восстановление после сбоя](docs/assembly.md#автосохранение-и-восстановление-после-сбоя)
+<p align="center">
+  <a href="docs/images/bend-check-light.png"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/bend-dark.webp" width="530">
+    <source media="(max-width: 560px)" srcset="docs/images/product/bend.webp" width="530">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/bend-dark.webp">
+    <img src="docs/images/product/bend.webp" width="49%" alt="Гиб кронштейна проходит в 10 мм от кромки при минимуме 12 мм">
+  </picture></a>
+  <a href="docs/images/product/screen-cut-start.webp"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/diameter-dark.webp" width="530">
+    <source media="(max-width: 560px)" srcset="docs/images/product/diameter.webp" width="530">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/diameter-dark.webp">
+    <img src="docs/images/product/diameter.webp" width="49%" alt="На передней панели четыре отверстия с двумя контурами. Выберите Ø10 или Ø16 для DXF">
+  </picture></a>
+</p>
 
-## Заготовки и ПДО
+[Выберите контур по чертежу](docs/assembly.md#контуры-реза-и-гравировка) и [проверьте результат для Ø10 мм](docs/images/product/screen-cut.webp).
 
-Для приводного модуля нужно **20 заготовок по 7 позициям**. Выберите кронштейн в ведомости, чтобы увидеть все четыре экземпляра на листе. Откройте ПДО, чтобы рассчитать закупку на всё изделие.
+## Сколько металла заказать?
 
-<table>
-  <tr>
-    <th width="50%"><a href="docs/assembly.md#отчёт-по-заготовкам">Ведомость заготовок</a></th>
-    <th width="50%"><a href="docs/assembly.md#как-читать-отчёт-пдо">Потребность на изделие</a></th>
-  </tr>
-  <tr>
-    <td>
-      <a href="docs/images/blanks-light.png" title="Открыть полный снимок в светлой теме">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/images/blanks-dark.png">
-          <img src="docs/images/blanks-light.png" alt="Слева на схеме выделены четыре кронштейна, справа в ведомости видны масса, длина и вид обработки">
-        </picture>
-      </a>
-    </td>
-    <td>
-      <a href="docs/images/pdo-light.png" title="Открыть полный снимок в светлой теме">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/images/pdo-dark.png">
-          <img src="docs/images/pdo-light.png" alt="Для приводного модуля нужны один лист, два хлыста труб, заготовка из круга и 64 стандартных изделия">
-        </picture>
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td>Количество, масса и длина одной заготовки, вид обработки, раскрой листов и труб.</td>
-    <td>Листы, хлысты, прокат и крепёж. В книге Excel — «Потребность» и «Комплектация».</td>
-  </tr>
-</table>
+<p align="center">
+  <a href="docs/images/product/screen-nest.webp"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/sheet-mobile-dark.webp">
+    <source media="(max-width: 560px)" srcset="docs/images/product/sheet-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/sheet-dark.webp">
+    <img src="docs/images/product/sheet.webp" width="100%" alt="22 детали на листе 1000 × 500 мм. Двенадцать из них программа разместила в вырезах других деталей. Открыть раскрой целиком">
+  </picture></a>
+</p>
 
-Сохраните в Excel [ведомость выбранных позиций](docs/assembly.md#быстрая-выгрузка-документов) или отчёт ПДО на всё изделие. При расчёте можно учесть [допустимые замены](docs/assembly.md#допустимые-замены) из спецификации `.spw`.
+[Переместите детали с контролем зазора](docs/assembly.md#ручная-правка-раскроя) и [сохраните раскрой в DXF](docs/assembly.md#раскрой-листов-в-dxf).
 
-## Файлы для производства
+<p align="center">
+  <a href="docs/images/product/screen-blanks.webp"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/list-dark.webp" width="530">
+    <source media="(max-width: 560px)" srcset="docs/images/product/list.webp" width="530">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/list-dark.webp">
+    <img src="docs/images/product/list.webp" width="49%" alt="Открыть ведомость заготовок. Два кожуха выделены на листе, их общая масса 1,30 кг">
+  </picture></a>
+  <a href="docs/images/product/screen-pdo.webp"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/plan-dark.webp" width="530">
+    <source media="(max-width: 560px)" srcset="docs/images/product/plan.webp" width="530">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/plan-dark.webp">
+    <img src="docs/images/product/plan.webp" width="49%" alt="Открыть отчёт ПДО. Для семи позиций требуется один лист, масса заготовок 6,40 кг">
+  </picture></a>
+</p>
 
-Отметьте нужные позиции в дереве или выгрузите все заготовки. Настройте [имена файлов](docs/assembly.md#имена-файлов-выгрузки), [структуру папок и состав отчётов](docs/assembly.md#быстрая-выгрузка-документов).
+<p align="center">
+  <a href="docs/images/product/screen-stock.webp"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/stock-mobile-dark.webp">
+    <source media="(max-width: 560px)" srcset="docs/images/product/stock-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/stock-dark.webp">
+    <img src="docs/images/product/stock.webp" width="100%" alt="Заготовка для втулки. Круглая труба диаметром 40 мм со стенкой 15 мм, длина с припуском 40 мм">
+  </picture></a>
+</p>
 
-| Формат | Что получит цех |
-| --- | --- |
-| [**DXF**](docs/assembly.md#файлы-выгрузки) | Развёртка детали или раскрой листа. Контур реза на слое `0`, оси гибов на `BEND`. Углы, маркировка и линии фасок настраиваются отдельно. |
-| [**FRW**](docs/assembly.md#файлы-выгрузки) | Редактируемый фрагмент КОМПАСа с той же геометрией, что и в DXF детали. |
-| [**PDF**](docs/assembly.md#быстрая-выгрузка-документов) | Карты гибов на А4 или А3, отчёт о проверке, [альбом чертежей и спецификаций](#сборка-и-кд). |
-| [**XLSX**](docs/assembly.md#отчёты-в-программе) | Ведомость заготовок, схемы раскроя листов и труб, отчёт ПДО. |
-| [**IGES**](docs/assembly.md#фаски-и-резьбы-при-экспорте-iges) | Модель трубы для резки. Фаски и резьбу можно исключить перед выгрузкой. |
+[Выберите заготовку для втулки](docs/assembly.md#как-уточнить-вид-заготовки) или добавьте её в закупку.
 
-| Сравнение с оригиналом | Предпросмотр IGES |
-| :---: | :---: |
-| ![Красным выделены две фаски на торцах втулки](docs/images/tube-diff.png) | ![В предпросмотре IGES видны прямые торцы втулки без фасок](docs/images/tube.png) |
+## От сборки к чертежам
 
-Красным выделены две фаски на торцах втулки. В IGES торцы будут прямыми. [Исходная модель](docs/assembly.md#защита-исходных-моделей) сохранит обе фаски.
+<p align="center">
+  <a href="docs/images/assembly-copy-light.png"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/copy-dark.webp" width="530">
+    <source media="(max-width: 560px)" srcset="docs/images/product/copy.webp" width="530">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/copy-dark.webp">
+    <img src="docs/images/product/copy.webp" width="49%" alt="Открыть сравнение исходных и новых обозначений при создании копии сборки">
+  </picture></a>
+  <a href="docs/images/requirements-light.png"><picture>
+    <source media="(max-width: 560px) and (prefers-color-scheme: dark)" srcset="docs/images/product/requirements-dark.webp" width="530">
+    <source media="(max-width: 560px)" srcset="docs/images/product/requirements.webp" width="530">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/product/requirements-dark.webp">
+    <img src="docs/images/product/requirements.webp" width="49%" alt="Открыть конструктор технических требований и предпросмотр текста для листовой детали">
+  </picture></a>
+</p>
 
-### Если сборка изменилась
+[Скопируйте сборку](docs/assembly.md#сборка-и-кд) с новыми обозначениями, заполните штамп и [подберите требования к чертежу](docs/drawings.md#конструктор-тт).
 
-[Сравните сборку с сохранённой версией](docs/assembly.md#версии-изделия) `.kdt.json`. В таблице видны новые и удалённые позиции, изменения количества, материала и формы.
-
-В новой сборке **6 кронштейнов вместо 4**. Команда **«Выгрузить только изменения»** запишет файл с новым общим количеством **6 шт.** Прежние файлы останутся в папке.
-
-## Сборка и КД
-
-В режиме **«Копия сборки»** задайте основу обозначения и выберите шаблон. Перенумеруйте все компоненты, выбранные позиции или только детали без чертежа.
-
-<a href="docs/images/assembly-copy-light.png" title="Открыть полный снимок в светлой теме">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/assembly-copy-dark.png">
-    <img src="docs/images/assembly-copy-light.png" width="100%" alt="Дерево копии приводного модуля. Рядом с исходными обозначениями УЧ.215 показаны новые УЧ.240. Втулка и крышка заимствованы из оригинала">
-  </picture>
-</a>
-
-Втулка и крышка **заимствованы из оригинала**. Сохраните для копии доступ к файлам этих деталей. После копирования [сверьте выноски и номера позиций](docs/assembly.md#как-проверить-копию) с новой спецификацией.
-
-| Команда | Возможности |
-| --- | --- |
-| **Обозначения и наименования** | Правка по <kbd>F2</kbd> и проверка списка замен перед применением. |
-| **Связи с КД** | Проверка соответствия чертежей и спецификаций моделям. |
-| **КД в PDF** | Отдельные файлы, общий альбом или оба варианта за один запуск. |
-| **Ранние версии** | Подготовка комплекта для КОМПАС-3D v19–v22. |
-
-[Работа со сборкой и КД](docs/assembly.md#сборка-и-кд) · [Поиск потерянных моделей](docs/assembly.md#восстановление-связей-с-моделями)
-
-## Оформление чертежей
-
-Откройте `.cdw` в КОМПАСе. На вкладке **«Заполнение чертежа»** выберите подписи для основной надписи, задайте [шероховатость Ra или Rz](docs/drawings.md#готовые-варианты-технических-требований-и-шероховатость) и откройте [конструктор технических требований](docs/drawings.md#конструктор-тт).
-
-<a href="docs/images/requirements-light.png" title="Открыть полный снимок в светлой теме">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/requirements-dark.png">
-    <img src="docs/images/requirements-light.png" width="100%" alt="Конструктор ТТ. Слева выбраны условия для листовой детали, справа видны четыре пункта технических требований">
-  </picture>
-</a>
-
-Слева выберите условия, справа проверьте готовый текст. Набор для листовой детали или [сварной конструкции](docs/drawings.md#сварные-соединения) можно сохранить кнопкой **«Запомнить как…»**.
-
-Нажмите **«Выбрать ТТ»**, затем **«Применить к чертежу»**. Шаблон заменит текущие требования. При добавлении пункта КОМПАС продолжит нумерацию, а открытое приложение [подстроит высоту рамки](docs/drawings.md#правила-оформления). Сохраните чертёж в КОМПАСе после проверки.
+**Файлы для цеха** &nbsp; [DXF и FRW](docs/assembly.md#файлы-выгрузки) · [IGES](docs/assembly.md#фаски-и-резьбы-при-экспорте-iges) · [PDF](docs/assembly.md#быстрая-выгрузка-документов) · [XLSX](docs/assembly.md#отчёты-в-программе)
 
 ## Первый запуск
 
-1. Скачайте EXE или ZIP с инструкцией. Сверьте SHA-256 файла с [контрольными суммами версии 0.12.1](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/SHA256SUMS.txt).
-2. Если выбрали ZIP, распакуйте архив. Поместите `KompasDrawingTools.exe` в локальную папку с правом записи. Запустите КОМПАС-3D v23 и приложение с одинаковыми правами. Установка не требуется.
-3. На вкладке **«Технологическая проработка»** нажмите **«Из открытого документа»** или выберите модель с диска через <kbd>Ctrl</kbd>+<kbd>O</kbd>. Чтобы опробовать **«Заполнение чертежа»**, откройте копию `.cdw`.
-
-**Обновление с 0.12.0 и 0.11.5.** Нажмите <kbd>F1</kbd> → **«Проверить обновления»**, дождитесь загрузки и выберите **«Установить и перезапустить»**. Программа заменит EXE в той же папке. Настройки и каталог ТТ сохранятся.
+<p align="center">
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools.exe"><picture><source media="(max-width: 560px)" srcset="docs/images/product/exe-small.svg"><img src="docs/images/product/exe.svg" alt="Скачать EXE для Windows x64"></picture></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools-0.12.1-win-x64.zip"><picture><source media="(max-width: 560px)" srcset="docs/images/product/zip-small.svg"><img src="docs/images/product/zip.svg" alt="Скачать ZIP с инструкцией"></picture></a>
+</p>
 
 <details>
-<summary><strong>Обновления и перенос настроек</strong></summary>
+<summary><strong>Как запустить программу без установки</strong></summary>
 
-С версии 0.8.0 программа скачивает обновления в фоне. Для установки нажмите <kbd>F1</kbd> → **«Установить и перезапустить»**. При переходе с 0.7.0 или более ранней версии один раз [замените EXE вручную](docs/setup.md#установка-и-возврат-к-прежней-версии).
-
-Через [профиль организации](docs/setup.md#профиль-организации-и-перенос-настроек) можно перенести фамилии и шаблоны ТТ на другой компьютер.
+1. Сохраните EXE или распакуйте ZIP в папку с правом записи. [Проверить SHA-256](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/SHA256SUMS.txt).
+2. Запустите КОМПАС-3D v23 и `KompasDrawingTools.exe` с одинаковыми правами.
+3. На вкладке **«Технологическая проработка»** нажмите <kbd>Ctrl</kbd>+<kbd>O</kbd>, выберите сборку или деталь и нажмите **«Проверить» → «Проверить изделие»**.
 
 </details>
 
-## Новое в 0.12.1
+<details>
+<summary><strong>Как обновиться с 0.11.5 или 0.12.0</strong></summary>
 
-- **[Выбор заготовки](docs/assembly.md#как-уточнить-вид-заготовки).** Для деталей вращения можно указать круг, круглую трубу или готовую деталь. Для уплотнения выберите поставку целиком или задайте длину отрезка с припуском.
-- **[Контуры реза](docs/assembly.md#контуры-реза-и-гравировка).** Перед выгрузкой DXF можно выбрать диаметр по чертежу и перенести надпись на слой гравировки `ENGRAVING`.
-- **Раскрой профилей.** Программа учитывает прямые двутавры с косыми торцами и сверяет сечение и длину профильной трубы с геометрией тела.
-- **[Ведомость и ПДО](docs/assembly.md#уплотнительные-профили-и-3d-печать).** Программа выделяет детали для 3D-печати по требованиям чертежа и показывает, где нужно уточнить комплект поставки или исправить модель.
+Нажмите <kbd>F1</kbd> → **«Проверить обновления»**. После загрузки выберите **«Установить и перезапустить»**. Программа заменит EXE в той же папке и сохранит настройки и каталог ТТ. [Подробнее об обновлении](docs/setup.md#проверка-обновлений).
 
-[Последний выпуск](https://github.com/decli-dot/kompas-drawing-tools/releases/latest) · [История изменений](CHANGELOG.md)
+</details>
 
 ## Руководства и поддержка
 
-[Установка и настройки](docs/setup.md) · [Сборки и раскрой](docs/assembly.md) · [Оформление чертежа](docs/drawings.md) · [Сборка из исходников](docs/build.md)
+[Установка](docs/setup.md) · [Сборки и раскрой](docs/assembly.md) · [Чертежи](docs/drawings.md) · [Сборка из исходников](docs/build.md)
 
-Нажмите <kbd>F1</kbd> → [«Сообщить об ошибке…»](docs/setup.md#связь-с-автором). Статус и ответ разработчика доступны в разделе [«Мои обращения»](docs/setup.md#мои-обращения).
-
-Павел П. · [varlocksremkoy@gmail.com](mailto:varlocksremkoy@gmail.com)
+<kbd>F1</kbd> → [«Сообщить об ошибке…»](docs/setup.md#связь-с-автором) · [Мои обращения](docs/setup.md#мои-обращения) · [Павел П.](mailto:varlocksremkoy@gmail.com)

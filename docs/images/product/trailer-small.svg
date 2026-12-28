@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="135" height="40" viewBox="0 0 135 40" role="img" aria-labelledby="label">
+  <title id="label">Смотреть трейлер с музыкой, 2 минуты 8 секунд</title>
+  <rect x=".5" y=".5" width="134" height="39" rx="9" fill="#11243f" stroke="#496682"/>
+  <g transform="translate(17 20) scale(0.84)" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-6 -8 a1 1 0 0 1 1.5-.86l13 8a1 1 0 0 1 0 1.72l-13 8A1 1 0 0 1-6 8Z" stroke="none" fill="#fff"/>
+  </g>
+  <text x="78" y="25.4" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600" text-anchor="middle" fill="#ffffff">Трейлер · 2:08</text>
+</svg>
