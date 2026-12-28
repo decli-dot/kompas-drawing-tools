@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.12.1/KompasDrawingTools.exe"><picture><source media="(max-width: 560px)" srcset="docs/images/product/exe-small.svg"><img src="docs/images/product/exe.svg" alt="Скачать EXE для Windows x64"></picture></a>
-  <a href="docs/media/engineering-tools.mp4"><picture><source media="(max-width: 560px)" srcset="docs/images/product/trailer-small.svg"><img src="docs/images/product/trailer.svg" alt="KOMPAS Engineering Tools в работе. Трейлер с музыкой, 2 мин 8 с, MP4"></picture></a>
+  <a href="#трейлер"><picture><source media="(max-width: 560px)" srcset="docs/images/product/trailer-small.svg"><img src="docs/images/product/trailer.svg" alt="KOMPAS Engineering Tools в работе. Трейлер с музыкой, 2 мин 8 с, MP4"></picture></a>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 ## Один лист на 22 детали
 
 <p align="center">
-  <a href="docs/media/engineering-tools.mp4"><picture>
+  <a href="#трейлер"><picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/product/flow-still.webp">
     <img src="docs/images/product/flow.webp" width="100%" alt="Смотреть трейлер целиком, 2 мин 8 с. От проверки гибов и выбора кромок до раскроя, DXF и оформления чертежа">
   </picture></a>
@@ -123,6 +123,12 @@
 [Скопируйте сборку](docs/assembly.md#сборка-и-кд) с новыми обозначениями, заполните штамп и [подберите требования к чертежу](docs/drawings.md#конструктор-тт).
 
 **Файлы для цеха** &nbsp; [DXF и FRW](docs/assembly.md#файлы-выгрузки) · [IGES](docs/assembly.md#фаски-и-резьбы-при-экспорте-iges) · [PDF](docs/assembly.md#быстрая-выгрузка-документов) · [XLSX](docs/assembly.md#отчёты-в-программе)
+
+## Трейлер
+
+https://github.com/user-attachments/assets/ec247e89-e35b-43f3-bea3-72422ded776c
+
+[Скачать MP4 с главами](https://github.com/decli-dot/kompas-drawing-tools/raw/refs/heads/main/docs/media/engineering-tools.mp4) · 19,2 МБ
 
 ## Первый запуск
 
