@@ -249,10 +249,15 @@ internal sealed class CatalogStore
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         using var writerLock = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
             1, FileOptions.DeleteOnClose);
-        var current = Read();
-        if (expectedRevision == null ? current != null :
-            current == null || current.Revision != expectedRevision || proof == null || !Equal(proof, current.Verifier))
-            throw new UserInputException("Каталог изменён. Откройте редактор заново, чтобы загрузить актуальную версию.");
+        void CheckCurrent()
+        {
+            var current = Read();
+            if (expectedRevision == null ? current != null :
+                current == null || current.Revision != expectedRevision || proof == null || !Equal(proof, current.Verifier))
+                throw new UserInputException("Каталог изменён. Откройте редактор заново, чтобы загрузить актуальную версию.");
+        }
+
+        CheckCurrent();
         try
         {
             using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -260,8 +265,12 @@ internal sealed class CatalogStore
                 new DataContractJsonSerializer(typeof(CatalogData)).WriteObject(file, next);
                 file.Flush(true);
             }
-            if (current == null) File.Move(temp, path);
-            else File.Replace(temp, path, null);
+            if (expectedRevision == null) File.Move(temp, path);
+            else PreferencesStore.RetryReplacement(attempt =>
+            {
+                if (attempt > 0) CheckCurrent();
+                File.Replace(temp, path, null);
+            }, "Файл каталога занят. Повторите сохранение позже.");
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

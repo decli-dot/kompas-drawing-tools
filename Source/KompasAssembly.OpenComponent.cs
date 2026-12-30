@@ -152,6 +152,7 @@ internal sealed partial class KompasAssembly
     private static ComDispatch OpenModelFile(ComDispatch docs, string path, bool readOnly, CancellationToken token)
     {
         if (!File.Exists(path)) throw new UserInputException(MissingModel);
+        token.ThrowIfCancellationRequested();
         // OpenDocument with ApplyingIndex marks even an unchanged M3D dirty in v23.
         if (docs.Call("Open", path, true, readOnly) is ComDispatch opened) return opened;
         SessionDiagnostics.Note("Documents.Open вернул пустой ответ · проверка открытых документов");

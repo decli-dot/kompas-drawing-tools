@@ -33,7 +33,7 @@ internal sealed partial class KompasAssembly
     {
         int Scan(string containerType, string collection, ExportOptions flag)
         {
-            using var owner = As(part, containerType);
+            using var owner = As(part, containerType, collection);
             using var objects = owner.RequireObject(collection);
             int active = 0;
             for (int i = objects.GetInt("Count") - 1; i >= 0; i--)

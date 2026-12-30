@@ -110,7 +110,9 @@ internal sealed partial class KompasAssembly : IDisposable
         using var existing = docs.GetObject("Item", path);
         bool reuse = existing != null && existing.GetBool("Visible");
         SessionDiagnostics.Note($"Открытие модели · документ найден {existing != null} · видим {reuse} · запрошен ReadOnly={readOnly}");
+        token.ThrowIfCancellationRequested();
         using var doc = reuse ? existing!.Retain() : OpenModelFile(docs, path, readOnly, token);
+        token.ThrowIfCancellationRequested();
         if (doc.GetInt("DocumentType") != expected || !doc.GetBool("Visible") ||
             !path.Equals(doc.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("КОМПАС вернул другой документ.");
@@ -121,11 +123,21 @@ internal sealed partial class KompasAssembly : IDisposable
         return data;
     }
 
-    private ComDispatch As(ComDispatch item, string name)
+    private ComDispatch As(ComDispatch item, string name, string? readMember = null, params string[] also)
     {
         if (!ids.TryGetValue(name, out var type))
             ids.Add(name, type = (ComDispatch.FindInterface(library, name), new Dictionary<string, int>()));
-        return item.QueryInterface(type.Id, type.Members);
+        // These API collections return only faces, edges or property
+        // definitions. Other readers must opt in explicitly at the call.
+        readMember ??= name switch
+        {
+            "IFace" => "IsPlanar",
+            "IEdge" => "IsStraight",
+            "IProperty" => "PropertyTypeId",
+            _ => null
+        };
+        return readMember == null ? item.QueryInterface(type.Id, type.Members) :
+            item.BindReader(type.Id, type.Members, readMember, also);
     }
 
     // An explicit refresh follows the user's active tab. Other operations
@@ -161,11 +173,11 @@ internal sealed partial class KompasAssembly : IDisposable
         composition.Inspections.Clean = !dirtyAtStart && !doc.GetBool("Changed") && modified.Count == 0;
         var reuse = previous != null && previous.MatchesDocument(doc) ? previous.Complete.Inspections : null;
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        using (var optional = new StockFields())
+        using (var optional = new StockFields(forPackage ? null : composition.Inspections,reuse))
         {
             ReadStockFields(properties,doc,optional);
             Visit(top, null, composition, new[] { material, section, format }, optional, Array.Empty<int>(), token,
-                reuse, forPackage, standalone ? doc.Get<string>("PathName") : null);
+                reuse, forPackage, new HashSet<string>(StringComparer.Ordinal), standalone ? doc.Get<string>("PathName") : null);
         }
         SessionDiagnostics.Note($"Обход дерева · {timer.ElapsedMilliseconds} мс · позиций {composition.Rows.Count} · исключено {composition.Excluded} · повторное использование {composition.Inspections.Hits}");
         if (!doc.GetBool("Active") || !composition.MatchesDocument(doc))
@@ -217,7 +229,7 @@ internal sealed partial class KompasAssembly : IDisposable
 
     private void ReadFields(ComDispatch source, ComponentRow row, ComDispatch[] fields)
     {
-        using var keeper = As(source, "IPropertyKeeper");
+        using var keeper = As(source, "IPropertyKeeper", "GetPropertyValue");
         row.SectionName = ReadProperty(keeper, fields[1]);
         if (row.Purchased) return;
         if (row.Kind != ComponentKind.Body) row.Material = ReadProperty(keeper, fields[0]);
@@ -235,7 +247,7 @@ internal sealed partial class KompasAssembly : IDisposable
             using var mass = As(source, "IMassInertiaParam7");
             double? Read(string key)
             {
-                try { return mass.Get<double>(key); }
+                try { return MaterialAmount.Number(mass.GetOptional(key)); }
                 catch (COMException) { return null; }
             }
             // Keep the model's mass (including a manually assigned value).
@@ -250,7 +262,7 @@ internal sealed partial class KompasAssembly : IDisposable
     {
         try
         {
-            foreach (var obj in Objects(manager.Call("GetProperties", doc)))
+            foreach (var obj in manager.CallObjects("GetProperties", doc))
             {
                 using var property = As(obj, "IProperty");
                 fields.Add(property);
@@ -259,14 +271,15 @@ internal sealed partial class KompasAssembly : IDisposable
         catch (COMException ex) when (!AssemblyUnavailableException.Shared(ex)) { }
     }
 
-    private void ReadPartStock(ComDispatch part, ComponentRow row, ComDispatch? billet, CancellationToken token)
+    private void ReadPartStock(ComDispatch part, ComponentRow row, ComDispatch? billet, CancellationToken token,
+        bool? loaded = null)
     {
         if (row.Material.Length == 0)
         {
             try { row.Material = part.Get<string>("Material"); }
             catch (COMException) { }
         }
-        if (!row.MissingLink && part.GetInt("LoadState")==0)
+        if (!row.MissingLink && (loaded ?? part.GetInt("LoadState") == 0))
             ReadBillet(part,row,billet,token);
     }
 
@@ -276,12 +289,11 @@ internal sealed partial class KompasAssembly : IDisposable
         // original product, not to the operation that modifies it.
         var names=new List<string>();
         double? mass=0;
-        using var parts=part.RequireObject("Parts");
-        int count=parts.GetInt("Count");
-        for (int i=0;i<count;i++)
+        // ksAllParts includes copied inserts but may omit suppressed ones.
+        // This is only for active billets. Keep indexed Parts for tree paths.
+        foreach (var child in part.GetOptionalObjects("PartsEx", 0))
         {
             token.ThrowIfCancellationRequested();
-            using var child=parts.RequireObject("Part",i);
             using var source=As(child,"IPart7");
             if (!source.GetBool("IsBillet")) continue;
             using var feature=As(source,"IFeature7");
@@ -319,7 +331,7 @@ internal sealed partial class KompasAssembly : IDisposable
         {
             try
             {
-                using var keeper = As(source, "IPropertyKeeper");
+                using var keeper = As(source, "IPropertyKeeper", "GetPropertyValue");
                 raw = ReadProperty(keeper, length);
             }
             catch (COMException) { }
@@ -328,7 +340,7 @@ internal sealed partial class KompasAssembly : IDisposable
         if (bodyStock == null) return null;
         var bounds = BodyBounds(source);
         var measured = bounds is { } size ? bodyStock.AxialMillimeters(size.X, size.Y, size.Z, turned) : null;
-        return measured ?? StockChecks.CaptionLength(row.BodyName);
+        return turned ? measured : measured ?? StockChecks.CaptionLength(row.BodyName);
     }
 
     private static (double X, double Y, double Z)? BodyBounds(ComDispatch source)
@@ -366,26 +378,53 @@ internal sealed partial class KompasAssembly : IDisposable
         return null;
     }
 
+    // A missing network source can occur hundreds of times. Only a negative
+    // result is reused, only for this walk. Recheck every live source and
+    // every source on refresh or before publishing.
+    internal static DateTime? SourceStamp(string source, HashSet<string> missing)
+    {
+        if (string.IsNullOrEmpty(source) || missing.Contains(source)) return null;
+        using var check = CadActivity.Begin("SourceStamp", System.Diagnostics.Stopwatch.GetTimestamp(), Array.Empty<object?>());
+        try
+        {
+            var file = new FileInfo(source);
+            if (file.Exists) return file.LastWriteTimeUtc;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or
+            ArgumentException or System.Security.SecurityException) { }
+        missing.Add(source);
+        return null;
+    }
+
     private void Visit(ComDispatch sourcePart, ComponentNode? parent, AssemblyComposition composition,
         ComDispatch[] fields, StockFields optional, int[] path, CancellationToken token,
-        ComponentInspections? previous, bool forPackage, string? standalonePath = null)
+        ComponentInspections? previous, bool forPackage, HashSet<string> missing, string? standalonePath = null)
     {
         token.ThrowIfCancellationRequested();
         if (parent?.Depth >= 100) throw new UserInputException("Слишком много уровней вложенности сборок. Проверьте ссылки.");
-        using var part = As(sourcePart, "IPart7");
-        using var feature = As(part, "IFeature7");
+        using var part = As(sourcePart, "IPart7", "LeftHandedCS");
+
+        // On a clean recheck many occurrences need only the four named
+        // state fields. Acquire the full feature before reading result bodies.
+        bool checking = parent != null && composition.Inspections.Clean && previous?.Clean == true;
+        using var feature = checking
+            ? As(part,"IFeature7","Excluded","IsRollBacked","UpdateStamp","Valid")
+            : As(part,"IFeature7");
         if (parent != null && (feature.GetBool("Excluded") || feature.GetBool("IsRollBacked")))
         {
             composition.Excluded++;
             return;
         }
 
-        using var versions = As(part, "IEmbodimentsManager");
+        using var versions = As(part, "IEmbodimentsManager", "CurrentEmbodimentIndex", "GetCurrentEmbodimentMarking");
         bool detail = part.GetBool("Detail");
         if (parent == null && detail != (standalonePath != null))
             throw new AssemblyUnavailableException("Тип модели не совпадает с документом. Завершите редактирование и обновите состав.");
         bool local = parent != null && part.GetBool("IsLocal");
         string source = standalonePath ?? part.Get<string>("FileName");
+        // On first access KOMPAS can finish computing an M3D's inertia
+        // and advance its UpdateStamp. Take the snapshot only afterwards.
+        MaterialAmount? initial=standalonePath!=null && !forPackage ? ReadAmount(part) : null;
         var row = new ComponentRow
         {
             Kind = detail ? ComponentKind.Part : parent == null ? ComponentKind.Product : ComponentKind.Assembly,
@@ -397,22 +436,30 @@ internal sealed partial class KompasAssembly : IDisposable
             Embodiment = versions.GetInt("CurrentEmbodimentIndex"),
             Stamp = Convert.ToInt64(feature.Get<object>("UpdateStamp"))
         };
+        token.ThrowIfCancellationRequested();
         ReadFields(part, row, fields);
         bool unchangedWithoutCode = false;
         if (!row.Purchased) row.ModelNumber = ModelNumber(versions, row.Marking, out unchangedWithoutCode);
-        if (row.Name.Length == 0 && File.Exists(source))
+        token.ThrowIfCancellationRequested();
+        DateTime? modified = local && row.Name.Length != 0 ? null : SourceStamp(source, missing);
+        token.ThrowIfCancellationRequested();
+        if (row.Name.Length == 0 && modified.HasValue)
         {
             row.Name = Path.GetFileNameWithoutExtension(source);
             row.NameFromFile = true;
         }
-        if (standalonePath != null && !File.Exists(source)) row.Problem = "Сохраните деталь в КОМПАСе и обновите состав";
+        // Check the load state once for this occurrence. The saved stock
+        // model opened for local machining has its own load state.
+        bool? loaded = null;
+        bool IsLoaded() => loaded ??= part.GetInt("LoadState") == 0;
+        if (standalonePath != null && !modified.HasValue) row.Problem = "Сохраните деталь в КОМПАСе и обновите состав";
         else if (local) row.Problem = "Локальный компонент";
-        else if (parent != null && !File.Exists(source))
+        else if (parent != null && !modified.HasValue)
         {
             row.MissingLink=true;
             row.Problem="Нет файла модели";
         }
-        else if (part.GetInt("LoadState") != 0)
+        else if (!IsLoaded())
         {
             row.PartiallyLoaded=true;
             row.Problem = "Загрузите полностью";
@@ -420,11 +467,15 @@ internal sealed partial class KompasAssembly : IDisposable
         else if (!feature.GetBool("Valid") || standalonePath != null && feature.GetInt("ObjectError") != 0)
         {
             row.Problem="Ошибка в модели";
-            if (!detail) row.InvalidOperation=InvalidOperation(feature,token);
+            if (!detail)
+            {
+                using var operations=checking ? As(part,"IFeature7","ModelObjects") : null;
+                row.InvalidOperation=InvalidOperation(operations ?? feature,token);
+            }
         }
         else if (parent != null && !string.Equals(Path.GetExtension(source), detail ? ".m3d" : ".a3d",
                      StringComparison.OrdinalIgnoreCase)) row.Problem = "Нужна модель КОМПАСа";
-        if (!local && File.Exists(source)) row.FileTime = File.GetLastWriteTimeUtc(source);
+        if (!local && modified.HasValue) row.FileTime = modified.Value;
         // An M3D is a single file in the package. Inspecting its individual
         // solids for stock and flat patterns can take minutes on wire meshes.
         // Assembly bodies still need their IDs and creating operations below.
@@ -447,7 +498,7 @@ internal sealed partial class KompasAssembly : IDisposable
         string? identity = null;
         if (detail)
         {
-            ReadPartStock(part,row,optional.Billet,token);
+            ReadPartStock(part,row,optional.Billet,token,loaded);
             if (row.Spec.Billet)
             {
                 // Keep a single procurement position, even when the resulting
@@ -501,34 +552,22 @@ internal sealed partial class KompasAssembly : IDisposable
                 row.Problem="Не удалось проверить исходную деталь до сборочной обработки. "+ex.Message;
             }
         }
-        else ReadStockGeometry(part,feature,row,bodies,detail,fields,optional,token);
+        else
+        {
+            using var full=checking ? As(part,"IFeature7") : null;
+            ReadStockGeometry(part,full ?? feature,row,bodies,detail,fields,optional,token,initial,loaded);
+        }
 
         if (detail && !row.AssemblyMachining && row.Occurrence.HasValue && row.Problem=="" &&
             row.Beam==null && row.BeamIssue.Length>0 && bodies.Count==1 && bodies[0].Amount.M3 is double installed)
         {
-            // Some inserted executions expose inertia but no usable B-rep.
-            // A private saved execution is evidence only if material and
-            // volume agree with this precise occurrence.
             try
             {
-                WithStockPart(composition,row,token,(saved,sourceFeature)=>
+                if (ConfirmBeam(composition, row, fields[0], installed, token) is { } beam)
                 {
-                    var solids=sourceFeature.GetById(2010,"ResultBodies");
-                    if (solids is Array { Length: not 1 }) return;
-                    foreach (var entry in Objects(solids))
-                    {
-                        using var body=As(entry,"IBody7");
-                        if (!body.GetBool("IsSolid")) return;
-                        var amount=ReadAmount(body);
-                        using var keeper=As(saved,"IPropertyKeeper");
-                        if (amount.M3 is not double original || Math.Abs(original-installed)>installed*1e-7 ||
-                            ProductMaterial.UnpackFraction(ReadProperty(keeper,fields[0]))!=ProductMaterial.UnpackFraction(row.Material))
-                            return;
-                        if (ReadBeam(body,original,token) is not { } beam) return;
-                        row.SetBeam(beam);
-                        row.Amount=bodies[0].Amount;
-                    }
-                },readingStock:true);
+                    row.SetBeam(beam);
+                    row.Amount = bodies[0].Amount;
+                }
             }
             catch (Exception ex) when (ex is UserInputException or IOException or UnauthorizedAccessException ||
                 ex is COMException && !AssemblyUnavailableException.Shared(ex))
@@ -548,14 +587,15 @@ internal sealed partial class KompasAssembly : IDisposable
             foreach (var body in bodies)
                 if (!StockChecks.Placeholder(body)) composition.Add(body, node);
         }
-        if (detail || part.GetInt("LoadState") != 0) return;
+        if (detail || !IsLoaded()) return;
 
         using var parts = part.RequireObject("Parts");
         int count = parts.GetInt("Count");
         for (int i = 0; i < count; i++)
         {
+            token.ThrowIfCancellationRequested();
             using var child = parts.RequireObject("Part", i);
-            Visit(child, node, composition, fields, optional, path.Concat(new[] { i }).ToArray(), token, previous, forPackage);
+            Visit(child, node, composition, fields, optional, path.Concat(new[] { i }).ToArray(), token, previous, forPackage, missing);
         }
     }
 
@@ -584,29 +624,29 @@ internal sealed partial class KompasAssembly : IDisposable
     {
         using var original=ActiveAssembly(token,data);
         using var docs=application.RequireObject("Documents");
-        WithComponentModel(docs,original,row,(_,_,part,feature,_,_)=>inspect(part,feature),readingStock);
+        WithComponentModel(docs,original,row,(_,_,part,feature,_,_)=>inspect(part,feature),readingStock,token:token);
     }
 
     private void ReadStockGeometry(ComDispatch part,ComDispatch feature,ComponentRow row,List<ComponentRow> bodies,
-        bool detail,ComDispatch[] fields,StockFields optional,CancellationToken token)
+        bool detail,ComDispatch[] fields,StockFields optional,CancellationToken token,MaterialAmount? singlePart=null,
+        bool? loaded=null)
     {
         ComDispatch? Length() => optional.Resolve().Length;
         if (detail)
         {
-            try { ReadSheet(part, row); }
+            try { ReadSheet(part, row, token); }
             catch (COMException) { /* Keep the sheet data already read, even if thickness is unavailable. */ }
         }
         // A single solid in an M3D normally inherits its part's material.
         // Bodies created directly in an A3D (or in a multi-solid part) own
         // their properties and must be exported independently.
-        MaterialAmount? singlePart = null;
-        if (part.GetInt("LoadState") == 0)
+        if (loaded ?? part.GetInt("LoadState") == 0)
         {
-            var solids = feature.GetById(2010, "ResultBodies");
+            var solids = feature.GetObjectsById(2010, "ResultBodies");
             foreach (var solid in Objects(solids))
             {
                 token.ThrowIfCancellationRequested();
-                using var body = As(solid, "IBody7");
+                using var body = As(solid, "IBody7", "BodyId");
                 if (!body.GetBool("IsSolid")) continue;
                 var bodyRow = ReadBody(body, row, fields[0]);
                 if (!detail || solids is Array { Length: > 1 }) ReadFields(body, bodyRow, fields);
@@ -620,6 +660,22 @@ internal sealed partial class KompasAssembly : IDisposable
                     bodies.Add(bodyRow);
                     continue;
                 }
+                // Query the resulting body, not the number of modelling operations.
+                // One sheet operation can create several bends. An empty VARIANT means none.
+                if (row.Sheet)
+                {
+                    using var features=As(body,"IFeature7","ModelObjects");
+                    bodyRow.HasBends=features.GetOptionalObjects("ModelObjects",540).Any();
+                    if (!multiple) row.HasBends=bodyRow.HasBends;
+                }
+                // The first volume of a newly loaded A3D occurrence can be empty.
+                // Reading the part's inertia initializes its solid without a rebuild.
+                // Keep the body's own volume for all geometric checks.
+                if (detail && !multiple && !row.AssemblyMachining &&
+                    (row.Spec.Sheet && !row.Sheet || row.Spec.FlatCandidate || row.FlangePart))
+                    singlePart??=ReadAmount(part);
+                // Reading the solid initializes the part's density in some
+                // assemblies. Preserve this order even on a single bent sheet.
                 if (bodyRow.Spec.CheckBody || detail && row.Spec.CheckBody)
                     bodyRow.Amount = ReadAmount(body);
                 var stockRow=detail && !multiple ? row : bodyRow;
@@ -631,7 +687,12 @@ internal sealed partial class KompasAssembly : IDisposable
                 }
                 if (stockRow.IsItem && stockRow.BeamCandidate && !row.Sheet && row.Problem=="")
                 {
-                    stockRow.SetBeam(MeasureBeam(body,bodyRow,row,optional,detail && !multiple,token));
+                    string? key=!detail && bodyRow.CreatedByEasySteel
+                        ? SteelBodyIdentity(part,body,bodyRow,optional,BodyBounds(body)).Key : null;
+                    var saved=optional.Current?.ReuseBody(optional.Previous,key);
+                    stockRow.SetBeam(saved?.Beam ?? MeasureBeam(body,bodyRow,row,optional,detail && !multiple,token));
+                    if (key!=null && saved==null && stockRow.Beam is { } beam && stockRow.BeamIssue=="")
+                        optional.Current!.RememberBody(key,new ComponentInspections.BodyMeasure(beam));
                     bodies.Add(bodyRow);
                     continue;
                 }
@@ -641,30 +702,29 @@ internal sealed partial class KompasAssembly : IDisposable
                     var bounds=BodyBounds(body);
                     var spec=TubeProfile(row,bodyRow,target==row,bounds);
                     bool profile=target.NoDrawing && spec.ProfileSection!=null;
-                    bool named=target.NoDrawing && (StockChecks.CaptionLength(target.BodyName) ??
-                        StockChecks.CaptionLength(target.Name))!=null;
                     // A mitre can leave the global bounds unchanged. Check both ends
                     // even when the dimensions look right or the caption omits L.
-                    var cut=profile ? MeasureProfileTube(body,spec,token) : default;
+                    (double? Length,bool Oblique) cut=profile
+                        ? StockProfileCut(part,body,row,bodyRow,target,spec,bounds,optional,token) : default;
                     double? measured=profile ? cut.Length :
                         bounds is { } b ? spec.AxialMillimeters(b.X,b.Y,b.Z) : null;
-                    if (!profile && named && measured==null) measured=ObliqueTubeLength(body,spec);
+                    if (measured==null && target==row && (spec.RoundPipe || spec.ProfileSection.HasValue))
+                        measured=SweptTubeLength(part,body,spec,target,token);
+                    if (spec.RoundPipe && target.NoDrawing && measured==null)
+                    {
+                        bool named=(StockChecks.CaptionLength(target.BodyName) ?? StockChecks.CaptionLength(target.Name))!=null;
+                        measured=CylinderLength(body,spec,fullWalls:!named);
+                    }
                     target.ObliqueTubeCut=cut.Oblique;
                     target.CaptionIssue=StockChecks.LengthIssue(target,measured);
                     StockChecks.TubeLength(bodyRow,ProfileLength(body,Length(),bodyRow),measured,
                         StockChecks.CaptionLength(bodyRow.BodyName));
+                    if (target==bodyRow)
+                        StockChecks.CheckTubeVolume(bodyRow, () => ConfirmStraightTube(body, bodyRow, token));
                 }
                 if ((bodyRow.Spec.RoundBar || detail && !multiple && row.Spec.RoundBar) &&
                     ProfileLength(body,Length(),bodyRow,detail && !multiple ? row.Spec : bodyRow.Spec) is double mm)
                     bodyRow.BarLengthMm=Math.Round(mm,6);
-                // Query the resulting body, not the number of modelling operations.
-                // One sheet operation can create several bends. An empty VARIANT means none.
-                if (row.Sheet)
-                {
-                    using var features=As(body,"IFeature7");
-                    bodyRow.HasBends=Objects(features.GetOptional("ModelObjects",540)).Any();
-                    if (!multiple) row.HasBends=bodyRow.HasBends;
-                }
                 var tubeStock=bodyRow.CreatedByEasySteel && bodyRow.IsItem && bodyRow.Problem=="" &&
                     (bodyRow.Spec.FlatCandidate || bodyRow.Spec.Pipe) ? BodyTube(body,bodyRow,optional.Resolve()) : null;
                 if (tubeStock!=null)
@@ -696,9 +756,9 @@ internal sealed partial class KompasAssembly : IDisposable
                     // In an A3D the result body's inertia can belong to another
                     // embodiment. Only an unmachined single-body occurrence has
                     // an independent part volume for the very same geometry.
-                    if (detail && row.Occurrence.HasValue && !row.AssemblyMachining && row.Spec.Sheet && !row.FlangePart)
-                        singlePart = ReadAmount(part);
-                    InspectFlatBody(part, body, row, bodyRow.Amount.M3, singlePart?.M3);
+                    double? fallback=row.Occurrence.HasValue && row.Spec.Sheet && !row.FlangePart
+                        ? singlePart?.M3 : null;
+                    InspectFlatBody(part, body, row, bodyRow.Amount.M3, fallback);
                     if (row.Turned!=null) row.Amount=bodyRow.Amount;
                 }
                 bodies.Add(bodyRow);
@@ -720,24 +780,25 @@ internal sealed partial class KompasAssembly : IDisposable
             var property=row.ConfirmedProfile==null ? ProfileLength(part,Length(),row) : null;
             StockChecks.TubeLength(row,property ?? solid?.DeclaredLengthMm,solid?.MeasuredLengthMm,
                 StockChecks.CaptionLength(solid?.BodyName ?? ""));
-            if (row.RoundPart && bodies.Count == 1)
+            if (row.TubePart && bodies.Count == 1)
             {
                 ReadTubeFeatures(part, row);
-                if (row.Dimensions == "" && (row.TubeFeatures.Threads > 0 || row.TubeFeatures.Chamfers > 0))
-                    foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
+                if (row.RoundPart && row.Dimensions == "" && (row.TubeFeatures.Threads > 0 || row.TubeFeatures.Chamfers > 0))
+                    foreach (var obj in Objects(feature.GetObjectsById(2010, "ResultBodies")))
                     {
                         using var tube = As(obj, "IBody7");
                         if (tube.GetBool("IsSolid"))
                             StockChecks.TubeLength(row,null,ProfileLength(tube,null,row,row.Spec,true));
                     }
             }
+            StockChecks.CheckTubeVolume(row);
         }
         if (detail && bodies.Count > 1 && row.Problem.Length == 0)
         {
             row.HasBodies = true;
             row.GaugeIssue=""; // Gauge is checked per resulting solid below.
             if (row.Sheet && bodies.Any(b => b.Spec.Sheet))
-                MatchSheetBodies(part, row, bodies);
+                MatchSheetBodies(part, row, bodies, token);
         }
         if (bodies.Count>0 && (BendRules.MetalSheet(row) || bodies.Any(BendRules.MetalSheet)))
             ReadRolledShells(part,row,bodies,detail);
@@ -745,6 +806,16 @@ internal sealed partial class KompasAssembly : IDisposable
         {
             // An occurrence may not expose its operations. Keep the choice available
             // in that case. The private projection always verifies the actual faces.
+            if (!row.HasBends)
+            {
+                try
+                {
+                    using var sheet=As(part,"ISheetMetalContainer","SheetMetalJalousies");
+                    row.HasLouvers=ActiveLouvers(sheet);
+                }
+                catch (COMException ex) when (!AssemblyUnavailableException.Shared(ex)) { }
+                catch (InvalidCastException) { }
+            }
             try { row.HasSheetChamfers = ActiveChamfers(part).Count > 0; }
             catch (COMException ex) when (!AssemblyUnavailableException.Shared(ex)) { row.HasSheetChamfers = true; }
             catch (InvalidCastException) { row.HasSheetChamfers = true; }
@@ -755,11 +826,11 @@ internal sealed partial class KompasAssembly : IDisposable
     {
         try
         {
-            using var feature = As(body, "IFeature7");
+            using var feature = As(body, "IFeature7", "SubFeatures");
             // ksMultiTree returns the operations of this particular solid in order.
             // Keep library operations intact. A later EasySteel cut or hole must
             // never turn a solid made by a different operation into a steel part.
-            using var history = Objects(feature.GetOptional("SubFeatures", 1, true, false)).GetEnumerator();
+            using var history = feature.GetOptionalObjects("SubFeatures", 1, true, false).GetEnumerator();
             if (!history.MoveNext()) return false;
             using var creator = As(history.Current, "IUserParameters");
             string name = (creator.GetOptional("LibraryName") as string ?? "").Trim();
@@ -773,7 +844,7 @@ internal sealed partial class KompasAssembly : IDisposable
 
     private ComponentRow ReadBody(ComDispatch body, ComponentRow owner, ComDispatch material)
     {
-        using var keeper = As(body, "IPropertyKeeper");
+        using var keeper = As(body, "IPropertyKeeper", "GetPropertyValue");
         string name = body.Get<string>("Name").Trim();
         string raw = ReadProperty(keeper, material);
         return new ComponentRow
@@ -786,34 +857,42 @@ internal sealed partial class KompasAssembly : IDisposable
         };
     }
 
-    private void ReadSheet(ComDispatch part, ComponentRow row)
+    private void ReadSheet(ComDispatch part, ComponentRow row, CancellationToken token)
     {
-        using var sheet = As(part, "ISheetMetalContainer");
+        using var sheet = As(part, "ISheetMetalContainer", "SheetMetalBendUnfoldParameters",
+            "SheetMetalBodies", "ConvertsToSheetMetals");
         using var parameters = sheet.RequireObject("SheetMetalBendUnfoldParameters");
         using var bodies = sheet.RequireObject("SheetMetalBodies");
-        using var converted = sheet.RequireObject("ConvertsToSheetMetals");
         int count = bodies.GetInt("Count");
         row.Unfold = parameters.GetBool("IsCreated");
-        int conversions=converted.GetInt("Count");
         // Keep the existing fallback when the occurrence does not expose its
         // feature tree. A fully inspected tree with only suppressed features
         // cannot establish that the finished part is sheet metal.
-        row.Sheet=row.Unfold || count>0 || conversions>0;
-        if (count==0 && conversions==0) return;
+        row.Sheet=row.Unfold || count>0;
         var gauges=new List<double>();
         for (int i=0;i<count;i++)
         {
+            token.ThrowIfCancellationRequested();
             using var operation=bodies.RequireObject("Item",i);
-            using var feature=As(operation,"IFeature7");
+            using var feature=As(operation,"IFeature7","Excluded","IsRollBacked");
             if (feature.GetBool("Excluded") || feature.GetBool("IsRollBacked")) continue;
             gauges.Add(operation.Get<double>("Thickness"));
         }
-        StockChecks.SheetGauges(row,gauges);
-        if (gauges.Count!=0) return;
+        if (gauges.Count!=0)
+        {
+            StockChecks.SheetGauges(row,gauges);
+            return;
+        }
+        // No need to fetch the conversion collection for an active sheet body.
+        using var converted = sheet.RequireObject("ConvertsToSheetMetals");
+        int conversions=converted.GetInt("Count");
+        if (count==0 && conversions==0) return;
+        row.Sheet=true;
         for (int i=0;i<conversions;i++)
         {
+            token.ThrowIfCancellationRequested();
             using var operation=converted.RequireObject("Item",i);
-            using var feature=As(operation,"IFeature7");
+            using var feature=As(operation,"IFeature7","Excluded","IsRollBacked");
             if (!feature.GetBool("Excluded") && !feature.GetBool("IsRollBacked")) return;
         }
         row.Sheet=row.Unfold=false;
@@ -821,7 +900,7 @@ internal sealed partial class KompasAssembly : IDisposable
 
     // A part can contain both stock and unrelated bodies. Only offer a body
     // for cutting when a sheet operation actually produced that solid.
-    private void MatchSheetBodies(ComDispatch part, ComponentRow owner, List<ComponentRow> bodies)
+    private void MatchSheetBodies(ComDispatch part, ComponentRow owner, List<ComponentRow> bodies, CancellationToken token)
     {
         using var sheet = As(part, "ISheetMetalContainer");
         var gauges=new Dictionary<ComponentRow,List<double>>();
@@ -831,12 +910,14 @@ internal sealed partial class KompasAssembly : IDisposable
             int count = operations.GetInt("Count");
             for (int i = 0; i < count; i++)
             {
+                token.ThrowIfCancellationRequested();
                 using var operation = operations.RequireObject("Item", i);
                 using var feature = As(operation, "IFeature7");
                 if (feature.GetBool("Excluded") || feature.GetBool("IsRollBacked")) continue;
-                foreach (var item in Objects(feature.GetById(2010, "ResultBodies")))
+                foreach (var item in Objects(feature.GetObjectsById(2010, "ResultBodies")))
                 {
                     using var solid = As(item, "IBody7");
+                    token.ThrowIfCancellationRequested();
                     int id = solid.GetInt("FinalBodyId");
                     var body = bodies.Find(b => b.BodyId == id && b.Spec.Sheet);
                     if (body == null) continue;
@@ -853,30 +934,7 @@ internal sealed partial class KompasAssembly : IDisposable
         foreach (var pair in gauges) StockChecks.SheetGauges(pair.Key,pair.Value);
     }
 
-    // KOMPAS returns either one IDispatch or a SAFEARRAY of IDispatch.
-    // Values yielded here are borrowed until the next iteration.
-    private static IEnumerable<ComDispatch> Objects(object? result)
-    {
-        if (result is ComDispatch single)
-        {
-            using (single) yield return single;
-        }
-        else if (result is Array objects)
-        {
-            try
-            {
-                foreach (object value in objects)
-                {
-                    using var item = ComDispatch.FromRuntimeObject(value);
-                    yield return item;
-                }
-            }
-            finally
-            {
-                foreach (object value in objects) if (Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
-            }
-        }
-    }
+    private static IEnumerable<ComDispatch> Objects(object? result) => ComDispatch.Objects(result);
 
     public void Dispose()
     {

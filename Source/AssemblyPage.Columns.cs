@@ -205,11 +205,13 @@ internal sealed partial class AssemblyPage
     private static bool Eligible(ComponentRow item, string column)
     {
         if (column == "select") return item.CanDxf || item.CanIges;
-        // The same export flag has independent bulk controls for sheet DXF and tube IGES.
-        if (column == "chamfers" && !item.RoundPart || column == "sheetChamfers" && item.Blank == null)
-            return false;
-        return (item.AvailableOptions & OptionFlags[column]) != 0;
+        return Supports(item,column,OptionFlags[column],item.AvailableOptions);
     }
+
+    // The same export flag has independent bulk controls for sheet DXF and tube IGES.
+    private static bool Supports(ComponentRow item,string column,ExportOptions flag,ExportOptions allowed) =>
+        (allowed&flag)!=0 && (flag!=ExportOptions.RemoveChamfers ||
+            (column=="sheetChamfers" ? item.Blank!=null : item.TubePart));
 
     // The table and preview indicate visibility. Older projects have no hide flag.
     internal static bool EnabledFor(ExportOptions options, ExportOptions flag) =>
@@ -235,17 +237,29 @@ internal sealed partial class AssemblyPage
             else selected.Remove(item);
             return;
         }
-        var flag = OptionFlags[column];
+        SetOption(item,OptionFlags[column],value);
+    }
+
+    private void SetOption(ComponentRow item, ExportOptions flag, bool value)
+    {
         var current = OptionsFor(item);
         optionsByItem[item] = SetAnnotation(current,flag,value);
         if (optionsByItem[item]==current || flag==ExportOptions.DebugFragment) return;
         InvalidateReports();
-        if (item.Blank is RoundBlank blank && flag==blank.Flag)
+        if (item.Blank?.Flag==flag || item.Preform && flag==item.PreformFlag)
         {
+            lastLayout=null;
+            if (item.Preform)
+            {
+                composition?.Flats.Forget(item);
+                corrections.RemoveAll(e=>e.Includes(item));
+                item.CutChoice=null;
+                item.SheetIssues=Array.Empty<ReviewIssue>();
+            }
             sizeErrors.Remove(item);
             item.PrepareBlank=value;
             UpdatePositionKind(item,BlankTypes.For(item));
-            item.Dimensions=value ? new SheetLayout(blank.Profile.Flat).Dimensions : "";
+            item.Dimensions=value && item.Blank is RoundBlank blank ? new SheetLayout(blank.Profile.Flat).Dimensions : "";
             if (!value) selected.Remove(item);
             foreach (var row in Occurrences(item))
             {
@@ -261,7 +275,6 @@ internal sealed partial class AssemblyPage
             item.Dimensions=flange.Dimensions(value);
             foreach (var row in Occurrences(item)) row.Cells["size"].Value=item.Dimensions;
         }
-        if (item.Blank?.Flag==flag) lastLayout=null;
         coverage="Параметры изменены. Для обновления всех результатов повторите проверку изделия.";
         results.Remove(item);
         review.Remove(item);
@@ -294,7 +307,7 @@ internal sealed partial class AssemblyPage
 
     // Multiple occurrences of a component all produce the same export file.
     // Keep the flags on the component and reflect them at each occurrence.
-    private void SyncChecks(string column, ComponentRow? changed = null)
+    private void SyncChecks(string column, ComponentRow? changed = null, bool refresh = true)
     {
         var sizing = table.AutoSizeRowsMode;
         filling = true;
@@ -312,7 +325,7 @@ internal sealed partial class AssemblyPage
                     if (!row.Cells[other].ReadOnly) row.Cells[other].Value=Checked(item,other);
                     table.InvalidateCell(row.Cells["angles"]);
                 }
-                if (item.Blank!=null && (column=="sheetChamfers" || column=="maximum"))
+                if (item.NeedsPreparation && (column=="sheetChamfers" || column=="maximum"))
                     row.Cells[0].Value=selected.Contains(item);
                 if (row.Cells[column].ReadOnly) continue;
                 bool value = Checked(item, column);
@@ -324,6 +337,7 @@ internal sealed partial class AssemblyPage
             table.AutoSizeRowsMode = sizing;
             filling = false;
         }
+        if (!refresh) return;
         UpdateCheckHeaders();
         ShowSelection();
         if (column != "select") ShowDetail(false);
@@ -340,27 +354,52 @@ internal sealed partial class AssemblyPage
 
     private void UpdateCheckHeaders()
     {
-        var found = FoundItems().ToArray();
-        foreach (DataGridViewCheckBoxColumn col in table.Columns.OfType<DataGridViewCheckBoxColumn>())
-        {
-            bool scoped = SpecificGroup && col.Name=="select";
-            IEnumerable<ComponentRow>? rows = scoped ? found : composition?.Rows;
-            int total = 0, count = 0;
-            if (rows != null)
-                foreach (var item in rows)
+        // An occurrence can appear under several assemblies. Count each
+        // position once and resolve its available operations only once.
+        var columns=table.Columns.OfType<DataGridViewCheckBoxColumn>().ToArray();
+        var flags=columns.Select(c=>c.Name=="select" ? ExportOptions.None : OptionFlags[c.Name]).ToArray();
+        var totalsByColumn=new int[columns.Length];
+        var checkedByColumn=new int[columns.Length];
+        var foundByColumn=new int[columns.Length];
+        var markedByColumn=new int[columns.Length];
+        var found=filtering ? new HashSet<ComponentRow>(matches.Select(r=>Node(r).Item)) : null;
+        bool forGroup=SpecificGroup;
+        if (composition!=null)
+            foreach (var item in composition.Rows)
+            {
+                bool visible=found?.Contains(item)==true;
+                bool marked=selected.Contains(item);
+                var available=item.AvailableOptions;
+                var options=OptionsFor(item);
+                for (int i=0;i<columns.Length;i++)
                 {
-                    if (!Eligible(item, col.Name)) continue;
-                    total++;
-                    if (Checked(item, col.Name)) count++;
+                    var flag=flags[i];
+                    if (flag==ExportOptions.None)
+                    {
+                        if (forGroup && !visible || !item.CanDxf && !item.CanIges) continue;
+                        if (marked) checkedByColumn[i]++;
+                    }
+                    else
+                    {
+                        if (!Supports(item,columns[i].Name,flag,available)) continue;
+                        if (EnabledFor(options,flag)) checkedByColumn[i]++;
+                    }
+                    totalsByColumn[i]++;
+                    if (visible) foundByColumn[i]++;
+                    if (marked) markedByColumn[i]++;
                 }
+            }
+        for (int i=0;i<columns.Length;i++)
+        {
+            var col=columns[i];
+            bool scoped=forGroup && col.Name=="select";
+            int total=totalsByColumn[i], count=checkedByColumn[i], visible=foundByColumn[i], marked=markedByColumn[i];
             checkHeaders[col.Name] = total == 0 ? CheckBoxState.UncheckedDisabled :
                 count == 0 ? CheckBoxState.UncheckedNormal :
                 count == total ? CheckBoxState.CheckedNormal : CheckBoxState.MixedNormal;
-            int visible = scoped ? total : found.Count(row => Eligible(row, col.Name));
             var menu = col.HeaderCell.ContextMenuStrip.Items;
             if (HasModes(col.Name))
             {
-                int marked = selected.Count(row => Eligible(row, col.Name));
                 menu[2].Available = filtering;
                 menu[2].Enabled = visible != 0;
                 menu[2].Text = $"Для найденных ({visible})";
@@ -375,7 +414,6 @@ internal sealed partial class AssemblyPage
                 menu[4].Enabled = menu[5].Enabled = visible != 0;
                 if (col.Name != "select")
                 {
-                    int marked = selected.Count(row=>Eligible(row,col.Name));
                     menu[7].Enabled = menu[8].Enabled = marked != 0;
                     menu[7].Text = $"Включить у отмеченных ({marked})";
                     menu[8].Text = $"Снять у отмеченных ({marked})";
@@ -416,12 +454,13 @@ internal sealed partial class AssemblyPage
             headings.Clear();
             matches.Clear();
             rowsByItem.Clear();
+            searchFields.Clear();
             partIssues.Clear();
             table.Rows.Clear();
             if (data != null) Populate(data);
             beforeSearch = restore == null ? null : Occurrences(restore).FirstOrDefault();
             UpdateTree();
-            if (filtering) FitColumns();
+            FitColumns();
         }
         finally
         {
@@ -435,12 +474,14 @@ internal sealed partial class AssemblyPage
     {
         if (table.Columns["material"].DisplayIndex > table.Columns["size"].DisplayIndex)
             table.Columns["material"].DisplayIndex = table.Columns["size"].DisplayIndex;
-        if (!Summary) AddNode(data.Root);
-        else
-        {
-            foreach (var node in FlatOrder(data.UniqueComponents)) AddNode(node);
-            CheckSummaryRoot();
-        }
+        // Insert once, then apply styles and tooltips that require an attached cell.
+        var rows=new List<DataGridViewRow>();
+        if (!Summary) AddBranch(data.Root,rows);
+        else foreach (var node in FlatOrder(data.UniqueComponents)) rows.Add(CreateRow(node));
+        if (rows.Count!=0) table.Rows.AddRange(rows.ToArray());
+        foreach (var row in rows)
+            if (row.Tag is ComponentNode) FormatNode(row);
+        CheckSummaryRoot();
     }
 
     private void ShowField(string key, bool visible)

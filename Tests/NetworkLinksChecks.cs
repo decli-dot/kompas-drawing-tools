@@ -1,0 +1,118 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using KompasDrawingTools;
+
+internal static partial class Program
+{
+    private static void CheckNetworkLinks()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "KET-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            const string layout = @"\\demo.invalid\Оформление\Пример.lyt";
+            const string image = @"\\demo.invalid\Эскизы\Вид.png";
+            const string model = @"\\demo.invalid\Архив\Пример.m3d";
+            string path = Path.Combine(folder, "Пример.m3d");
+            var missing = new HashSet<string>(StringComparer.Ordinal);
+            Check(KompasAssembly.SourceStamp(path, missing) == null && missing.Contains(path), "Remember a failed lookup during one walk");
+            byte[] block = Encoding.Unicode.GetBytes(layout + "\0" + layout + "\0")
+                .Concat(new byte[] { 0x7f }).Concat(Encoding.Unicode.GetBytes(image + "\0")).ToArray();
+            byte[] content = new byte[] { 75, 70 }.Concat(block).ToArray();
+            byte[] info = new byte[38];
+            info[0] = 75; info[1] = 70; info[5] = 23; info[6] = 1; info[15] = 16;
+            BitConverter.GetBytes(block.Length).CopyTo(info, 24);
+            BitConverter.GetBytes((ushort)block.Length).CopyTo(info, 36);
+            void Write(string target, byte[] index, string xml)
+            {
+                using var stream = File.Create(target);
+                using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
+                void Entry(string name, byte[] bytes)
+                {
+                    using var item = zip.CreateEntry(name).Open();
+                    item.Write(bytes, 0, bytes.Length);
+                }
+                Entry("Contents", content);
+                Entry("SysInfo", index);
+                Entry("MetaProductInfo", Encoding.UTF8.GetBytes(xml));
+            }
+            Write(path, info, "<doc><v id=\"fullFileName\" value=\"" + model + "\"/></doc>");
+            Check(KompasAssembly.SourceStamp(path, missing) == null &&
+                KompasAssembly.SourceStamp(path, new HashSet<string>()) == File.GetLastWriteTimeUtc(path),
+                "A new walk must detect restored files");
+            string bad = Path.Combine(folder, "Повреждённый.cdw");
+            Write(bad, info, "<!DOCTYPE doc [<!ENTITY a SYSTEM 'file://demo.invalid/never'>]><doc>&a;</doc>");
+            info[28] = 1;
+            Write(Path.Combine(folder, "Смещение.a3d"), info, "<doc/>");
+            File.WriteAllText(Path.Combine(folder, "Чужой.bak"), "x");
+            var original = File.ReadAllBytes(path);
+            var report = NetworkLinks.Scan(new[] { folder }, true, default);
+            Check(report.Checked == 1 && report.WithLinks == 1 && report.Skipped == 2 && !report.Limited &&
+                report.Rows.Count == 5 && report.Rows.Any(x => x.Type == NetworkLinks.Kind.Layout && x.Target == layout) &&
+                report.Rows.Any(x => x.Type == NetworkLinks.Kind.Image && x.Target == image) &&
+                report.Rows.Any(x => x.Type == NetworkLinks.Kind.FormerLocation && x.Target == model) &&
+                original.SequenceEqual(File.ReadAllBytes(path)), "Read-only KF scan, both UTF-16 alignments, invalid offset and prohibited XML");
+            Check(NetworkLinks.Scan(new[] { model, path, path }, false, default) is { Checked: 1, Skipped: 1 },
+                "No network lookup and no duplicate documents");
+            using var stop = new CancellationTokenSource();
+            bool stopped = false;
+            try { NetworkLinks.Scan(new[] { path }, false, stop.Token, (_, _) => stop.Cancel()); }
+            catch (OperationCanceledException) { stopped = true; }
+            Check(stopped, "Cancel before opening first file");
+            using var window = new NetworkLinksDialog(null) { Opacity = 0 };
+            window.Show();
+            Application.DoEvents();
+            var grid = Descendants(window).OfType<WorkshopGrid>().Single();
+            var query = Descendants(window).OfType<TextBox>().Single();
+            Check(grid.RowCount == 0 && !query.Enabled, "Empty network results");
+            var task = window.CheckAsync(new[] { path }, false);
+            var timer = Stopwatch.StartNew();
+            while (!task.IsCompleted && timer.Elapsed.TotalSeconds < 10) { Application.DoEvents(); Thread.Sleep(2); }
+            Check(task.IsCompleted && !task.IsFaulted && grid.RowCount == 3 && query.Enabled, "Local results in a standalone dialog");
+            query.Text = ".png";
+            Check(grid.RowCount == 1 && (string)grid[2,0].Value == image, "Filter network paths");
+            query.Text = "не найдено";
+            Check(grid.RowCount == 0, "Empty filter result");
+            query.Clear();
+            window.Size = window.MinimumSize;
+            Application.DoEvents();
+            Check(grid.RowCount == 3 && grid.Height > 68 && grid.Width > 390, "Result after clearing a filter");
+            window.Close();
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    private static void CheckCadActivity()
+    {
+        var activity = new CadActivity();
+        long now = Stopwatch.GetTimestamp();
+        long later = now + 11 * Stopwatch.Frequency;
+        using (activity.Observe())
+        {
+            using (CadActivity.Begin("Open", now, new object?[] { "private.a3d", true, true }))
+            {
+                Check(activity.Describe(false, now) == null, "Do not flicker between fast calls");
+                Check(activity.Describe(false, later) is string message && message.Contains("сборки") &&
+                    message.Contains("11 с") && message.Contains("сетевые ссылки") && !message.Contains("private"),
+                    "Show the slow operation without a document path");
+                using (CadActivity.Begin("Open", now, new object?[] { "private.m3d", false, false }))
+                    Check(activity.Describe(true, later)?.StartsWith("Остановка · Открытие копии") == true,
+                        "Closing a scratch model must not hide the pending cancellation");
+                Check(activity.Describe(false, later)?.Contains("сборки") == true, "Nested calls restore the previous stage");
+            }
+            Check(activity.Describe(false, later) == null, "Finished COM call left a stale warning");
+        }
+        using (CadActivity.Begin("Open", now, Array.Empty<object?>()))
+            Check(activity.Describe(false, later) == null, "Detached COM activity");
+        Check(OperationMeter.Estimate(1,10,2000,0) == "" && OperationMeter.Estimate(3,9,750,0) == "" &&
+            OperationMeter.Estimate(2,10,4000,0) == "≈ 16 с" && OperationMeter.Estimate(4,4,6000,0) == "" &&
+            OperationMeter.Estimate(3,9,3000,4000) == "", "Estimate only measurable work, hide after stalls");
+    }
+}

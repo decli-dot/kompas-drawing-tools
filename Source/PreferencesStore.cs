@@ -153,7 +153,8 @@ internal sealed class PreferencesStore
 
     // A reader without delete sharing can temporarily block ReplaceFile on Windows.
     // Retry only sharing/lock violations and ERROR_UNABLE_TO_REMOVE_REPLACED.
-    internal static void RetryReplacement(Action<int> replace)
+    internal static void RetryReplacement(Action<int> replace,
+        string busyMessage="Файл личных настроек занят. Повторите сохранение позже.")
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -161,7 +162,7 @@ internal sealed class PreferencesStore
             catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 or 1175)
             {
                 if (attempt == 4)
-                    throw new IOException("Файл личных настроек занят. Повторите сохранение позже.", ex);
+                    throw new IOException(busyMessage, ex);
                 Thread.Sleep(20 << attempt);
             }
         }

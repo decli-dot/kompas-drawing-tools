@@ -82,12 +82,39 @@ internal static class StockChecks
         bool useField=declared.HasValue && (!measured.HasValue || declared.Value>=measured.Value);
         row.TubeLengthMm=useField ? declared : measured ?? Valid(caption);
         row.LengthIssue="";
-        row.LengthSource=useField ? "по свойству «Длина профиля»" : measured.HasValue ? "по геометрии" :
+        row.LengthSource=useField ? "по свойству «Длина профиля»" :
+            measured.HasValue && row.SweptTube ? "по оси кинематической операции" : measured.HasValue ? "по геометрии" :
             row.TubeLengthMm.HasValue ? "по названию" : "";
         row.Dimensions=row.TubeLengthMm is double length ? ProductMaterial.Dimension(length) : "";
         if (declared is double d && measured is double m && Math.Abs(d-m)>=.05)
             row.LengthIssue=$"Длина профиля {ProductMaterial.Mm(d)} мм, по геометрии {ProductMaterial.Mm(m)} мм. "+
                 $"В раскрое {ProductMaterial.Mm(row.TubeLengthMm!.Value)} мм. Проверьте длину и припуск по КД";
+    }
+
+    // Cutting and drilling only remove material. Use the actual span of
+    // the model here, even when a longer blank is specified for the saw.
+    internal static void CheckTubeVolume(ComponentRow row, Func<bool>? confirmStraight = null)
+    {
+        if (!row.Spec.Pipe || row.MissingTubeStock!="" ||
+            (row.TubeAreaMm2 ?? row.Spec.SectionAreaMm2) is not double area || !(area>0) ||
+            row.MeasuredLengthMm is not double length || !(length>0) ||
+            row.Amount.M3 is not double volume || !(volume>0 && volume<double.PositiveInfinity)) return;
+        double section=volume*1e9/length;
+        // Allow for integration and rounding in the mass properties.
+        if (section<=area*1.001) return;
+        // The reported volume of a long, plain structural tube can differ
+        // from both analytic end faces. Never relax the general volume guard.
+        if (row.Kind == ComponentKind.Body && row.CreatedByEasySteel && row.Spec.RoundPipe && section <= area * 1.01 &&
+            row.TubeAreaMm2 == null && row.LengthIssue == "" && !row.ObliqueTubeCut && confirmStraight?.Invoke() == true)
+        {
+            row.TubeVolumeIssue = "Оба торца и стенки подтверждают сечение трубы. Объём в свойствах модели выше расчётного. Проверьте массу";
+            return;
+        }
+        string reason=row.Spec.RoundPipe && row.Spec.OuterDiameter is double d &&
+            Math.Abs(section-Math.PI*d*d/4)<=section*.001
+            ? "Объём соответствует сплошному цилиндру"
+            : "Объём тела больше объёма трубной заготовки";
+        row.MissingTubeStock=$"{reason}. Проверьте сечение «{row.Spec.Stock}» и полость модели. В раскрой труб не включена";
     }
 
     internal static string LengthIssue(ComponentRow row, double? geometry)
@@ -170,12 +197,14 @@ internal static class StockChecks
         if (row.ObliqueTubeCut) yield return new(ObliqueCut);
         if (row.BeamIssue.Length!=0) yield return new(row.BeamIssue,IssueLevel.Error);
         if (row.Beam?.Oblique==true)
-            yield return new("Двутавр · косой рез. В раскрое полный габарит вдоль оси. Проверьте углы и припуски по чертежу");
+            yield return new(row.Spec.SectionName+" · косой рез. В раскрое полный габарит вдоль оси. Проверьте углы и припуски по чертежу");
         if (row.CuttingTube is { LocalProfile:true })
             yield return new("Профильная труба · сечение, длина и марка подтверждены по телу и свойствам профиля",IssueLevel.Recommendation);
         else if (row.CuttingTube is { } tube)
             yield return new($"Материал тела «{row.Material}» унаследован от сборки. В раскрое использована марка «{tube.Spec.Grade}» из свойств металлопроката. Проверьте марку и плотность");
-        if (row.MissingTubeStock.Length!=0) yield return new(row.MissingTubeStock);
+        if (row.TubeVolumeIssue.Length!=0) yield return new(row.TubeVolumeIssue);
+        if (row.MissingTubeStock.Length!=0)
+            yield return new(row.MissingTubeStock,row.Spec.Pipe ? IssueLevel.Error : IssueLevel.Warning);
         if (row.CaptionIssue.Length!=0) yield return new(row.CaptionIssue);
         var roll=RollingIssue(row);
         if (roll.Length!=0) yield return new(roll,RollingLevel(row.ModelThickness ?? row.Spec.Thickness,row.RollDiameter));

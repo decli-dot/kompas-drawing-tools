@@ -10,7 +10,7 @@ internal enum BlankKind
 {
     Unknown, PlainPlate, Plate, BentSheet, ProfileTube, RoundTube, RoundBar, Shell, Billet,
     Part, Hose, Insulation, Bolt, Washer, Nut, Elbow, Tee, Coupling,
-    Motor, Engine, Pump, Camlock, Rivet, Beam, SealProfile, Print3D, ReadyPart
+    Motor, Engine, Pump, Camlock, Rivet, Beam, SealProfile, Print3D, ReadyPart, Angle, Channel
 }
 
 // Both the assembly tree and the cutting report use the same stock rules.
@@ -70,7 +70,7 @@ internal static class BlankTypes
             return fitting!=BlankKind.Unknown ? fitting : Fitting(row.Material);
         }
         if (row.IsItem && row.Manual!=null) return row.Manual.Kind;
-        if (row.IsItem && (row.Spec.Beam || row.Seal!=null || row.CuttingTube!=null || measured==BlankKind.Print3D))
+        if (row.IsItem && (row.Spec.Structural || row.Seal!=null || row.CuttingTube!=null || measured==BlankKind.Print3D))
             return measured ?? For(row);
         if (row.Section==SpecificationSection.Parts && row.Kind is ComponentKind.Part or ComponentKind.Body &&
             !row.CanIges && !row.CanDxf) return BlankKind.Part;
@@ -79,7 +79,7 @@ internal static class BlankTypes
 
     internal static BlankKind For(ComponentRow row, bool? folds = null)
     {
-        if (!row.IsItem) return BlankKind.Unknown;
+        if (!row.IsItem || row.MissingTubeStock!="") return BlankKind.Unknown;
         if (row.Seal!=null) return BlankKind.SealProfile;
         var spec = row.CuttingTube?.Spec ?? row.Spec;
         if (spec.Billet) return BlankKind.Billet;
@@ -89,7 +89,7 @@ internal static class BlankTypes
             if (folds ?? (row.Sheet && row.HasBends && !row.FromSolid)) return BlankKind.BentSheet;
             return row.NoDrawing || DrawingSuffix.IsMatch(row.ExportMarking) ? BlankKind.PlainPlate : BlankKind.Plate;
         }
-        if (spec.Beam) return BlankKind.Beam;
+        if (spec.Structural) return spec.SectionKind;
         if (spec.RoundBar) return BlankKind.RoundBar;
         if (spec.RoundPipe) return BlankKind.RoundTube;
         return spec.Pipe && spec.WallThickness.HasValue ? BlankKind.ProfileTube : BlankKind.Unknown;
@@ -129,7 +129,7 @@ internal sealed class BlankReportRow
             if (!string.IsNullOrEmpty(omitted)) yield return "Вне раскроя · "+omitted;
             if (row.DensityIssue!="") yield return row.DensityIssue;
             if (row.LengthIssue!="") yield return row.LengthIssue;
-            else if (Linear && row.LengthSource!="") yield return "Длина "+row.LengthSource;
+            else if (Linear && row.MissingTubeStock=="" && row.LengthSource!="") yield return "Длина "+row.LengthSource;
             if (row.Beam?.Oblique==true) yield return "Косой рез. Сверьте торцы и припуск по КД";
             if (row.CutChoice!=null) yield return row.CutChoice.Description;
             if (row.CuttingTube is { LocalProfile:true }) yield return "Сечение и длина профиля проверены по телу";
@@ -224,11 +224,12 @@ internal sealed class BlankReportRow
             if (row.Problem=="" && (!row.SourceChanged || row.ChangeApproved)) MassKg=row.Amount.Kg;
             return;
         }
-        Operation=Kind==BlankKind.Unknown && (row.Problem!="" || row.SheetIssue!="") ? "Проверить модель" :
+        Operation=Kind==BlankKind.Unknown && (row.Problem!="" || row.SheetIssue!="" || row.MissingTubeStock!="") ? "Проверить модель" :
             item.InPurchase ? "Уточнить поставку" :
             Kind==BlankKind.Unknown && ManualStock.Available(row) ? "Выбрать заготовку" :
+            row.Preform && row.PrepareBlank ? (row.HasLouvers ? "Формовка жалюзи после резки" : "Вальцовка и сверление") :
             item.Choice!=null ? "Токарный станок" : row.RolledShell ? "Вальцовочный станок" : spec.RoundBar ? "Токарный станок" :
-            spec.Beam ? "Лентопильный станок" :
+            spec.Structural ? "Лентопильный станок" :
             spec.Pipe ? (noDrawing ? "Лентопильный станок" : "Лазерный труборез") :
             spec.Sheet ? (!noDrawing && Kind==BlankKind.BentSheet ? SheetOperation(item) : "-") : "н/д";
 
@@ -238,7 +239,7 @@ internal sealed class BlankReportRow
             return;
         }
         if (row.Problem!="" || row.SourceChanged && !row.ChangeApproved || row.SheetIssue.Length!=0 ||
-            row.BeamIssue.Length!=0 || row.DensityIssue.Length!=0) return;
+            row.BeamIssue.Length!=0 || row.MissingTubeStock.Length!=0 || row.DensityIssue.Length!=0) return;
         double? volume;
         if (Linear)
         {

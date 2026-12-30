@@ -21,10 +21,11 @@ internal static partial class Program
         using var docs=app.RequireObject("Documents");
         using var cad=new KompasAssembly(legacy);
         var lib=app.GetTypeLibrary();
-        Guid modelId,partId,keeperId,managerId;
+        Guid modelId,partId,keeperId,managerId,sheetId;
         try
         {
             modelId=ComDispatch.FindInterface(lib,"IKompasDocument3D");
+            sheetId=ComDispatch.FindInterface(lib,"ISheetMetalContainer");
             partId=ComDispatch.FindInterface(lib,"IPart7");
             managerId=ComDispatch.FindInterface(lib,"IPropertyMng");
             keeperId=ComDispatch.FindInterface(lib,"IPropertyKeeper");
@@ -35,15 +36,35 @@ internal static partial class Program
         File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             @"ASCON\KOMPAS-3D v23\Samples\Sheet metal\bracket.m3d"),path);
         File.SetAttributes(path,FileAttributes.Normal);
-        using (var model=(ComDispatch)docs.Call("Open",path,false,false)!)
+        double gauge;
+        using (var model=(ComDispatch)docs.Call("Open",path,true,false)!)
         {
+            if (!model.GetBool("Active")) model.Set("Active",true);
             using var typed=model.QueryInterface(modelId);
             using var raw=typed.RequireObject("TopPart");
             using var top=raw.QueryInterface(partId);
             using var keeper=top.QueryInterface(keeperId);
             using var field=(ComDispatch)manager.Call("GetProperty",model,9d)!;
-            Check(Convert.ToBoolean(keeper.Call("SetPropertyValue",field,"Лист 2;Ст3",false)),"Set sample material");
-            model.Call("Save");
+            // Installed v23 examples can differ in gauge. Read the source
+            // operation directly before exercising both rejection and success.
+            using var container=top.QueryInterface(sheetId);
+            using var bodies=container.RequireObject("SheetMetalBodies");
+            using var body=bodies.RequireObject("Item",0);
+            gauge=body.Get<double>("Thickness");
+            Check(gauge>0 && gauge<double.PositiveInfinity,"Invalid sample gauge");
+            void SetGauge(double mm)
+            {
+                Check(Convert.ToBoolean(keeper.Call("SetPropertyValue",field,
+                    "Лист "+ProductMaterial.Mm(mm)+";Ст3",false)),"Set sample material");
+                model.Call("Save");
+            }
+            SetGauge(gauge+1);
+            var rejected=cad.Read(default,refresh:true).Product;
+            Check(!rejected.CanDxf && rejected.ThicknessIssue.Length!=0 &&
+                rejected.ModelThickness is double actual && Math.Abs(actual-gauge)<.0001,
+                "Inconsistent stock thickness must prevent a sheet DXF");
+            SetGauge(gauge);
+            Console.WriteLine("PASS: the installed sheet example rejects an inconsistent stock gauge.");
             model.Call("Close",0);
         }
         var before=File.ReadAllBytes(path);
@@ -53,9 +74,13 @@ internal static partial class Program
             var part=cad.Read(default,refresh:true);
             var reopened=cad.OpenDocument(path,default);
             part.CheckCurrent(reopened);
-            Check(part.StandalonePart && part.UniqueComponents.Single()==part.Root &&
-                part.Product.CanDxf && !part.Product.CanIges && part.Product.Quantity==1 &&
-                cad.ReadPreview(part,part.Product,default).Indices.Count>0,"Read current M3D and preview");
+            Check(part.StandalonePart && part.UniqueComponents.Single()==part.Root && part.Product.Quantity==1,
+                "The standalone M3D must be one component, including its root");
+            var sheet=part.Product;
+            Check(sheet.CanDxf && !sheet.CanIges,
+                $"Sheet sample should be available for DXF. Sheet={sheet.Sheet}, stock={sheet.Spec.Sheet}, " +
+                $"gauge={sheet.ModelThickness}/{sheet.Spec.Thickness}, problem={sheet.Problem}, thickness={sheet.ThicknessIssue}");
+            Check(cad.ReadPreview(part,sheet,default).Indices.Count>0,"Empty standalone M3D preview");
             try { cad.ReadPackage(default); throw new Exception("M3D accepted instead of A3D for a package"); }
             catch (AssemblyUnavailableException) { }
             var folder=Directory.CreateDirectory(Path.Combine(dir,"standalone")).FullName;
@@ -89,6 +114,11 @@ internal static partial class Program
         original.Call("Save");
         var diskImage=File.ReadAllBytes(root);
         var selected=cad.Read(default);
+        var confirmed=cad.Read(default,selected);
+        selected.CheckCurrent(confirmed);
+        var savedItem=selected.Rows.Single(r=>r.CanDxf);
+        if (selected.Inspections.Clean && confirmed.Inspections.Clean && savedItem.SourceDigest!=null)
+            Check(confirmed.Inspections.Hits==1,"Recheck should reuse the unchanged saved bracket");
         using (var other=(ComDispatch)docs.Call("Add",5,true)!)
         {
             string otherPath=Path.Combine(dir,"other.a3d");
@@ -111,8 +141,13 @@ internal static partial class Program
         Console.WriteLine("PASS: changing the active A3D blocks export, explicit refresh follows the new tab.");
         using var another=(ComDispatch)parts.Call("AddFromFile",path,true,true)!;
         assembly.Call("RebuildDocument");
-        var edited=cad.Read(default);
-        Check(edited.SourceNotice!="" && edited.Rows[1].Quantity==2,"Expected unsaved second occurrence");
+        var edited=cad.Read(default,confirmed);
+        Check(!edited.Inspections.Clean && edited.Inspections.Hits==0 &&
+            edited.SourceNotice!="" && edited.Rows[1].Quantity==2,"Expected unsaved second occurrence");
+        try { confirmed.CheckCurrent(edited); throw new Exception("Old quantity accepted after inserting another bracket"); }
+        catch (UserInputException) { }
+        edited.CheckCurrent(cad.Read(default));
+        Console.WriteLine("PASS: clean recheck, invalidation after insertion and agreement with a fresh read.");
         try { cad.CheckOutputSources(edited,default); throw new Exception("Dirty export allowed"); }
         catch (AssemblySourceException) { }
         edited.SetIgnoreAssemblyChanges(true);
@@ -198,7 +233,7 @@ internal static partial class Program
         using var sheetPart=detailRaw.QueryInterface(partId);
         using var detailKeeper=sheetPart.QueryInterface(keeperId);
         using var material=(ComDispatch)manager.Call("GetProperty",detail,9d)!;
-        Check(Convert.ToBoolean(detailKeeper.Call("SetPropertyValue",material,"Лист 2;Ст3сп",false)) &&
+        Check(Convert.ToBoolean(detailKeeper.Call("SetPropertyValue",material,"Лист "+ProductMaterial.Mm(gauge)+";Ст3сп",false)) &&
             detail.GetBool("Changed"),"Edit open part without saving");
         parent.Set("Active",true);
         try { cad.CheckOutputSources(subRead,default); throw new Exception("A new dirty detail was silently approved"); }

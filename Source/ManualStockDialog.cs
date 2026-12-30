@@ -80,7 +80,8 @@ internal sealed class ManualStockDialog : Form
         if (Item!=null) drafts[Item]=(kinds.SelectedIndex,length.Text,diameter.Text,wall.Text);
         Item=rows[positions.SelectedIndex];
         tips.SetToolTip(positions,positions.Text);
-        model.Text=Item.Turned?.Limits ?? (Item.Seal?.Measurements is { Length:>0 } measures
+        model.Text=ManualStock.ReadyOnly(Item) ? Item.StockReason :
+            Item.Turned?.Limits ?? (Item.Seal?.Measurements is { Length:>0 } measures
             ? measures : "Уплотнительный профиль · длина в модели не задана");
         tips.SetToolTip(model,model.Text+Environment.NewLine+Item.FullMaterial);
         modes.Clear();
@@ -88,7 +89,7 @@ internal sealed class ManualStockDialog : Form
         void Add(BlankKind kind,string text) { modes.Add(kind); kinds.Items.Add(text); }
         Add(BlankKind.Unknown,Item.Manual==null ? "По модели" : "По модели · снять ручной выбор");
         if (Item.Seal!=null) Add(BlankKind.SealProfile,"Уплотнительный профиль · отрезок");
-        else
+        else if (Item.Turned!=null)
         {
             Add(BlankKind.RoundBar,"Круг");
             if (Item.Turned?.Bore>0) Add(BlankKind.RoundTube,"Круглая труба");
@@ -115,10 +116,11 @@ internal sealed class ManualStockDialog : Form
         wall.Enabled=kind==BlankKind.RoundTube;
         hint.Text=kind switch
         {
-            BlankKind.ReadyPart=>"Учитывается в штуках без раскроя и расчёта массы заготовки.",
+            BlankKind.ReadyPart=>"Подтвердите поставку целиком. Деталь учитывается в штуках без раскроя и расчёта массы заготовки.",
             BlankKind.SealProfile=>"Введите длину одного отрезка с припуском. Измерения модели приведены для справки.",
             BlankKind.RoundBar or BlankKind.RoundTube=>"Введите размеры одной заготовки с припуском. Сверьте материал и допуски по чертежу.",
             _ when Item.Manual!=null=>"После применения программа снова определит вид заготовки по модели и чертежу.",
+            _ when ManualStock.ReadyOnly(Item)=>"Прокат по геометрии не подтверждён. Если деталь поступает целиком, выберите «Готовая деталь».",
             _=>"Выберите способ поставки. Подтверждённый выбор действует до обновления состава."
         };
         try
@@ -167,7 +169,7 @@ internal sealed partial class AssemblyPage
         if (rows.Length==0)
         {
             ContentDialog.Inform(this,"Выбрать заготовку",
-                "Нет уплотнительных профилей или деталей вращения с проверенными размерами. Проверьте материал и геометрию модели и обновите состав.");
+                "Нет позиций для ручного выбора. Проверьте связи, материал и геометрию моделей и обновите состав.");
             return;
         }
         var current=InReports ? reportView?.SelectedPart : (table.CurrentRow?.Tag as ComponentNode)?.Item;

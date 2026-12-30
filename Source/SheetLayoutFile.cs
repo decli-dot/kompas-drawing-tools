@@ -141,7 +141,7 @@ internal sealed class SheetLayoutFile
             if (entry.ReviewedCut && row.CutChoice==null)
                 throw new UserInputException(entry.Label+" · подтвердите обработку в «Раскрой → Контуры реза» и снова откройте раскрой.");
             if (!row.CanDxf) throw new UserInputException(entry.Label+" · "+row.BlankHint);
-            if (((ExportOptions)entry.Options & (ExportOptions.MaxThickness|ExportOptions.RemoveChamfers))!=row.Preparation)
+            if (((ExportOptions)entry.Options & ExportOptions.SheetPreparation)!=row.Preparation)
                 throw new UserInputException(entry.Label+" · изменился способ подготовки заготовки.");
             if (entry.Quantity!=row.Quantity)
                 throw new UserInputException(entry.Label+$" · количество изменилось с {entry.Quantity} до {row.Quantity} шт.");

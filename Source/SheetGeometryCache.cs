@@ -39,8 +39,7 @@ internal sealed class SheetGeometryCache
     }
 
     internal const ExportOptions ProjectionFlags = ExportOptions.BendAngles | ExportOptions.RightAngles |
-        ExportOptions.Mark | ExportOptions.Allowance | ExportOptions.MaxThickness | ExportOptions.RemoveChamfers |
-        ExportOptions.HideChamferLines;
+        ExportOptions.Mark | ExportOptions.Allowance | ExportOptions.SheetPreparation | ExportOptions.HideChamferLines;
 
     internal static ExportOptions Flags(ExportOptions options) => options & ProjectionFlags;
 

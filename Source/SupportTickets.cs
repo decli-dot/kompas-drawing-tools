@@ -110,10 +110,17 @@ internal sealed class TicketStore
     internal event Action? Changed;
     private string PathOf(string hash) => Path.Combine(folder, hash + ".ticket");
 
+    private static byte[] ReadTicket(string file)
+    {
+        using var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+        if (stream.Length>1024*1024) throw new InvalidDataException();
+        using var reader=new BinaryReader(stream);
+        return reader.ReadBytes((int)stream.Length);
+    }
+
     private static SupportTicket Load(string file)
     {
-        if (new FileInfo(file).Length > 1024 * 1024) throw new InvalidDataException();
-        using var data = new MemoryStream(ProtectedData.Unprotect(File.ReadAllBytes(file), Entropy, DataProtectionScope.CurrentUser));
+        using var data = new MemoryStream(ProtectedData.Unprotect(ReadTicket(file), Entropy, DataProtectionScope.CurrentUser));
         var value = (SupportTicket)new DataContractJsonSerializer(typeof(SupportTicket)).ReadObject(data)!;
         if (value == null || !Regex.IsMatch(value.Key ?? "", @"\A[0-9a-f]{64}\z") ||
             value.Hash != Path.GetFileNameWithoutExtension(file)) throw new InvalidDataException();
@@ -153,8 +160,17 @@ internal sealed class TicketStore
             {
                 using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     file.Write(encrypted, 0, encrypted.Length);
-                if (File.Exists(path)) File.Replace(temp, path, null);
-                else File.Move(temp, path);
+                if (!File.Exists(path)) File.Move(temp,path);
+                else
+                {
+                    var original=ReadTicket(path);
+                    PreferencesStore.RetryReplacement(attempt=>
+                    {
+                        if (attempt>0 && !original.SequenceEqual(ReadTicket(path)))
+                            throw new IOException("Обращение изменилось. Обновите историю и повторите действие.");
+                        File.Replace(temp,path,null);
+                    },"Файл истории обращений занят. Повторите действие позже.");
+                }
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }

@@ -42,6 +42,27 @@ internal sealed class SolidProfile
         edges.Add($"A{KeyOf(center)}/{Q(radius)}/{KeyOf(a)}/{KeyOf(b)}");
     }
 
+    // Retain the actual NURBS of a developed conical seam. The two caps
+    // can traverse the same curve in opposite directions.
+    internal void Seam(double[] xy, double[] weights, double[] knots)
+    {
+        Flat.Spline(xy,weights,knots);
+        string Fingerprint(bool reverse)
+        {
+            string Vertex(int i)
+            {
+                int j=reverse ? weights.Length-1-i : i;
+                return KeyOf((xy[j*2],xy[j*2+1]))+"/"+Math.Round(weights[j],10);
+            }
+            var polygon=string.Join("/",Enumerable.Range(0,weights.Length).Select(Vertex));
+            double lo=knots.First(),hi=knots.Last();
+            var sequence=reverse ? knots.Reverse().Select(k=>hi-k) : knots.Select(k=>k-lo);
+            return polygon+"|"+string.Join("/",sequence.Select(k=>Math.Round(k/(hi-lo),10)));
+        }
+        string forward=Fingerprint(false),back=Fingerprint(true);
+        edges.Add("N"+(string.CompareOrdinal(forward,back)<=0 ? forward : back));
+    }
+
     internal void Ellipse((double X,double Y) center, (double X,double Y) start,
         (double X,double Y) quarter, double first, double second)
     {

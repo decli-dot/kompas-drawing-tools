@@ -13,7 +13,8 @@ internal sealed partial class KompasAssembly
         if (solids != 1 || row.HasBodies)
             throw new UserInputException("Для отдельного DXF нужна деталь с одним твёрдым телом.");
         if (!row.CanDxf)
-            throw new UserInputException("Не удалось подтвердить листовую заготовку для DXF. " + row.SheetIssue);
+            throw new UserInputException("Не удалось подтвердить листовую заготовку для DXF. " +
+                (row.NeedsPreparation && !row.PrepareBlank ? row.BlankHint : row.SheetIssue));
     }
 
     // Keep the live document on this STA. Only the proposed name and the user's
@@ -38,6 +39,7 @@ internal sealed partial class KompasAssembly
         if (!part.GetBool("Detail") || part.GetInt("LoadState") != 0 ||
             !feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
             throw new UserInputException("Загрузите деталь полностью и проверьте операции и внешние ссылки.");
+        var amount=ReadAmount(part);
         var row = new ComponentRow
         {
             Kind = ComponentKind.Part, FileName = path, FileTime = time, Quantity = 1,
@@ -75,7 +77,7 @@ internal sealed partial class KompasAssembly
         if (!row.IsItem) throw new UserInputException("Для DXF нужна изготавливаемая деталь.");
         ReadPartStock(part,row,optional.Billet,token);
         var bodies = new List<ComponentRow>();
-        if (!row.Spec.Billet) ReadStockGeometry(part,feature,row,bodies,true,fields,optional,token);
+        if (!row.Spec.Billet) ReadStockGeometry(part,feature,row,bodies,true,fields,optional,token,amount);
         RequireSingleSheet(row,bodies.Count);
         token.ThrowIfCancellationRequested();
         if (choose(row) is not { } output) return null;

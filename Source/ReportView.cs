@@ -328,7 +328,7 @@ internal sealed class ReportView : UserControl
         var (symbol,color)=data.Groups[e.Index].Title switch
         {
             "Листовой прокат"=>(Symbol.Sheets,Blue),
-            "Трубы" or "Двутавры"=>(Symbol.Pipe,Tube),
+            "Трубы" or "Фасонный прокат"=>(Symbol.Pipe,Tube),
             "Круг"=>(Symbol.Round,Violet),
             "Стандартные изделия"=>(Symbol.Bolt,Warning),
             "Прочие изделия"=>(Symbol.Assembly,Positive),

@@ -45,8 +45,59 @@ internal static partial class Program
         Check(Plain() && !Plain(ExportOptions.Tube) && !Plain(ExportOptions.RemoveChamfers) &&
             !Plain(ExportOptions.RemoveThreads),"Only unmodified tubes can reuse IGES");
         pipe.Kind=ComponentKind.Body; Check(!Plain(),"Assembly bodies need fresh verification"); pipe.Kind=ComponentKind.Part;
+        var saved = pipe.ForBranch(1);
+        saved.AssemblyMachining = true;
+        saved.Occurrence = new PartOccurrence(saved.Marking, false, true);
+        bool Direct(ExportOptions options = 0, bool verified = true) =>
+            KompasAssembly.CanExportSavedIges(new ExportChoice(saved, true, false, options), verified);
+        Check(Direct() && !Direct(verified:false), "Direct IGES requires a verified saved part");
+        Check(!Direct(ExportOptions.RemoveChamfers) && !Direct(ExportOptions.RemoveThreads), "Edits must stay isolated");
+        Check(!KompasAssembly.CanExportSavedIges(new ExportChoice(row, false, true), true), "DXF must stay isolated");
+        saved.AssemblyMachining = false; Check(!Direct(), "No prior stock inspection"); saved.AssemblyMachining = true;
+        saved.SourceDigest = null; Check(!Direct(), "Missing digest"); saved.SourceDigest = pipe.SourceDigest;
+        saved.SourceChanged = true; Check(!Direct(), "Unsaved changes"); saved.SourceChanged = false;
+        saved.HasBodies = true; Check(!Direct(), "Multiple bodies"); saved.HasBodies = false;
+        saved.Occurrence = new PartOccurrence(saved.Marking, false);
+        Check(!Direct(), "The execution must have an unchanged number without document code");
+        saved.Occurrence = new PartOccurrence("", false, true);
+        Check(!Direct(), "A blank number cannot confirm an execution");
+        saved.Occurrence = null;
+        Check(!Direct(), "Missing execution");
         string staged=Path.Combine(dir,"stage.igs"), output=Path.Combine(dir,"copy");
-        string[] lines="SGDPT".Select(c=>new string(' ',72)+c+"      1").ToArray();
+        string Record(string value, char kind, int seq=1) => value.PadRight(72)+kind+seq.ToString().PadLeft(7);
+        string[] lines =
+        {
+            Record("", 'S'), Record("", 'G'), Record("     144       1", 'D'),
+            Record("     144               0       1", 'D', 2),
+            Record("144,1;".PadRight(64)+"       1", 'P'),
+            Record("S      1G      1D      2P      1", 'T')
+        };
+        void Reject(string[] records, string reason)
+        {
+            File.WriteAllLines(staged,records,System.Text.Encoding.ASCII);
+            try { ExportFiles.CheckIges(staged); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("IGES accepted "+reason);
+        }
+        void Wrong(int i,string value)
+        {
+            var copyLines=(string[])lines.Clone();
+            copyLines[i]=value;
+            Reject(copyLines,"bad record "+(i+1));
+        }
+        Reject(lines.Take(5).ToArray(),"missing terminator");
+        Reject(lines.Select(x=>x.Replace("144","110")).ToArray(),"curve only");
+        Wrong(1,Record("",'G',2));
+        Wrong(2,lines[2].Replace(" 1 "," 2 "));
+        Wrong(3,lines[3].Replace("144","128"));
+        Wrong(3,Record("     144               0       2",'D',2));
+        Wrong(4,Record("144,1;".PadRight(64)+"       3",'P'));
+        Wrong(5,lines[5].Replace("P      1","P      2"));
+        File.WriteAllLines(staged,lines,System.Text.Encoding.ASCII);
+        byte[] annotated=File.ReadAllBytes(staged);
+        annotated[0]=0xd0; annotated[1]=0x90;
+        File.WriteAllBytes(staged,annotated);
+        ExportFiles.CheckIges(staged);
         File.WriteAllLines(staged,lines,System.Text.Encoding.ASCII);
         var result=new ExportResult { TubeComparison="section" };
         result.Files.Add(staged);
@@ -76,6 +127,134 @@ internal static partial class Program
             data.Geometry.Section(pipe,ExportOptions.RemoveChamfers)==null,"Invalidate dirty results");
     }
 
+    private static void CheckSteelBodyReuse(string dir)
+    {
+        string file=Path.Combine(dir,"Profiles.a3d");
+        File.WriteAllText(file,"first");
+        var amount=new MaterialAmount(7.85,.001,7850);
+        var row=new ComponentRow { Kind=ComponentKind.Body, CreatedByEasySteel=true, NoDrawing=true,
+            FileName=file, FileTime=File.GetLastWriteTimeUtc(file), Stamp=3, PartReference=7,
+            PartPath=new[]{2,5}, BodyId=1, Amount=amount, Material="Труба 60х40х3" };
+        var prior=new ComponentInspections { Clean=true };
+        var next=new ComponentInspections { Clean=true };
+        string? Key(ComponentInspections pass,int reference=8,long stamp=0,bool left=false,double length=500) =>
+            pass.BodyIdentity(row,reference,stamp,left,(60,40,length));
+        var cut=new ComponentInspections.BodyMeasure(500,true,557);
+        prior.RememberBody(Key(prior),cut);
+        Check(next.ReuseBody(prior,Key(next))==cut && next.Hits==1 &&
+            new ComponentInspections { Clean=true }.ReuseBody(next,Key(next))==cut,
+            "Unchanged A3D body with zero body stamp carries its measurement across clean traversals");
+        void Miss() => Check(next.ReuseBody(prior,Key(next))==null,"Unexpected steel geometry reuse");
+        Check(next.ReuseBody(prior,Key(next,reference:9))==null &&
+            next.ReuseBody(prior,Key(next,stamp:1))==null && next.ReuseBody(prior,Key(next,left:true))==null &&
+            next.ReuseBody(prior,Key(next,length:501))==null && Key(next,length:double.NaN)==null &&
+            Key(next,reference:0)==null,"Live solid identity, placement and dimensions");
+        row.Stamp=0; Miss(); row.Stamp=4; Miss(); row.Stamp=3;
+        row.BodyId++; Miss(); row.BodyId--;
+        row.PartPath[0]++; Miss(); row.PartPath[0]--;
+        row.PartReference++; Miss(); row.PartReference--;
+        row.Embodiment++; Miss(); row.Embodiment--;
+        row.NoDrawing=false; Miss(); row.NoDrawing=true;
+        row.AssemblyMachining=true; Miss(); row.AssemblyMachining=false;
+        row.CreatedByEasySteel=false; Miss(); row.CreatedByEasySteel=true;
+        row.PartiallyLoaded=true; Miss(); row.PartiallyLoaded=false;
+        row.SourceChanged=true; Miss(); row.SourceChanged=false;
+        row.Amount=new MaterialAmount(7.81,.001,7850); Miss();
+        row.Amount=new MaterialAmount(7.85,.002,7850); Miss();
+        row.Amount=new MaterialAmount(7.85,.001,7800); Miss();
+        row.Amount=default; Miss(); row.Amount=amount;
+        prior.Clean=false; Miss(); prior.Clean=true;
+        next.Clean=false; Miss(); next.Clean=true;
+        var invalid=new ComponentInspections { Clean=true };
+        invalid.RememberBody(Key(invalid),new ComponentInspections.BodyMeasure(0,false,557));
+        invalid.RememberBody(Key(invalid),new ComponentInspections.BodyMeasure(500,false,double.NaN));
+        Check(next.ReuseBody(invalid,Key(next))==null && next.Hits==1 && Key(next)==Key(prior),
+            "Failed measurements and changed solids do not count as hits");
+        var owner=new ComponentRow { Kind=ComponentKind.Assembly, FileName=file, PartReference=7,
+            PartPath=new[]{2,5}, Stamp=row.Stamp, FileTime=row.FileTime };
+        string? Shared(bool left=false) => next.ProfileIdentity(owner,row,left,(60,40,500));
+        var straight=new ComponentInspections.BodyMeasure(500,false,557);
+        string? profile=Shared();
+        Check(next.Digest(file,row.FileTime.AddSeconds(1))==null,"Reject a timestamp change during traversal");
+        owner.Stamp++; Check(Shared()==null,"Changed owner stamp"); owner.Stamp--;
+        owner.MissingLink=true; Check(Shared()==null,"Missing owner"); owner.MissingLink=false;
+        next.RememberBody(null,cut,profile);
+        Check(profile!=null && next.ReuseBody(null,null,profile)==null,"Never share mitres across occurrences");
+        next.RememberBody(null,straight,profile);
+        owner.PartPath=row.PartPath=new[]{3,5};
+        owner.PartReference=row.PartReference=10;
+        Check(next.ReuseBody(null,null,Shared())==straight && next.ReuseBody(prior,Key(next))==null &&
+            next.ReuseBody(null,null,Shared(true))==null,"Shared straight section, distinct occurrence and handedness");
+        var later=new ComponentInspections { Clean=true };
+        Check(later.ReuseBody(next,null,profile)==null,"Do not carry a shared profile into the next traversal");
+        owner.AssemblyMachining=true; Check(Shared()==null,"No local cuts"); owner.AssemblyMachining=false;
+        row.BodyId++; Check(Shared()!=profile,"Different result body"); row.BodyId--;
+        row.Material="Труба 60х40х4"; Check(Shared()!=profile,"Different wall"); row.Material="Труба 60х40х3";
+        owner.PartReference=row.PartReference=7;
+        owner.PartPath=row.PartPath=new[]{2,5};
+        File.WriteAllText(file,"other");
+        File.SetLastWriteTimeUtc(file,row.FileTime);
+        var changed=new ComponentInspections { Clean=true };
+        Check(Key(changed)!=null && changed.ReuseBody(prior,Key(changed))==null,
+            "Different A3D content with identical time and size");
+        File.Delete(file);
+        Check(Key(new ComponentInspections { Clean=true })==null,"Missing A3D cannot reuse a measurement");
+    }
+
+    private static void CheckPreviewScheduling()
+    {
+        using var host = new System.Windows.Forms.Form { Opacity = 0, ShowInTaskbar = false };
+        using var preview = new AssemblyPreview();
+        host.Controls.Add(preview);
+        host.Show();
+        var sample = new AssemblyComposition();
+        var row = new ComponentRow { Kind = ComponentKind.Part, Sheet = true };
+        sample.Add(row);
+        preview.SetItem(sample, row);
+        Check(preview.Visible && preview.PendingPreview == null, "An unbound sample cannot start a CAD preview");
+
+        // Exercise the real timer queue, cancelling before the next message pump.
+        var bound = new AssemblyComposition { Reference = 1 };
+        var other = new ComponentRow { Kind = ComponentKind.Part };
+        bound.Add(other);
+        preview.SetItem(bound, other);
+        var pending = preview.PendingPreview;
+        Check(pending is { IsCompleted: false }, "A document selection should request a preview");
+        preview.SetItem(sample, row);
+        Check(pending!.IsCompleted && preview.PendingPreview == null, "Switching to an example releases queued work");
+    }
+
+    private static void CheckStockInspection(ComponentRow sample)
+    {
+        var row = sample.ForBranch(1);
+        row.AssemblyMachining = true;
+        row.Occurrence = new PartOccurrence(row.Marking, false);
+        bool Allowed(bool reading = true, bool open = false) => KompasAssembly.CanReadStockInPlace(row, reading, open);
+        Check(Allowed(), "Saved local stock can keep its original reference directory");
+        Check(!Allowed(reading:false) && !Allowed(open:true), "Editing and existing documents always need a private part");
+        bool Profile(bool reading = true, bool open = false) =>
+            KompasAssembly.CanReadStockInPlace(row, reading, open, readingBeam:true);
+        row.BeamIssue = "Verify";
+        Check(!Profile(), "An assembly cut needs the complete pre-machining inspection");
+        row.AssemblyMachining = false;
+        Check(!Allowed() && Profile(), "Only a dedicated profile check may inspect an inactive saved execution");
+        Check(!Profile(reading:false) && !Profile(open:true), "Profile inspection cannot borrow a live part");
+        row.BeamIssue = "";
+        Check(!Profile(), "No profile to confirm");
+        row.AssemblyMachining = true;
+        row.SourceChanged = true; Check(!Allowed(), "Unsaved part"); row.SourceChanged = false;
+        row.MissingLink = true; Check(!Allowed(), "Unresolved part"); row.MissingLink = false;
+        row.PartiallyLoaded = true; Check(!Allowed(), "Partially loaded part"); row.PartiallyLoaded = false;
+        row.Problem = "Issue"; Check(!Allowed(), "Invalid part"); row.Problem = "";
+        row.FileTime = default; Check(!Allowed(), "Unknown file time"); row.FileTime = sample.FileTime;
+        row.Kind = ComponentKind.Body; Check(!Allowed(), "Individual body"); row.Kind = ComponentKind.Part;
+        row.FileName = Path.ChangeExtension(sample.FileName, ".a3d"); Check(!Allowed(), "Subassembly");
+        row.FileName = @"\\example.invalid\share\part.m3d"; Check(!Allowed(), "UNC path");
+        row.FileName = "C:part.m3d"; Check(!Allowed(), "Drive-relative path");
+        row.FileName = sample.FileName;
+        row.Occurrence = null; Check(!Allowed(), "No occurrence to verify");
+    }
+
     private static void CheckPerformanceCaches(string folder)
     {
         string dir = Directory.CreateDirectory(Path.Combine(folder, "cache-test")).FullName;
@@ -88,7 +267,10 @@ internal static partial class Program
                 ModelThickness = 2, Stamp = 3, PartPath = new[] { 1, 4 } };
             var prior = new ComponentInspections { Clean = true };
             row.SourceDigest = prior.Digest(row.FileName, row.FileTime);
+            CheckPreviewScheduling();
+            CheckStockInspection(row);
             CheckAssemblyReuse(dir,row);
+            CheckSteelBodyReuse(dir);
             var identity = ComponentInspections.Identity(row);
             prior.Remember(identity, row);
             row.Quantity = 20;

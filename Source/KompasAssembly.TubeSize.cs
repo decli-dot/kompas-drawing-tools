@@ -14,6 +14,15 @@ internal sealed partial class KompasAssembly
     private void CheckTubeSize(ComDispatch part,ComponentRow row,(double,double,double)? before,
         (double,double,double)? after,ExportResult result)
     {
+        if (row.Spec.ProfileSection.HasValue)
+        {
+            string initial=BoundsText(before),final=BoundsText(after);
+            if (initial!=final && before.HasValue && after.HasValue)
+                result.Warnings.Add($"Габариты изменились · {initial} → {final} мм");
+            result.TubeComparison=$"До · {initial} мм\nПосле · {final} мм\nПрокат · {row.Spec.Stock}";
+            result.Notes.Add(result.TubeComparison);
+            return;
+        }
         (double Diameter,double Wall,double Length)? section=null;
         if (after is { } b)
         {
@@ -81,7 +90,7 @@ internal sealed partial class KompasAssembly
                 using var solid = As(body, "IFeature7");
                 var planes = new List<double>();
                 var sides = new List<double>();
-                foreach (var item in Objects(solid.Get<object>("ModelObjects", 6)))
+                foreach (var item in solid.GetObjects("ModelObjects", 6))
                 {
                     using var face = As(item, "IFace");
                     if (face.GetBool("IsPlanar")) planes.Add(Convert.ToDouble(face.Call("GetArea", 1)));
@@ -109,7 +118,7 @@ internal sealed partial class KompasAssembly
     {
         using var feature=As(part,"IFeature7");
         var cylinders=new List<(int Axis,double X,double Y,double Radius)>();
-        foreach (var obj in Objects(feature.Get<object>("ModelObjects",6)))
+        foreach (var obj in feature.GetObjects("ModelObjects",6))
         {
             using var face=As(obj,"IFace");
             if (!face.GetBool("IsCylinder")) continue;

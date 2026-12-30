@@ -381,8 +381,11 @@ internal static partial class Program
         CheckComponentOpening(folder);
         CheckAssemblyConnection();
         CheckPartOccurrences();
+        CheckCadActivity();
+        CheckNetworkLinks();
         CheckAssemblyActivity();
         CheckAssemblyWorkspace();
+        CheckPreviewFrames();
         CheckLargeAssemblyGrid(folder);
         CheckProductionModel(folder);
         ComponentRow Part(int index = 0) => new ComponentRow
@@ -429,6 +432,17 @@ internal static partial class Program
                 ExportOptions.RemoveThreads && !new ProductMaterial("Труба 40х20х2").RoundPipe &&
             new ProductMaterial("Труба 76×6").AxialLength(68, 200, 68, true) == "200,0" &&
             new ProductMaterial("Труба 60.3 x 3").RoundPipe, "Pipe options and machined diameter");
+        var rectangular = new ComponentRow { Kind = ComponentKind.Part, Material = "Труба 75х45х4;С255",
+            TubeFeatures = (2, 1) };
+        Check(rectangular.TubePart && !rectangular.RoundPart && rectangular.AvailableOptions == ExportOptions.Tube &&
+            new ExportChoice(rectangular,true,false,ExportOptions.RemoveChamfers|ExportOptions.Sheet).Options ==
+                ExportOptions.RemoveChamfers && !pipe.TubePart, "Rectangular tube IGES operations on single parts");
+        var square = new ProductMaterial("ПК-75x75x3,5-С255-ГОСТ 30245-2012");
+        Check(square.ProfileSection==(75d,75d) && square.WallThickness==3.5 && square.Grade=="С255" &&
+            square.StockKey==new ProductMaterial("Труба 75х75х3,5 ГОСТ 30245-2012;С255").StockKey &&
+            !new ProductMaterial("ПК-75х35х3-С255-ГОСТ 30245-2012").Pipe &&
+            !new ProductMaterial("ПК-25х25х15-С255-ГОСТ 30245-2012").Pipe &&
+            !new ProductMaterial("ПК-75х75х3").Pipe && !new ProductMaterial("ПК-75х75х3").FlatCandidate, "Steel catalogue square tube with explicit stock and grade");
         var lengthStock = new ProductMaterial("Труба 76х6х2000 кр-04Х18Н10(ЭИ842, ЭП550) ГОСТ 9940-81");
         Check(lengthStock.RoundPipe && lengthStock.Stock == "Труба 76х6" &&
             lengthStock.Grade == "04Х18Н10 (ЭИ842, ЭП550)" && lengthStock.AxialLength(68, 68, 200, true) == "200,0" &&

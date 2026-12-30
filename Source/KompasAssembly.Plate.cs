@@ -51,17 +51,28 @@ internal sealed class PlateBlank
     internal readonly struct Plane
     {
         internal readonly double Area;
-        private readonly double[] m;
-        internal Plane(double area, double[] matrix) => (Area, m) = (area, matrix);
+        private readonly double[]? matrix;
+        private readonly Lazy<double[]>? placement;
+        private readonly (double X, double Y, double Z) normal;
+        private double[] Matrix => matrix ?? placement!.Value;
+        internal Plane(double area, double[] matrix) =>
+            (Area, this.matrix, placement, normal) = (area, matrix, null, (matrix[8], matrix[9], matrix[10]));
+        internal Plane(double area, (double X,double Y,double Z) normal, Func<double[]> placement) =>
+            (Area, matrix, this.placement, this.normal) = (area, null, new Lazy<double[]>(placement, false), normal);
         internal (double X,double Y,double Z) Project(double x, double y, double z)
         {
+            var m = Matrix;
             x -= m[12]; y -= m[13]; z -= m[14];
             return (x*m[0]+y*m[1]+z*m[2], x*m[4]+y*m[5]+z*m[6], x*m[8]+y*m[9]+z*m[10]);
         }
-        internal double Alignment(Plane p) => Math.Abs(m[8]*p.m[8] + m[9]*p.m[9] + m[10]*p.m[10]);
+        internal double Alignment(Plane p) => Math.Abs(normal.X*p.normal.X + normal.Y*p.normal.Y + normal.Z*p.normal.Z);
         internal double Distance(Plane p) => Math.Abs(Offset(p));
-        internal double Offset(Plane p) => m[8]*(p.m[12]-m[12]) +
-            m[9]*(p.m[13]-m[13]) + m[10]*(p.m[14]-m[14]);
+        internal double Offset(Plane p)
+        {
+            var m = Matrix;
+            var other = p.Matrix;
+            return m[8]*(other[12]-m[12]) + m[9]*(other[13]-m[13]) + m[10]*(other[14]-m[14]);
+        }
     }
 
     // Six mutually orthogonal planes in opposite pairs, with matching areas
@@ -97,6 +108,32 @@ internal sealed class PlateBlank
 
 internal sealed partial class KompasAssembly
 {
+    private static double[] FacePlacement(ComDispatch face)
+    {
+        using var surface = face.RequireObject("MathSurface");
+        return Matrix(surface);
+    }
+
+    // IFace parameters are relative to the trimmed face. A plane has
+    // one normal everywhere. Non-unit or absent vectors need the full frame.
+    private static (double X,double Y,double Z)? PlaneNormal(ComDispatch face)
+    {
+        try
+        {
+            using var x=new ComDispatch.OutDouble();
+            using var y=new ComDispatch.OutDouble();
+            using var z=new ComDispatch.OutDouble();
+            if (Convert.ToBoolean(face.Call("GetNormal", .5, .5, x, y, z)))
+            {
+                double a=x.Value,b=y.Value,c=z.Value;
+                if (Math.Abs(a*a+b*b+c*c-1)<1e-10) return (a,b,c);
+            }
+        }
+        catch (COMException ex) when (!AssemblyUnavailableException.Shared(ex)) { }
+        catch (InvalidCastException) { }
+        return null;
+    }
+
     private CuttingDxf? InspectFlatBody(ComDispatch part, ComDispatch body, ComponentRow row, double? m3,
         double? singlePartM3 = null, TubeStock? inherited = null)
     {
@@ -119,18 +156,23 @@ internal sealed partial class KompasAssembly
         }
         try
         {
-            using var solid = As(body, "IFeature7");
+            using var solid = As(body, "IFeature7", "ModelObjects");
             int faces = 0;
             bool cone = false, other = false;
-            foreach (var item in Objects(solid.Get<object>("ModelObjects", 6)))
+            foreach (var item in solid.GetObjects("ModelObjects", 6))
             {
                 using var face = As(item, "IFace");
                 faces++;
                 if (face.GetBool("IsPlanar"))
                 {
-                    using var surface = face.RequireObject("MathSurface");
-                    planes.Add(new PlateBlank.Plane(Convert.ToDouble(face.Call("GetArea", 1)), Matrix(surface)));
-                    caps.Add(face.Retain());
+                    // Side walls normally only need an alignment check. Keep
+                    // the cap alive until all offsets and projections are done.
+                    var cap = face.Retain();
+                    caps.Add(cap);
+                    double area=Convert.ToDouble(face.Call("GetArea", 1));
+                    planes.Add(PlaneNormal(face) is { } normal
+                        ? new PlateBlank.Plane(area, normal, () => FacePlacement(cap))
+                        : new PlateBlank.Plane(area, FacePlacement(face)));
                 }
                 else if (face.GetBool("IsCone")) cone = true;
                 // ksExtrusionSurface. A trimmed extrusion is returned as a
@@ -301,15 +343,14 @@ internal sealed partial class KompasAssembly
             }
             // Signed pyramids from the same point to all oriented faces.
             signed+=plane.Area*plane.Offset(main)*(face.GetBool("NormalOrientation") ? -1 : 1)/3;
-            foreach (var obj in Objects(face.Get<object>("LimitingEdges")))
+            foreach (var obj in face.GetObjects("LimitingEdges"))
             {
                 using var edge=As(obj,"IEdge");
                 if (!edge.GetBool("IsStraight")) return false;
-                using var c=edge.RequireObject("MathCurve");
-                var a=ProjectPoint(c,main,"GetPoint",c.Get<double>("ParamMin"));
-                var b=ProjectPoint(c,main,"GetPoint",c.Get<double>("ParamMax"));
-                vertices.Add((a.X,a.Y));
-                vertices.Add((b.X,b.Y));
+                var a=ProjectEndpoint(edge,main,true);
+                var b=ProjectEndpoint(edge,main,false);
+                vertices.Add(a);
+                vertices.Add(b);
                 if (front) outline.Line(a.X,a.Y,b.X,b.Y);
             }
         }
@@ -360,32 +401,49 @@ internal sealed partial class KompasAssembly
         return plane.Project(x.Value, y.Value, z.Value);
     }
 
-    private SolidProfile ReadProfile(ComDispatch face, PlateBlank.Plane plane, bool rimOnly=false)
+    // For a straight segment use its two actual vertices. No need to
+    // fetch the underlying curve or evaluate its parameter range.
+    private static (double X,double Y) ProjectEndpoint(ComDispatch edge,PlateBlank.Plane plane,bool start)
+    {
+        var point=EdgePoint(edge,start);
+        var projected=plane.Project(point[0],point[1],point[2]);
+        return (projected.X,projected.Y);
+    }
+
+    private SolidProfile ReadProfile(ComDispatch face, PlateBlank.Plane plane, bool rimOnly=false, bool conical=false)
     {
         var profile = new SolidProfile();
-        foreach (var item in Objects(face.Get<object>("LimitingEdges")))
+        foreach (var item in face.GetObjects("LimitingEdges"))
         {
             using var edge = As(item, "IEdge");
+            if (edge.GetBool("IsStraight"))
+            {
+                profile.Line(ProjectEndpoint(edge,plane,true),ProjectEndpoint(edge,plane,false));
+                continue;
+            }
             using var curve = edge.RequireObject("MathCurve");
+            bool circle = edge.GetBool("IsCircle"), arc = !circle && edge.GetBool("IsArc");
+            if (conical && !circle && !arc && ReadNurbs(curve,plane,out _,out var xy,out var weights,out var knots))
+            {
+                profile.Seam(xy,weights,knots);
+                continue;
+            }
+            if (!circle && !arc && !(edge.GetBool("IsEllipse") && curve.GetBool("Closed")))
+                throw new UserInputException("Контур содержит неподдерживаемую кривую. Проверьте профиль заготовки");
+            var c = ProjectPoint(curve, plane, "GetCentre");
+            var center = (c.X,c.Y);
+            if (circle)
+            {
+                if (!rimOnly) profile.Circle(center, curve.Get<double>("Radius"));
+                continue;
+            }
             double lo = curve.Get<double>("ParamMin"), hi = curve.Get<double>("ParamMax");
             (double X,double Y) Point(double t)
             {
                 var p = ProjectPoint(curve, plane, "GetPoint", lo + (hi-lo)*t);
                 return (p.X, p.Y);
             }
-            if (edge.GetBool("IsStraight"))
-            {
-                profile.Line(Point(0), Point(1));
-                continue;
-            }
-            bool circle = edge.GetBool("IsCircle"), arc = edge.GetBool("IsArc");
-            if (!circle && !arc && !(edge.GetBool("IsEllipse") && curve.GetBool("Closed")))
-                throw new UserInputException("Контур содержит неподдерживаемую кривую. Проверьте профиль заготовки");
-            var c = ProjectPoint(curve, plane, "GetCentre");
-            var center = (c.X,c.Y);
-            if (rimOnly && circle) continue;
-            if (circle) profile.Circle(center, curve.Get<double>("Radius"));
-            else if (arc) profile.Arc(center, curve.Get<double>("Radius"), Point(0), Point(.5), Point(1));
+            if (arc) profile.Arc(center, curve.Get<double>("Radius"), Point(0), Point(.5), Point(1));
             else
             {
                 using var first = new ComDispatch.OutDouble();

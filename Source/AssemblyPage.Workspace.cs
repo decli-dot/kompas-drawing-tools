@@ -517,7 +517,7 @@ internal sealed partial class AssemblyPage
             table.Invalidate();
             ViewChanged?.Invoke();
         };
-        search.TextChanged += (_, _) => { if (!filling) UpdateTree(); };
+        search.TextChanged += (_, _) => { if (!filling) UpdateTree(typing:true); };
         resetSearch.Click += (_, _) => { search.Clear(); search.Focus(); };
         search.KeyDown += (_, e) =>
         {

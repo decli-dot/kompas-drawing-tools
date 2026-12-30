@@ -23,7 +23,7 @@ internal sealed partial class KompasAssembly
             m3+=(Math.PI*rim.Radius*rim.Radius-area*1e6)*(b-a)*1e-9;
             walls.Add(new RoundBlank.Wall(rim.X,rim.Y,a,rim.Radius,b,rim.Radius));
         }
-        foreach (var item in Objects(solid.Get<object>("ModelObjects",6)))
+        foreach (var item in solid.GetObjects("ModelObjects",6))
         {
             using var face=As(item,"IFace");
             if (face.GetBool("IsPlanar")) continue;
@@ -32,7 +32,7 @@ internal sealed partial class KompasAssembly
             if (rim!=null && !cone)
             {
                 bool partial=false;
-                foreach (var value in Objects(face.Get<object>("LimitingEdges")))
+                foreach (var value in face.GetObjects("LimitingEdges"))
                 {
                     using var edge=As(value,"IEdge");
                     if (!edge.GetBool("IsCircle")) { partial=true; break; }
@@ -45,7 +45,7 @@ internal sealed partial class KompasAssembly
                 }
             }
             var ends=new List<(double X,double Y,double Z,double R)>();
-            foreach (var value in Objects(face.Get<object>("LimitingEdges")))
+            foreach (var value in face.GetObjects("LimitingEdges"))
             {
                 using var edge=As(value,"IEdge");
                 if (!edge.GetBool("IsCircle")) return null;

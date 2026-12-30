@@ -43,6 +43,9 @@ internal static partial class Program
                 Check((dark ? l / .05 : 1.05 / l) >= 4.5, "Button state lost text contrast");
             }
         }
+        using (var popup = new ContentDialog("Подготовка", "Первая\nВторая\r\nТретья\rЧетвёртая", "Подготовить"))
+            Check(Descendants(popup).OfType<TextBox>().Single().Text == "Первая\r\nВторая\r\nТретья\r\nЧетвёртая",
+                "Confirmation must display each operation on its own line");
         using (var popup = new ContentDialog("Проверка", string.Join("\r\n", Enumerable.Repeat("Строка", 50)), "Заменить"))
         {
             var message = Descendants(popup).OfType<TextBox>().Single();

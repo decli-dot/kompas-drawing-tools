@@ -39,6 +39,7 @@ internal sealed partial class PreviewMesh
         }
         for (int i = 0; i < Indices.Count; i += 3)
         {
+            if ((i&4095)==0) token.ThrowIfCancellationRequested();
             int a = map[Indices[i]], b = map[Indices[i + 1]], c = map[Indices[i + 2]];
             if (a == b || b == c || a == c) continue;
             reduced.Indices.Add(a); reduced.Indices.Add(b); reduced.Indices.Add(c);
@@ -92,7 +93,7 @@ internal sealed partial class KompasAssembly
             // Some lightweight occurrences expose no faces or only partial
             // tessellation. Never combine them with the saved embodiment.
             token.ThrowIfCancellationRequested();
-            WithStockPart(tree,item,token,(part,_)=>data=SolidMesh(part,item));
+            WithStockPart(tree,item,token,(part,_)=>data=SolidMesh(part,item,token));
             WithCurrentPart(doc,tree,item,token,null);
         }
         if (data.Indices.Count == 0) throw new UserInputException("Нет геометрии для предпросмотра.");
@@ -137,7 +138,7 @@ internal sealed partial class KompasAssembly
         bool hasSolid=false;
         foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
         {
-            using var body = As(obj, "IBody7");
+            using var body = As(obj, "IBody7", "BodyId");
             if (!body.GetBool("IsSolid")) continue;
             hasSolid=true;
             if (selected != null && (body.GetInt("BodyId") != selected.BodyId ||

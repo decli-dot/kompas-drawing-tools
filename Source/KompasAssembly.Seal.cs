@@ -100,7 +100,7 @@ internal sealed partial class KompasAssembly
             bool circular=true, swept=true;
             double largest=0;
             int faces=0;
-            foreach (var obj in Objects(solid.Get<object>("ModelObjects",6)))
+            foreach (var obj in solid.GetObjects("ModelObjects",6))
             {
                 token.ThrowIfCancellationRequested();
                 if (++faces>128) return new SealProfile(stated);
@@ -110,8 +110,8 @@ internal sealed partial class KompasAssembly
                 if (!swept && !circular) break;
                 if (!circular && !plane) continue;
                 var points=new List<(double,double,double)>();
-                bool polygon=plane && swept && Objects(face.Get<object>("Loops")).Count()==1;
-                foreach (var edgeObject in Objects(face.Get<object>("LimitingEdges")))
+                bool polygon=plane && swept && face.GetObjects("Loops").Count()==1;
+                foreach (var edgeObject in face.GetObjects("LimitingEdges"))
                 {
                     using var edge=As(edgeObject,"IEdge");
                     if (circular)

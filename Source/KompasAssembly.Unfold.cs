@@ -2,13 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace KompasDrawingTools;
 
 internal sealed partial class KompasAssembly
 {
     private CuttingDxf BuildUnfold(ComDispatch docs, ComDispatch doc, ComDispatch part, string source, ComDispatch? body,
-        ExportOptions options, ExportResult result, ComponentRow row, bool details)
+        ExportOptions options, ExportResult result, ComponentRow row, bool details, CancellationToken token)
     {
         using var feature = As(part, "IFeature7");
         int? bodyId = body?.GetInt("BodyId");
@@ -30,8 +31,22 @@ internal sealed partial class KompasAssembly
 
         if (details)
         {
-            try { result.Solid = SolidMesh(part, row); }
-            catch (Exception ex) { result.Warnings.Add("Без изометрии · " + ex.Message); }
+            try { result.Solid = SolidMesh(part, row, token); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { result.Warnings.Add("Без изометрии · " + ex.Message); }
+        }
+        token.ThrowIfCancellationRequested();
+        if (row.HasLouvers || ActiveLouvers(sheet))
+        {
+            if (!row.HasLouvers || !row.PrepareBlank || !options.HasFlag(ExportOptions.BeforeLouvers) ||
+                row.RolledShell || row.HasBends || bodyId.HasValue || row.Kind!=ComponentKind.Part)
+                throw new UserInputException("Жалюзи требуют отдельной подготовки. Для DXF до формовки нужна плоская деталь с одним телом. Обновите состав.");
+            return BeforeLouvers(doc,part,sheet,row,result,token);
+        }
+        if (row.RollHoles>0)
+        {
+            if (!row.RolledShell || !row.PrepareBlank || !options.HasFlag(ExportOptions.BeforeDrilling) ||
+                bodyId.HasValue || row.Kind!=ComponentKind.Part) throw new UserInputException(DrillingIssue);
+            return BeforeDrilling(doc,part,row,result,token);
         }
         if (row.RolledShell)
             return UnrollShell(doc, parameters, bodyId, row);
@@ -70,7 +85,13 @@ internal sealed partial class KompasAssembly
             using var embodiment = versions.RequireObject("CurrentEmbodiment");
             if (embodiment.GetBool("LeftHandedCS")) MirrorViewY(matrix);
             bool verifyFace=missingBendEdge && gaps>2*bends.Count;
+            // After the projection closes there is no face picking. Count
+            // openings on the folded solid before rebuilding the copy. Never
+            // guess which of the recovered edges belongs to a closed forming.
+            bool forming=ClosedFormingFaces(sheet)!=null;
+            int? openings=forming ? (result.Solid ?? SolidMesh(part,row,token)).ThroughOpenings() : null;
             dxf=ReadFlatEdges(doc, parameters, matrix, dxf, splines, bodyId, verifyFace);
+            if (forming) dxf=CheckFormingContours(dxf,openings,(_,_,_,_)=>false);
             if (verifyFace) result.Notes.Add("Контур подтверждён по рёбрам и площади лицевой стороны развёрнутого тела.");
             else if (missingBendEdge) result.Notes.Add(gaps == 1
                 ? "Кромка у оси гиба подтверждена по развёрнутому телу."
@@ -84,6 +105,7 @@ internal sealed partial class KompasAssembly
 
         CuttingDxf Project()
         {
+            token.ThrowIfCancellationRequested();
             // Only the curves in this temporary view are exported. Saving the
             // drawing itself would also include the frame, stamp and annotations.
             using var drawing = docs.Call("Add", 1, false) as ComDispatch ??
@@ -139,14 +161,16 @@ internal sealed partial class KompasAssembly
                         throw new UserInputException("Вид развёртки не соответствует выбранному телу.");
                 }
                 using var geometry = As(view, "IDrawingContainer");
-                var dxf = ReadCurves(geometry);
+                var dxf = ReadCurves(geometry, token:token);
                 if (!dxf.Closed && dxf.HasFreeformSplines)
-                    dxf = ReadCurves(geometry, splines);
+                    dxf = ReadCurves(geometry, splines, token);
                 // Pick the same side for the viewer, DXF, FRW and stock layouts, even without annotations.
                 {
                     using var model = As(doc, "IKompasDocument3D");
                     if (body == null && splines.Count == 0 && dxf.HasBranches)
                         dxf = CheckChamferLines(projection, model, part, dxf);
+                    if (dxf.Closed && splines.Count==0 && ClosedFormingFaces(sheet) is { } faces)
+                        dxf=CheckClosedFormings(faces,part,projection,model,row,dxf,result);
                     foreach (var line in dxf.Geometry.Where(c => c.Style == CuttingDxf.Fold))
                     {
                         try { bends.Add(LocateBend(projection, model, line.Points, row.ModelThickness)); }
@@ -233,7 +257,7 @@ internal sealed partial class KompasAssembly
         finally { fixedFace?.Dispose(); }
     }
 
-    private CuttingDxf ReadCurves(ComDispatch geometry, List<double[]>? deferred = null)
+    private CuttingDxf ReadCurves(ComDispatch geometry, List<double[]>? deferred = null, CancellationToken token = default)
     {
         var dxf = new CuttingDxf();
         foreach (string collection in new[] { "Beziers", "NurbsesByPoints",
@@ -251,6 +275,7 @@ internal sealed partial class KompasAssembly
             int count = curves.GetInt("Count");
             for (int i = 0; i < count; i++)
             {
+                token.ThrowIfCancellationRequested();
                 using var curve = curves.RequireObject("Item", i);
                 curves.BindDrawingItem(curve);
                 int style = curve.GetInt("Style");
@@ -294,13 +319,14 @@ internal sealed partial class KompasAssembly
     // still bounds the blank when one side of its projected line is empty.
     private HashSet<int> ActiveChamfers(ComDispatch part)
     {
-        using var container = As(part,"IModelContainer");
+        using var container = As(part,"IModelContainer","Chamfers");
         using var operations = container.RequireObject("Chamfers");
         var chamfers = new HashSet<int>();
-        for (int i=0; i<operations.GetInt("Count"); i++)
+        int count=operations.GetInt("Count");
+        for (int i=0; i<count; i++)
         {
             using var operation = operations.RequireObject("Item",i);
-            using var feature = As(operation,"IFeature7");
+            using var feature = As(operation,"IFeature7","Excluded","IsRollBacked","Valid");
             if (!feature.GetBool("Excluded") && !feature.GetBool("IsRollBacked") && feature.GetBool("Valid"))
                 chamfers.Add(operation.GetInt("Reference"));
         }
@@ -403,22 +429,7 @@ internal sealed partial class KompasAssembly
                     continue;
                 }
                 using var curve = edge.RequireObject("MathCurve");
-                using var degree = new ComDispatch.OutValue(VarEnum.VT_I4);
-                using var min = new ComDispatch.OutDouble();
-                using var max = new ComDispatch.OutDouble();
-                using var points = new ComDispatch.OutValue();
-                using var weights = new ComDispatch.OutValue();
-                using var knots = new ComDispatch.OutValue();
-                if (!Convert.ToBoolean(curve.Call("GetNurbs3DParams", false, degree, min, max, points, weights, knots)) ||
-                    points.Variant is not double[] xyz || weights.Variant is not double[] w ||
-                    knots.Variant is not double[] u || xyz.Length < 6 || xyz.Length % 3 != 0) continue;
-                var xy = new double[xyz.Length / 3 * 2];
-                for (int i = 0; i < xyz.Length / 3; i++)
-                {
-                    var p = view.Project(xyz[3*i],xyz[3*i+1],xyz[3*i+2]);
-                    xy[2*i] = p.X;
-                    xy[2*i+1] = p.Y;
-                }
+                if (!ReadNurbs(curve,view,out var xyz,out var xy,out var w,out var u)) continue;
                 if (!dxf.OpenEnd(xy[0], xy[1]) || !dxf.OpenEnd(xy[xy.Length - 2], xy.Last())) continue;
                 if (missing)
                 {
@@ -439,6 +450,32 @@ internal sealed partial class KompasAssembly
             throw new UserInputException("Не удалось сопоставить сплайны с рёбрами развёртки.");
         boundary?.Verify(dxf);
         return dxf;
+    }
+
+    private static bool ReadNurbs(ComDispatch curve, PlateBlank.Plane view,
+        out double[] xyz,out double[] xy,out double[] w,out double[] u)
+    {
+        xyz=xy=w=u=Array.Empty<double>();
+        using var degree = new ComDispatch.OutValue(VarEnum.VT_I4);
+        using var min = new ComDispatch.OutDouble();
+        using var max = new ComDispatch.OutDouble();
+        using var points = new ComDispatch.OutValue();
+        using var weights = new ComDispatch.OutValue();
+        using var knots = new ComDispatch.OutValue();
+        if (!Convert.ToBoolean(curve.Call("GetNurbs3DParams", false, degree, min, max, points, weights, knots)) ||
+            points.Variant is not double[] vertices || weights.Variant is not double[] values ||
+            knots.Variant is not double[] parameters || vertices.Length < 6 || vertices.Length % 3 != 0) return false;
+        xyz=vertices;
+        w=values;
+        u=parameters;
+        xy=new double[xyz.Length / 3 * 2];
+        for (int i=0;i<xyz.Length/3;i++)
+        {
+            var p=view.Project(xyz[3*i],xyz[3*i+1],xyz[3*i+2]);
+            xy[2*i]=p.X;
+            xy[2*i+1]=p.Y;
+        }
+        return true;
     }
 
     private static void ReadBoundaryEdge(ComDispatch edge,PlateBlank.Plane view,UnfoldBoundary boundary,bool rear=false)

@@ -7,7 +7,7 @@ namespace KompasDrawingTools;
 
 internal sealed class ProductMaterial
 {
-    private static readonly Regex Prefix = new(@"^(Лист|Труба|Двутавр|Круг|Пруток\s+круглый)(?!\p{L})", RegexOptions.IgnoreCase);
+    private static readonly Regex Prefix = new(@"^(Лист|Труба|Двутавр|Уголок|Швеллер|Круг|Пруток\s+круглый)(?!\p{L})", RegexOptions.IgnoreCase);
     private static readonly Regex BilletPrefix = new(@"^изделие(?:\s*[-‐‑–—]\s*|\s+)заготовка\b", RegexOptions.IgnoreCase);
     internal static bool BilletField(string name) => BilletPrefix.Match(name) is { Success:true } m && m.Length==name.Length;
     internal static string BilletMaterial(string description) =>
@@ -24,14 +24,21 @@ internal sealed class ProductMaterial
     // A material like МБС-1 has no stock section. Its digits are part of
     // the designation, never a source for sheet thickness or dimensions.
     private static readonly Regex Section = new(
-        @"^(?:Круг|Пруток|Профиль|Швеллер|Уголок|Балка|Двутавр|Квадрат|Шестигранник|Проволока|Полоса|Лента|Шнур|Трубка|Шланг|Канат|Трос|Рельс|Арматура)(?!\p{L})",
+        @"^(?:ПК\s*[-–—]|Круг|Пруток|Профиль|Швеллер|Уголок|Балка|Двутавр|Квадрат|Шестигранник|Проволока|Полоса|Лента|Шнур|Трубка|Шланг|Канат|Трос|Рельс|Арматура)(?!\p{L})",
         RegexOptions.IgnoreCase);
     internal bool FlatCandidate { get; }
     internal bool MeasuredSheet { get; }
     internal bool Billet { get; }
-    internal bool CheckBody => Sheet || Pipe || Beam || RoundBar || FlatCandidate;
-    internal bool Beam { get; }
-    internal bool BarStock => Pipe || Beam;
+    internal bool CheckBody => Sheet || BarStock || RoundBar || FlatCandidate;
+    internal BlankKind SectionKind { get; }
+    internal bool Structural => SectionKind!=BlankKind.Unknown;
+    internal bool BarStock => Pipe || Structural;
+    internal string SectionName => SectionKind switch
+    {
+        BlankKind.Angle=>"Уголок",
+        BlankKind.Channel=>"Швеллер",
+        _=>"Двутавр"
+    };
     internal bool Sheet { get; }
     internal bool Pipe { get; }
     internal bool RoundPipe { get; }
@@ -115,23 +122,54 @@ internal sealed class ProductMaterial
     // M3D uses $d...;...$. Keep the original property for version and source checks.
     internal static string UnpackFraction(string material)
     {
-        string text = material.Replace("$d", " ").Replace("$", "");
+        string text = material.Replace("$d", " ").Replace("$b", " ").Replace("$", "");
         // Only a slash after the stock standard is a separator. A grade may
         // itself contain a slash (e.g. AISI 304/304L).
         return text.Contains("/") && !text.Contains(";") && Prefix.IsMatch(text)
             ? StockFraction.Replace(text, "$1;", 1) : text;
     }
 
+    internal bool MatchesSection(BeamStock beam)
+    {
+        if (!Structural) return beam.Kind==BlankKind.Beam;
+        if (beam.Kind!=SectionKind) return false;
+        if (SectionKind==BlankKind.Beam) return true;
+        var code=Stock.Substring(SectionName.Length).Trim();
+        static bool Same(double a,double b) => Math.Abs(a-b)<.001;
+        if (SectionKind==BlankKind.Channel)
+        {
+            // A parallel-flange channel number gives the height in cm.
+            var number=Regex.Match(code,@"^(\d+(?:[,.]\d+)?)\s*П$",RegexOptions.IgnoreCase);
+            return number.Success && double.TryParse(number.Groups[1].Value.Replace('.',','),
+                NumberStyles.AllowDecimalPoint,Ru,out double cm) && Same(10*cm,beam.Height);
+        }
+        var fields=Regex.Split(code,@"\s*[хx×*]\s*",RegexOptions.IgnoreCase);
+        if (fields.Length is not (2 or 3)) return false;
+        var size=new double[fields.Length];
+        for (int i=0;i<fields.Length;i++)
+            if (!double.TryParse(fields[i].Replace('.',','),NumberStyles.AllowDecimalPoint,Ru,out size[i])) return false;
+        double b=fields.Length==2 ? size[0] : size[1];
+        return Same(Math.Max(size[0],b),beam.Height) && Same(Math.Min(size[0],b),beam.Width) &&
+            Same(size[size.Length-1],beam.Web);
+    }
+
     internal ProductMaterial(string material, BeamStock beam)
     {
         var original=new ProductMaterial(material);
         string raw=Regex.Replace(UnpackFraction(material),@"\s+"," ").Trim();
-        Beam=true;
-        Stock=original.Beam ? original.Stock : "Двутавр "+beam.Section;
-        Grade=original.Beam ? original.Grade : Standard.Replace(raw,"").Trim();
+        SectionKind=beam.Kind;
+        Stock=original.Structural && original.Stock!=SectionName ? original.Stock : SectionName+" "+beam.Section;
+        Grade=original.Structural ? original.Grade : Standard.Replace(raw,"").Trim();
         SectionAreaMm2=beam.Area;
-        StockKey="ДВУТАВР|"+beam.Key+"|"+raw.ToUpperInvariant();
+        StockKey=SectionName.ToUpperInvariant()+"|"+beam.Key+"|"+raw.ToUpperInvariant();
     }
+
+    // Square hollow sections from the steel catalogue use a single hyphenated
+    // designation. Only normalize an unambiguous section, grade and standard.
+    private static readonly Regex SquareProfile=new(
+        @"^ПК\s*[-–—]\s*(?<side>\d+(?:[.,]\d+)?)\s*[хx×*]\s*\k<side>\s*[хx×*]\s*(?<t>\d+(?:[.,]\d+)?)" +
+        @"\s*[-–—]\s*(?<grade>[\p{L}\d]+)\s*[-–—]\s*(?<std>ГОСТ\s+30245[-–]\d{2,4})$",
+        RegexOptions.IgnoreCase);
 
     internal ProductMaterial(string material)
     {
@@ -145,6 +183,15 @@ internal sealed class ProductMaterial
             Billet=true;
             return;
         }
+        if (raw.StartsWith("ПК",StringComparison.OrdinalIgnoreCase) && SquareProfile.Match(raw) is { Success:true } square)
+        {
+            var side=square.Groups["side"].Value;
+            var t=square.Groups["t"].Value;
+            if (!decimal.TryParse(side.Replace('.',','),NumberStyles.AllowDecimalPoint,Ru,out var width) ||
+                !decimal.TryParse(t.Replace('.',','),NumberStyles.AllowDecimalPoint,Ru,out var wall) ||
+                wall<=0 || width/2<=wall) return;
+            raw=$"Труба {side}х{side}х{t} {square.Groups["std"].Value};{square.Groups["grade"].Value}";
+        }
         var prefix = Prefix.Match(raw);
         if (!prefix.Success)
         {
@@ -153,14 +200,20 @@ internal sealed class ProductMaterial
         }
         Sheet = prefix.Value.Equals("Лист", StringComparison.OrdinalIgnoreCase);
         Pipe = prefix.Value.Equals("Труба", StringComparison.OrdinalIgnoreCase);
-        Beam = prefix.Value.Equals("Двутавр",StringComparison.OrdinalIgnoreCase);
-        RoundBar = !Sheet && !Pipe && !Beam;
+        SectionKind=prefix.Value.ToUpperInvariant() switch
+        {
+            "ДВУТАВР"=>BlankKind.Beam,
+            "УГОЛОК"=>BlankKind.Angle,
+            "ШВЕЛЛЕР"=>BlankKind.Channel,
+            _=>BlankKind.Unknown
+        };
+        RoundBar = !Sheet && !Pipe && !Structural;
         string body = raw.Substring(prefix.Length).Trim();
         string[] parts = body.Split(';');
         string first = Standard.Replace(parts[0], "").Trim();
-        if (Beam)
+        if (Structural)
         {
-            Stock=("Двутавр "+first).Trim();
+            Stock=(SectionName+" "+first).Trim();
             Grade=parts.Length>1 ? Standard.Replace(parts[1],"").Trim() : "";
             StockKey=raw.ToUpperInvariant();
             return;

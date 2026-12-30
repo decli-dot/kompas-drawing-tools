@@ -14,6 +14,26 @@ internal sealed class OperationMeter : Control
     private readonly Timer pulse=new() { Interval=50 };
     private readonly bool compact;
     private string stage="";
+    private CadActivity? observed;
+    private string? slowCall;
+    private string series = "";
+    private string announcedRemaining = "";
+    private long firstTick, lastTick;
+    private int initial;
+
+    internal static string Estimate(int completed, int count, long elapsedMs, long sinceLastMs)
+    {
+        if (completed < 2 || completed >= count || elapsedMs < 1500 || sinceLastMs < 0) return "";
+        double mean = (double)elapsedMs / completed;
+        if (sinceLastMs > Math.Max(3000, mean * 2)) return "";
+        long seconds = (long)Math.Ceiling((mean * (count - completed) - sinceLastMs) / 1000);
+        if (seconds < 2) return "";
+        if (seconds < 60) return $"≈ {seconds} с";
+        if (seconds < 3600) return $"≈ {(seconds + 30) / 60} мин";
+        return $"≈ {seconds / 3600} ч {seconds % 3600 / 60} мин";
+    }
+    internal string Remaining => Running && !Cancelling && slowCall == null && !PercentOnly
+        ? Estimate(done - initial, total - initial, lastTick - firstTick, clock.ElapsedMilliseconds - lastTick) : "";
     private int done,total;
     internal bool Running => clock.IsRunning;
     internal bool PercentOnly { get; set; }
@@ -30,11 +50,25 @@ internal sealed class OperationMeter : Control
         AccessibleRole=AccessibleRole.ProgressBar;
         DoubleBuffered=ResizeRedraw=true;
         Visible=false;
-        pulse.Tick+=(_,_)=>Invalidate();
+        pulse.Tick+=(_,_) =>
+        {
+            string? call = observed?.Describe(Cancelling, Stopwatch.GetTimestamp());
+            if (call != slowCall)
+            {
+                slowCall = call;
+                AccessibleName = call ?? stage;
+            }
+            var remaining = Remaining;
+            if (remaining != announcedRemaining) DescribeProgress(remaining);
+            Invalidate();
+        };
     }
 
-    internal void Start(string label,int count=0)
+    internal void Start(string label,int count=0, CadActivity? observer=null)
     {
+        observed = observer;
+        slowCall = null;
+        total = done = 0;
         Cancelling=false;
         clock.Restart();
         Report(label,0,count);
@@ -42,15 +76,29 @@ internal sealed class OperationMeter : Control
         if (Visible) pulse.Start();
     }
 
-    internal void Report(string label,int completed=0,int count=0)
+    internal void Report(string label,int completed=0,int count=0,string batch="")
     {
         if (!Running || Cancelling) return;
+        if (total != count || completed < done || count <= 0 || batch != series)
+        {
+            initial = Math.Min(Math.Max(0, count), Math.Max(0, completed));
+            firstTick = lastTick = clock.ElapsedMilliseconds;
+            series = batch;
+        }
+        else if (completed != done) lastTick = clock.ElapsedMilliseconds;
         stage=label;
         total=Math.Max(0,count);
         done=Math.Min(total,Math.Max(0,completed));
-        AccessibleName=label;
-        AccessibleDescription=total>0 ? $"Выполнено {done} из {total}" : "Выполняется";
+        AccessibleName=slowCall ?? label;
+        DescribeProgress(Remaining);
         Invalidate();
+    }
+
+    private void DescribeProgress(string remaining)
+    {
+        announcedRemaining = remaining;
+        AccessibleDescription = total > 0 ? $"Выполнено {done} из {total}" +
+            (remaining.Length == 0 ? "" : " · Осталось " + remaining) : "Выполняется";
     }
 
     internal void CancelPending()
@@ -63,6 +111,8 @@ internal sealed class OperationMeter : Control
     internal void Stop()
     {
         pulse.Stop();
+        observed = null;
+        slowCall = null;
         clock.Reset();
         Cancelling=false;
         done=total=0;
@@ -89,7 +139,10 @@ internal sealed class OperationMeter : Control
         g.Clear(bg);
         if (!Running || Height<8 || Width<this.Dp(compact?132:80)) return;
         var elapsed=clock.Elapsed;
-        int margin=this.Dp(10),right=Width-margin,left=compact?Math.Max(margin,right-this.Dp(245)):margin;
+        string remaining = Remaining;
+        int margin=this.Dp(10),right=Width-margin;
+        int compactWidth = slowCall != null ? 480 : remaining.Length != 0 ? 320 : 245;
+        int left=compact?Math.Max(margin,right-this.Dp(compactWidth)):margin;
         int thickness=Math.Max(2,this.Dp(compact?3:5));
         int y=Height-this.Dp(compact?4:8)-thickness;
         int barWidth=right-left;
@@ -118,8 +171,10 @@ internal sealed class OperationMeter : Control
             string count = !compact && barWidth>this.Dp(350) ? $"{Counter}    {percent}%" : Counter;
             Value(PercentOnly ? $"{percent}%" : count, color);
         }
+        if (remaining.Length != 0 && right - left > this.Dp(compact ? 170 : 315))
+            Value(compact ? remaining : "Осталось " + remaining, Muted);
         if (right>left)
-            TextRenderer.DrawText(g,stage,this.UiFont(compact?Small:Strong),new Rectangle(left,0,right-left,y),compact?Muted:Ink,
+            TextRenderer.DrawText(g,slowCall ?? stage,this.UiFont(compact?Small:Strong),new Rectangle(left,0,right-left,y),compact?Muted:Ink,
                 flags|TextFormatFlags.EndEllipsis);
         using var track=new SolidBrush(SystemInformation.HighContrast?SystemColors.GrayText:Blend(bg,Muted,.24f));
         using var active=new SolidBrush(color);

@@ -162,6 +162,16 @@ internal sealed partial class AssemblyPage : TabPage
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.Escape && Busy)
+        {
+            StopOperation();
+            return true;
+        }
+        if (!Busy && composition!=null && (keyData==Keys.F8 || keyData==(Keys.Shift | Keys.F8)))
+        {
+            MoveToIssue(keyData.HasFlag(Keys.Shift));
+            return true;
+        }
         if (InReports && !Busy && (keyData==Keys.Escape && !editFolder || keyData==(Keys.Control | Keys.F)))
         {
             SwitchReport(ReportTab.Details);
@@ -368,8 +378,16 @@ internal sealed partial class AssemblyPage : TabPage
             {
                 if (col is DataGridViewCheckBoxColumn || col.Name is "name" or "result" or "material" ||
                     names.Length > 0 && !names.Contains(col.Name)) continue;
-                int Measure(string s, Font f) => TextRenderer.MeasureText(s, f, Size.Empty,
-                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+                var widths=new Dictionary<(string,Font),int>();
+                int Measure(string s, Font f)
+                {
+                    if (widths.TryGetValue((s,f),out int pixels)) return pixels;
+                    pixels=TextRenderer.MeasureText(s,f,Size.Empty,
+                        TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+                    widths.Add((s,f),pixels);
+                    return pixels;
+                }
+                int margin=this.Dp(11);
                 bool sortable = col.SortMode == DataGridViewColumnSortMode.Programmatic;
                 int width = Measure(col.HeaderText, this.UiFont(Strong)) + this.Dp(sortable ? 30 : 14);
                 foreach (DataGridViewRow row in table.Rows)
@@ -377,8 +395,9 @@ internal sealed partial class AssemblyPage : TabPage
                     var cell = row.Cells[col.Index];
                     if (cell.Value is not string value || value.Length == 0) continue;
                     var style = cell.InheritedStyle;
-                    foreach (string line in value.Split('\n'))
-                        width = Math.Max(width, Measure(line, style.Font ?? Body) + style.Padding.Horizontal + this.Dp(11));
+                    int measured=value.IndexOf('\n')<0 ? Measure(value,style.Font ?? Body) :
+                        value.Split('\n').Max(line=>Measure(line,style.Font ?? Body));
+                    width=Math.Max(width,measured+style.Padding.Horizontal+margin);
                 }
                 col.Width = Math.Min(width, this.Dp(430));
             }
@@ -475,6 +494,7 @@ internal sealed partial class AssemblyPage : TabPage
         Run(message, token =>
         {
             var data = read(token);
+            token.ThrowIfCancellationRequested();
             return (data, search: ModelLinkSearch.Find(data, token, folderToSearch));
         }, result =>
         {
@@ -512,7 +532,7 @@ internal sealed partial class AssemblyPage : TabPage
         positionKinds.Clear();
         if (data!=null) foreach (var row in data.Rows)
             if (row.Flange!=null) row.Dimensions=row.Flange.Dimensions(true);
-        if (data!=null) foreach (var row in data.Rows.Where(r=>r.Blank!=null))
+        if (data!=null) foreach (var row in data.Rows.Where(r=>r.NeedsPreparation))
         {
             row.PrepareBlank=false;
             row.Dimensions="";
@@ -553,7 +573,7 @@ internal sealed partial class AssemblyPage : TabPage
         SetBusyState();
     }
 
-    private void AddNode(ComponentNode node)
+    private DataGridViewRow CreateRow(ComponentNode node)
     {
         var item = node.Item;
         string size = item.CanDxf && item.Dimensions.Length == 0 ? (measurementPaused ? "—" : "…") :
@@ -563,22 +583,56 @@ internal sealed partial class AssemblyPage : TabPage
         Set("select", selected.Contains(item));
         Set("mark", item.Marking);
         Set("name", item.DisplayName);
-        foreach (string column in OptionFlags.Keys)
-            Set(column, Checked(item, column) && Eligible(item, column));
+        var allowed=item.AvailableOptions;
+        var options=OptionsFor(item);
+        foreach (var pair in OptionFlags)
+            Set(pair.Key,Supports(item,pair.Key,pair.Value,allowed) && EnabledFor(options,pair.Value));
         Set("drawing", item.NoDrawing ? "БЧ" : "");
         Set("local", item.CountText(node.InParent, Volume));
         Set("qty", item.CountText(item.Quantity, Volume));
         Set("size", size);
         Set("material", item.FullMaterial);
-        int index = table.Rows.Add(values);
-        var row = table.Rows[index];
-        row.Tag = node;
+        var row = (DataGridViewRow)table.RowTemplate.Clone();
+        row.CreateCells(table,values);
+        row.Tag=node;
+        return row;
+    }
+
+    private void AddBranch(ComponentNode node,List<DataGridViewRow> batch)
+    {
+        batch.Add(CreateRow(node));
+        foreach (var group in Sections(node))
+        {
+            var header=(DataGridViewRow)table.RowTemplate.Clone();
+            header.CreateCells(table,false,"",group.First().Item.SectionTitle);
+            header.Tag=node.Depth+1;
+            header.ReadOnly=true;
+            header.DefaultCellStyle.BackColor=Blend(Surface,Blue,.075f);
+            header.DefaultCellStyle.ForeColor=Blue;
+            var heading=header.Cells[table.Columns["name"].Index];
+            heading.Style.Font=this.UiFont(Strong);
+            heading.Style.Padding=HeadingPadding(node.Depth+1);
+            batch.Add(header);
+            foreach (var child in DefaultOrder(group))
+            {
+                headings.Add(child, header);
+                AddBranch(child,batch);
+            }
+        }
+    }
+
+    private void FormatNode(DataGridViewRow row)
+    {
+        var node=Node(row);
+        var item=node.Item;
         if (!rowsByItem.TryGetValue(item, out var occurrences))
             rowsByItem.Add(item, occurrences = new List<DataGridViewRow>());
         occurrences.Add(row);
-        foreach (var column in OptionFlags.Keys)
+        var allowed=item.AvailableOptions;
+        foreach (var pair in OptionFlags)
         {
-            bool available = Eligible(item, column);
+            string column=pair.Key;
+            bool available=Supports(item,column,pair.Value,allowed);
             row.Cells[column].ReadOnly = !available;
             row.Cells[column].ToolTipText = available ? (string)table.Columns[column].Tag : "";
             if (column=="allowance" && item.Flange!=null)
@@ -604,23 +658,6 @@ internal sealed partial class AssemblyPage : TabPage
             }
         }
         ShowPartCheck(row);
-        if (Summary) return;
-        foreach (var group in Sections(node))
-        {
-            var header = table.Rows[table.Rows.Add(false, "", group.First().Item.SectionTitle)];
-            header.Tag = node.Depth + 1;
-            header.ReadOnly = true;
-            header.DefaultCellStyle.BackColor = Blend(Surface,Blue,.075f);
-            header.DefaultCellStyle.ForeColor = Blue;
-            var heading = header.Cells["name"];
-            heading.Style.Font = this.UiFont(Strong);
-            heading.Style.Padding = HeadingPadding(node.Depth + 1);
-            foreach (var child in DefaultOrder(group))
-            {
-                headings.Add(child, header);
-                AddNode(child);
-            }
-        }
     }
 
     private static ComponentNode Node(DataGridViewRow row) => (ComponentNode)row.Tag;
@@ -640,7 +677,7 @@ internal sealed partial class AssemblyPage : TabPage
         ShowDetail(false);
     }
 
-    private void UpdateTree(bool keepMessage = false)
+    private void UpdateTree(bool keepMessage = false,bool typing=false)
     {
         bool restore = filtering;
         string[] words = search.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -651,7 +688,7 @@ internal sealed partial class AssemblyPage : TabPage
         try
         {
             UpdateFilteredRoot();
-            ApplyVisibility(words);
+            if (!ApplyVisibility(words,typing && restore && words.Length!=0 && resetSearch.Visible)) return;
             if (filtering)
                 table.CurrentCell = matches.FirstOrDefault()?.Cells["name"];
             else if (restore && beforeSearch?.Visible == true)
@@ -670,8 +707,8 @@ internal sealed partial class AssemblyPage : TabPage
         totals.Text = filtering ? matches.Count==unique ? $"Найдено {unique}" : $"Строк {matches.Count} · позиций {unique}" : composition == null ? "" :
             $"Позиций {composition.PositionCount}  ·  DXF {composition.Rows.Count(r => r.CanDxf)}  ·  IGES {composition.Rows.Count(r => r.CanIges)}";
         ShowApplicableColumns();
-        if (!filtering) FitColumns();
-        else AdjustWrappedColumns();
+        // Filtering and collapsing change visibility only. The column
+        // widths already include hidden rows, measured when data changed.
         if (restore || filtering) table.RevealPosition();
         UpdateCheckHeaders();
         if (!keepMessage) ShowSelection();
@@ -679,9 +716,10 @@ internal sealed partial class AssemblyPage : TabPage
         ShowDetail(false);
     }
 
-    private void ApplyVisibility(string[] words)
+    private bool ApplyVisibility(string[] words,bool skipSame)
     {
-        matches.Clear();
+        var targets=skipSame ? new List<DataGridViewRow>() : matches;
+        targets.Clear();
         var visible = new HashSet<ComponentNode>();
         var sections = new HashSet<DataGridViewRow>();
         if (filtering)
@@ -693,11 +731,19 @@ internal sealed partial class AssemblyPage : TabPage
                 if (!InGroup(item) || !MatchesIssues(item)) continue;
                 if (words.Length != 0)
                 {
-                    string fields = string.Join(" ", item.DisplayName, item.Marking, item.FullMaterial, item.SectionTitle,
-                        item.Dimensions, item.NoDrawing ? "БЧ" : "", item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "");
-                    if (!words.All(word => fields.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                    if (!MatchText(item,words)) continue;
                 }
-                matches.Add(row);
+                targets.Add(row);
+            }
+            if (skipSame)
+            {
+                if (matches.SequenceEqual(targets)) return false;
+                matches.Clear();
+                matches.AddRange(targets);
+            }
+            foreach (var row in matches)
+            {
+                var node=Node(row);
                 if (Summary || SpecificGroup || issueFilter.HasValue) visible.Add(node);
                 else
                     for (ComponentNode? n = node; n != null && visible.Add(n); n = n.Parent)
@@ -726,6 +772,22 @@ internal sealed partial class AssemblyPage : TabPage
             if (!Equals(cell.Value, text)) cell.Value = text;
         }
         table.SetVisibility(changed);
+        return true;
+    }
+
+    // Identity and material belong to the current snapshot. Dimensions and
+    // export availability can change while measuring or preparing a blank.
+    private readonly Dictionary<ComponentRow,string> searchFields=new();
+    private bool MatchText(ComponentRow item,string[] words)
+    {
+        const StringComparison compare=StringComparison.OrdinalIgnoreCase;
+        if (!searchFields.TryGetValue(item,out var fields))
+            searchFields.Add(item,fields=string.Join(" ",item.DisplayName,item.Marking,item.FullMaterial,
+                item.SectionTitle,item.NoDrawing ? "БЧ" : ""));
+        foreach (string word in words)
+            if (fields.IndexOf(word,compare)<0 && item.Dimensions.IndexOf(word,compare)<0 &&
+                (item.CanIges ? "IGES" : item.CanDxf ? "DXF" : "").IndexOf(word,compare)<0) return false;
+        return true;
     }
 
     private void ToggleAll()
@@ -767,8 +829,8 @@ internal sealed partial class AssemblyPage : TabPage
             "Стрелки и все внутренние углы" : "У прямых гибов только стрелки. Для числа 90 выберите «Все» в столбце «Углы гиба».");
         if (Checked(item, "threads")) text.Add("Без резьбы может измениться диаметр трубы. Проверьте габариты в отчёте.");
         if (item.Flange is FlangeBlank flange) text.Add(flange.Summary(Checked(item,"allowance")));
-        if (item.Blank!=null && item.PrepareBlank) text.Add(item.Blank.Description);
-        if (item.RoundPart && item.TubeFeatures.Chamfers>0)
+        if (item.NeedsPreparation && item.PrepareBlank) text.Add(item.PreparationNote);
+        if (item.TubePart && item.TubeFeatures.Chamfers>0)
             text.Add(Checked(item,"chamfers") ? "IGES без фасок · оригинал сохранит фаски" :
                 "IGES с фасками. Для исключения откройте «Раскрой → Подготовка заготовок…».");
         if (item.RolledShell) text.Add(item.RollDiameter is double d ?
@@ -779,8 +841,10 @@ internal sealed partial class AssemblyPage : TabPage
         else if (item.Seal!=null) text.Add(item.Seal.Description);
         else if (item.Turned!=null && ManualStock.Available(item))
             text.Add(item.Turned.Limits+". Раскрой → Выбрать заготовку…");
+        else if (ManualStock.Available(item) && ManualStock.ReadyOnly(item))
+            text.Add(item.StockReason+". Для поставки целиком откройте «Раскрой → Выбрать заготовку…».");
         if (item.Beam!=null)
-            text.Add("Двутавр · "+item.Beam.Section+" · длина "+ProductMaterial.Mm(item.Beam.Length)+" мм "+item.LengthSource);
+            text.Add(item.Spec.SectionName+" · "+item.Beam.Section+" · длина "+ProductMaterial.Mm(item.Beam.Length)+" мм "+item.LengthSource);
         else if (item.Plate != null) text.Add("Пластина БЧ · в названии " + item.Plate.Description);
         else if (item.Dimensions.Length > 0 && item.Dimensions != "н/д")
             text.Add((item.FromSolid ? "Контур реза " : item.CanDxf ? "Развёртка " :
@@ -849,7 +913,7 @@ internal sealed partial class AssemblyPage : TabPage
             if (InReports && reportView==null) reportHint.SetStep(1);
             string description=stage+" · "+part;
             SetLiveText(status,$"{stage} · {completed+1} из {total} · {part}");
-            activity.Report(description,completed,total);
+            activity.Report(description,completed,total,stage);
         });
 
     private string? OutputFolder()
@@ -992,7 +1056,7 @@ internal sealed partial class AssemblyPage : TabPage
             string auto = choices[index].Dxf && !component.FromSolid && !component.Unfold ? " · Авторазвёртка, проверьте сторону" : "";
             string warning = component.Warning.Length > 0 ? "\r\nВнимание! " + component.Warning : "";
             log.Add(component.Description + " · " + component.Quantity + " шт." + auto + warning + "\r\n" + result.Details);
-            Message($"Выгрузка файлов · {index + 1} из {choices.Length} · {component.Description}");
+            SetLiveText(status, $"Выгрузка файлов · {index + 1} из {choices.Length} · {component.Description}");
             activity.Report("Выгрузка файлов · "+component.Description,index+1,choices.Length);
         }
         var settings = CurrentOptions(data);
@@ -1158,8 +1222,8 @@ internal sealed partial class AssemblyPage : TabPage
     private async void MeasureMissingSheets()
     {
         var snapshot = composition;
-        if (Busy || snapshot == null || closeAfter || measuring != null || IsDisposed ||
-            inspectingModel || measurementPaused || InReports) return;
+        if (Busy || snapshot == null || snapshot.Reference == 0 || closeAfter || measuring != null ||
+            IsDisposed || inspectingModel || measurementPaused || InReports) return;
         var pending = snapshot.Rows.Where(row => row.CanDxf && row.Dimensions.Length == 0 &&
             (!row.SourceChanged || row.ChangeApproved)).ToArray();
         if (pending.Length == 0) return;
@@ -1169,7 +1233,8 @@ internal sealed partial class AssemblyPage : TabPage
         int completed=0;
         var measurementTime = System.Diagnostics.Stopwatch.StartNew();
         int failed = 0;
-        dimensionsProgress.Start("Габариты",pending.Length);
+        var observer = new CadActivity();
+        dimensionsProgress.Start("Габариты",pending.Length,observer);
         try
         {
             foreach (var row in pending)
@@ -1180,6 +1245,7 @@ internal sealed partial class AssemblyPage : TabPage
                 if (!Current()) break;
                 var (size, problem, issues, kind, chamferLines) = await preview.Worker.InvokeAsync(() =>
                 {
+                    using var observation = observer.Observe();
                     token.ThrowIfCancellationRequested();
                     var session = preview.Worker.Connect();
                     try
@@ -1243,7 +1309,8 @@ internal sealed partial class AssemblyPage : TabPage
         measuring?.Cancel();
         dimensionsProgress.Stop();
         var request = operation = new CancellationTokenSource();
-        activity.Start(message);
+        var observer = new CadActivity();
+        activity.Start(message, observer: observer);
         SetBusyState();
         Message(message);
         void Finish(Action display,Exception? failure=null)
@@ -1275,6 +1342,7 @@ internal sealed partial class AssemblyPage : TabPage
         }
         preview.Worker.Post(() =>
         {
+            using var observation = observer.Observe();
             using var trace = SessionDiagnostics.Begin(message);
             try
             {

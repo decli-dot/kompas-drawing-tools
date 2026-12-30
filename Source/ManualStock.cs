@@ -24,7 +24,14 @@ internal sealed class ManualStock
         row.IsItem && !row.Sheet && !row.Spec.Sheet && !row.Spec.Billet && !row.Spec.BarStock && !row.Spec.RoundBar &&
         row.CuttingTube==null && row.Problem=="" && !row.MissingLink && !row.PartiallyLoaded && row.StockIssue=="" &&
         row.SheetIssue=="" && row.BeamIssue=="" && row.MissingTubeStock=="" && !row.AssemblyMachining &&
-        !row.SourceChanged && (row.Seal!=null || row.Turned!=null);
+        !row.SourceChanged && (row.Seal!=null || row.Turned!=null || ReadyOnly(row));
+
+    // Complex solids need an explicit procurement decision. Without verified
+    // dimensions they can only be counted in pieces, never sent to cutting.
+    internal static bool ReadyOnly(ComponentRow row) =>
+        row.Kind==ComponentKind.Part && !row.HasBodies && row.Turned==null && row.Seal==null &&
+        row.Spec.FlatCandidate && row.StockReason!="" && row.FlatIssue=="" && row.FeatureProblem=="" &&
+        !row.CanDxf && !row.CanIges && BlankTypes.For(row)==BlankKind.Unknown;
 
     private static double Read(string text,string name)
     {

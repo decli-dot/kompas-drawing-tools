@@ -107,7 +107,7 @@ internal sealed partial class KompasAssembly
             token.ThrowIfCancellationRequested();
             try { File.Replace(prepared, target, null); return; }
             catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 && n < 30)
-            { Thread.Sleep(100); }
+            { if (token.WaitHandle.WaitOne(100)) token.ThrowIfCancellationRequested(); }
         }
     }
 

@@ -88,6 +88,11 @@ internal sealed partial class KompasAssembly
 {
     private sealed class StockFields : IDisposable
     {
+        internal readonly ComponentInspections? Current, Previous;
+
+        internal StockFields(ComponentInspections? current=null,ComponentInspections? previous=null) =>
+            (Current,Previous)=(current,previous);
+
         internal ComDispatch? Length, Billet, Section, Profile, Steel, Grade;
         private readonly Dictionary<string,StockFields> children=new(StringComparer.OrdinalIgnoreCase);
         // Lives for one traversal of this owning document only. A different
@@ -103,7 +108,7 @@ internal sealed partial class KompasAssembly
         {
             if (!children.TryGetValue(path,out var nested))
             {
-                nested=new StockFields();
+                nested=new StockFields(Current,Previous);
                 children.Add(path,nested);
                 nested.load=()=>
                 {
@@ -157,6 +162,26 @@ internal sealed partial class KompasAssembly
             if (CloseOwner!=null) Release(CloseOwner);
             if (failure!=null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
+    }
+
+    private (string? Key,bool Left) SteelBodyIdentity(ComDispatch part,ComDispatch body,ComponentRow row,
+        StockFields fields,(double X,double Y,double Z)? bounds)
+    {
+        if (fields.Current?.Clean!=true || !row.CreatedByEasySteel || bounds==null ||
+            !row.Amount.Kg.HasValue || !row.Amount.M3.HasValue) return default;
+        try
+        {
+            // A cut in the enclosing assembly need not change the nested
+            // file. Require an explicit negative result for every insertion.
+            if (row.PartPath.Length!=0 && part.Call("IsLocalResultExist",false) is not false) return default;
+            bool left=part.GetBool("LeftHandedCS");
+            using var feature=As(body,"IFeature7");
+            string? key=fields.Current.BodyIdentity(row,body.GetInt("Reference"),
+                Convert.ToInt64(feature.Get<object>("UpdateStamp")),left,bounds.Value);
+            return (key,left);
+        }
+        catch (Exception ex) when (ex is InvalidCastException or FormatException or OverflowException ||
+            ex is COMException && !AssemblyUnavailableException.Shared(ex)) { return default; }
     }
 
     private void ReadOwnerFields(string path,StockFields fields)

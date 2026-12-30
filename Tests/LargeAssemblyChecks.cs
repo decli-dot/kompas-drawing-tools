@@ -84,6 +84,18 @@ internal static partial class Program
         Check(longRow.Visible && parent.Visible && !original.Visible, "Search inside a collapsed branch");
         search.Clear();
         Check(!longRow.Visible && table.CurrentRow == parent, "Clearing search lost the collapsed branch");
+        void FindIssue(Keys keys)
+        {
+            var command=typeof(AssemblyPage).GetMethod("ProcessCmdKey",System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic)!;
+            Check((bool)command.Invoke(page,new object[]{new Message(),keys}),"Issue shortcut handled");
+            Application.DoEvents();
+        }
+        FindIssue(Keys.F8);
+        Check(longRow.Visible && table.CurrentRow==longRow && longRow.Displayed &&
+            !filter.Checked && search.TextLength==0,"Go to an issue inside a collapsed branch");
+        table.CurrentCell=parent.Cells["name"];
+        Fold(Keys.Left);
         Fold(Keys.Right);
         Check(rows.All(row => row.Visible), "Reopen a large branch");
         ClickHeader(table, "name");
@@ -112,7 +124,26 @@ internal static partial class Program
         page.Display(null);
         Check(table.Rows.Count == 0 && search.TextLength == 0 && rows.All(row => row.ContextMenuStrip == null),
             "Cleared rows must not remain subscribed to the shared menu");
+        repeated.Item.SheetIssues=new[]{new ReviewIssue("Проверить вырез",IssueLevel.Error)};
         page.Display(data);
+        FindIssue(Keys.F8);
+        var firstIssue=table.CurrentRow;
+        FindIssue(Keys.F8);
+        Check(firstIssue!=null && firstIssue!=table.CurrentRow && firstIssue.Tag is ComponentNode first &&
+            table.CurrentRow?.Tag is ComponentNode second && first.Item!=second.Item,
+            "Walk distinct issues without repeating a component in another branch");
+        FindIssue(Keys.Shift|Keys.F8);
+        Check(table.CurrentRow==firstIssue,"Navigate backwards in the visible order");
+        search.Text="пласт";
+        search.Text+="ина";
+        FindIssue(Keys.Shift|Keys.F8);
+        Check(table.CurrentRow?.Tag is ComponentNode found && found.Item.Marking=="УЧ.01.120" &&
+            search.Text=="пластина","Issue navigation must stay inside current search results");
+        search.Text="вне списка";
+        FindIssue(Keys.F8);
+        Check(table.CurrentRow==null && PageField<Label>(page,"status").Text.Contains("нет позиций"),
+            "Empty filtered result does not select a hidden item");
+        search.Clear();
         Check(table.CurrentRow?.ContextMenuStrip == table.RowMenu && rows.All(row => row.ContextMenuStrip == null),
             "Only the new composition may use the context menu");
         page.Display(null);

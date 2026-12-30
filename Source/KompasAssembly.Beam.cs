@@ -6,19 +6,22 @@ using System.Threading;
 
 namespace KompasDrawingTools;
 
-// A straight I-section has four symmetric sets of longitudinal edges (three
-// for a sharp web). A name, a bounding box or the longest edge alone cannot
-// establish the section or the allowance needed for a compound mitre.
+// Verify rolled I, L and U sections against the longitudinal edges, both
+// end faces and the solid volume. A stock name or bounding box is not enough.
 internal sealed class BeamStock
 {
-    internal readonly double Length, Width, Height, Web, Flange, Radius, Area;
+    internal readonly BlankKind Kind;
+    internal readonly double Length, Width, Height, Web, Flange, Radius, Toe, Area;
     internal readonly bool Oblique;
     internal string Section => $"{ProductMaterial.Mm(Height)} × {ProductMaterial.Mm(Width)} × " +
-        $"{ProductMaterial.Mm(Web)} × {ProductMaterial.Mm(Flange)} мм";
-    internal string Key => FormattableString.Invariant($"{Height:F4}/{Width:F4}/{Web:F4}/{Flange:F4}/{Radius:F4}");
+        ProductMaterial.Mm(Web)+(Kind==BlankKind.Angle ? "" : " × "+ProductMaterial.Mm(Flange))+" мм";
+    internal string Key => FormattableString.Invariant($"{Kind}/{Height:F4}/{Width:F4}/{Web:F4}/{Flange:F4}/{Radius:F4}/{Toe:F4}");
 
-    private BeamStock(double length,double width,double height,double web,double flange,double radius,double area,bool oblique)
+    private BeamStock(double length,double width,double height,double web,double flange,double radius,double area,
+        bool oblique,BlankKind kind=BlankKind.Beam,double toe=0)
     {
+        Kind=kind;
+        Toe=toe;
         Length=Math.Round(length,6);
         Width=width;
         Height=height;
@@ -55,7 +58,7 @@ internal sealed class BeamStock
     private const double Epsilon=.001;
     private static bool Same(double a,double b) => Math.Abs(a-b)<Epsilon;
 
-    internal static BeamStock? Measure(IReadOnlyList<Face> faces,double? m3)
+    internal static BeamStock? Measure(IReadOnlyList<Face> faces,double? m3,BlankKind kind=BlankKind.Beam)
     {
         var edges=faces.SelectMany(f=>f.Edges).Select(e=>(e.A,e.B,D:e.B.Minus(e.A)))
             .Where(e=>e.D.Size>Epsilon).OrderByDescending(e=>e.D.Size).ToArray();
@@ -67,9 +70,11 @@ internal sealed class BeamStock
         var points=edges.SelectMany(e=>new[]{e.A,e.B}).ToArray();
         double low=points.Min(axis.Dot), high=points.Max(axis.Dot), length=high-low;
         if (!(length>0 && length<double.PositiveInfinity)) return null;
-        // Orthogonal projections of all cut planes at each end must equal
-        // the full I-section, including the root radii. Reject intermediate
-        // shoulders and partial end faces.
+        // An internal window has its own transverse planes. Separate them
+        // from both (possibly oblique) end cuts using the common interval of
+        // longitudinal edges. Both end sections must still be complete.
+        double commonStart=lines.Max(e=>Math.Min(axis.Dot(e.A),axis.Dot(e.B)));
+        double commonEnd=lines.Min(e=>Math.Max(axis.Dot(e.A),axis.Dot(e.B)));
         double left=0, right=0;
         bool oblique=false;
         foreach (var face in faces)
@@ -79,6 +84,7 @@ internal sealed class BeamStock
             if (face.Edges.Count==0 || !(face.Area>0) || !(cos<=1+1e-8)) return null;
             var ends=face.Edges.SelectMany(e=>new[]{axis.Dot(e.A),axis.Dot(e.B)}).ToArray();
             double start=ends.Min(),stop=ends.Max();
+            if (start>commonStart+Epsilon && stop<commonEnd-Epsilon && stop-start<Epsilon) continue;
             if (stop<(high+low)/2) left+=face.Area*cos;
             else if (start>(high+low)/2) right+=face.Area*cos;
             else return null;
@@ -88,7 +94,8 @@ internal sealed class BeamStock
 
         // A flange or web normal supplies the transverse axis even for a
         // rotated occurrence. Check both orientations, including wide beams.
-        var normal=faces.FirstOrDefault(f=>Math.Abs(f.Normal.Dot(axis))<1e-8);
+        var normal=faces.FirstOrDefault(f=>Math.Abs(f.Normal.Dot(axis))<1e-8 &&
+            f.Edges.Any(e=>e.B.Minus(e.A).Size>length*.65));
         if (normal==null) return null;
         var x=normal.Normal;
         var y=axis.Cross(x).Unit();
@@ -100,6 +107,7 @@ internal sealed class BeamStock
             double w=x1-x0,h=y1-y0;
             if (!(w>Epsilon && h>Epsilon && length>Math.Max(w,h))) return null;
             var section=lines.Select(e=>(X:u.Dot(e.A)-(x0+x1)/2,Y:v.Dot(e.A)-(y0+y1)/2)).ToArray();
+            if (kind!=BlankKind.Beam) return OpenSection(kind,section,w,h,length,left,oblique);
             bool Has(double x,double y) => section.Any(p=>Same(p.X,x) && Same(p.Y,y));
             double web=2*section.Min(p=>Math.Abs(p.X));
             double inner=section.Where(p=>Same(Math.Abs(p.X),w/2)).Select(p=>Math.Abs(p.Y)).DefaultIfEmpty(0).Min();
@@ -115,10 +123,108 @@ internal sealed class BeamStock
             return new BeamStock(length,w,h,web,flange,radius,area,oblique);
         }
     }
+
+    // Verify all corners of an L or U section. The inside root adds
+    // material and the two rounded toes remove it. The independent area
+    // of each end must account for both, even after drilling the web.
+    private static BeamStock? OpenSection(BlankKind kind,(double X,double Y)[] points,
+        double w,double h,double length,double endArea,bool oblique)
+    {
+        bool channel=kind==BlankKind.Channel;
+        if (!channel && kind!=BlankKind.Angle || !channel && w>h+Epsilon) return null;
+        foreach (int sx in new[]{-1,1})
+        foreach (int sy in new[]{-1,1})
+        {
+            var p=points.Select(t=>(X:w/2+sx*t.X,Y:h/2+sy*t.Y)).ToArray();
+            bool Has(double x,double y) => p.Any(t=>Same(t.X,x) && Same(t.Y,y));
+            if (!Has(0,0) || !Has(w,0) || !Has(0,h) || Has(w,h)!=channel) continue;
+            var inside=p.Where(t=>t.X>Epsilon && t.X<w-Epsilon && t.Y>Epsilon && t.Y<h-Epsilon).ToArray();
+            if (inside.Length==0) continue;
+            double web=inside.Min(t=>t.X),flange=inside.Min(t=>t.Y);
+            if (!channel && !Same(web,flange)) continue;
+            double root=inside.Where(t=>Same(t.X,web)).Min(t=>t.Y)-flange;
+            double lip=p.Where(t=>Same(t.X,w) && t.Y>Epsilon).Select(t=>t.Y).DefaultIfEmpty(0).Min();
+            double toe=flange-lip;
+            if (lip<=Epsilon || toe < -Epsilon || web+root>=w-toe-Epsilon ||
+                (channel ? 2*(flange+root)>=h-Epsilon : flange+root>=h-toe-Epsilon)) continue;
+            toe=Math.Max(0,toe);
+            var required=new List<(double X,double Y)>
+            {
+                (0,0),(w,0),(w,lip),(w-toe,flange),(web+root,flange),(web,flange+root),(0,h)
+            };
+            if (channel)
+                required.AddRange(new[]{(w,h),(w,h-lip),(w-toe,h-flange),(web+root,h-flange),(web,h-flange-root)});
+            else required.AddRange(new[]{(web,h-toe),(web-toe,h)});
+            if (required.Any(t=>!Has(t.X,t.Y)) ||
+                p.Any(a=>!required.Any(b=>Same(a.X,b.X) && Same(a.Y,b.Y)))) continue;
+            int count=channel ? 2 : 1;
+            double area=h*web+count*(w-web)*flange+(1-Math.PI/4)*(count*root*root-2*toe*toe);
+            if (Math.Abs(area-endArea)>Math.Max(Epsilon,area*1e-6)) continue;
+            return new BeamStock(length,w,h,web,flange,root,area,oblique,kind,toe);
+        }
+        return null;
+    }
 }
 
 internal sealed partial class KompasAssembly
 {
+    // An inserted profile may expose inertia but no usable B-rep. Match the
+    // saved solid to this occurrence before accepting its section and length.
+    private BeamStock? ConfirmBeam(AssemblyComposition data, ComponentRow row, ComDispatch material,
+        double installed, CancellationToken token)
+    {
+        using var original = ActiveAssembly(token, data);
+        using var docs = application.RequireObject("Documents");
+        BeamStock? confirmed = null;
+        bool SameVolume(double? volume) => volume is double value && installed > 0 &&
+            Math.Abs(value - installed) <= installed * 1e-7;
+
+        BeamStock? Measure(ComDispatch part, ComDispatch feature)
+        {
+            token.ThrowIfCancellationRequested();
+            var solids = feature.GetById(2010, "ResultBodies");
+            if (solids is Array { Length: not 1 }) return null;
+            foreach (var entry in Objects(solids))
+            {
+                using var body = As(entry, "IBody7");
+                if (!body.GetBool("IsSolid")) return null;
+                var volume = ReadAmount(body).M3;
+                using var keeper = As(part, "IPropertyKeeper");
+                if (!SameVolume(volume) || ProductMaterial.UnpackFraction(ReadProperty(keeper, material)) !=
+                    ProductMaterial.UnpackFraction(row.Material)) return null;
+                return ReadBeam(body, volume, row.Spec.SectionKind, token);
+            }
+            return null;
+        }
+
+        // IEmbodiment.Part exposes even an inactive saved execution. Its manager
+        // reports the document's active index, so verify the indexed execution
+        // itself, its side, inertia and solid. Never switch the source editor.
+        bool TryMeasure(ComDispatch versions)
+        {
+            try
+            {
+                using var execution = versions.RequireObject("Embodiment", row.Embodiment);
+                if (row.Occurrence is not PartOccurrence occurrence ||
+                    execution.GetBool("LeftHandedCS") != occurrence.LeftHanded ||
+                    !SameVolume(ReadAmount(execution).M3)) return false;
+                using var part = execution.RequireObject("Part");
+                using var feature = As(part, "IFeature7");
+                if (part.GetBool("LeftHandedCS") != occurrence.LeftHanded || !feature.GetBool("Valid") ||
+                    feature.GetInt("ObjectError") != 0) return false;
+                confirmed = Measure(part, feature);
+                return confirmed != null;
+            }
+            catch (Exception ex) when (ex is InvalidCastException ||
+                ex is COMException && !AssemblyUnavailableException.Shared(ex)) { return false; }
+        }
+
+        WithComponentModel(docs, original, row,
+            (_, _, part, feature, _, _) => confirmed = Measure(part, feature),
+            readingStock: true, tryReadBeam: TryMeasure, token: token);
+        return confirmed;
+    }
+
     private BeamStock? MeasureBeam(ComDispatch body,ComponentRow solid,ComponentRow part,
         StockFields owner,bool single,CancellationToken token)
     {
@@ -134,26 +240,31 @@ internal sealed partial class KompasAssembly
                 part.SourceKey+"\0"+part.Occurrence.Value.LeftHanded+"\0"+solid.Material;
             if (owner.Beams.TryGetValue(key,out var existing)) return existing;
         }
-        var beam=ReadBeam(body,solid.Amount.M3,token);
+        var beam=ReadBeam(body,solid.Amount.M3,(single ? part : solid).Spec.SectionKind,token);
         if (key!=null && beam!=null) owner.Beams.Add(key,beam);
         return beam;
     }
 
-    private BeamStock? ReadBeam(ComDispatch body,double? volume,CancellationToken token)
+    private BeamStock? ReadBeam(ComDispatch body,double? volume,BlankKind kind,CancellationToken token)
     {
         try
         {
-            using var solid=As(body,"IFeature7");
+            using var solid=As(body,"IFeature7","ModelObjects");
             var planes=new List<BeamStock.Face>();
-            foreach (var item in Objects(solid.Get<object>("ModelObjects",6)))
+            foreach (var item in solid.GetObjects("ModelObjects",6))
             {
                 token.ThrowIfCancellationRequested();
                 using var face=As(item,"IFace");
                 if (!face.GetBool("IsPlanar")) continue;
-                using var surface=face.RequireObject("MathSurface");
-                var m=Matrix(surface);
-                var plane=new BeamStock.Face(new BeamStock.Vector(m[8],m[9],m[10]),Convert.ToDouble(face.Call("GetArea",1)));
-                foreach (var entity in Objects(face.Get<object>("LimitingEdges")))
+                var normal=PlaneNormal(face);
+                if (normal==null)
+                {
+                    var m=FacePlacement(face);
+                    normal=(m[8],m[9],m[10]);
+                }
+                var (x,y,z)=normal.Value;
+                var plane=new BeamStock.Face(new BeamStock.Vector(x,y,z),Convert.ToDouble(face.Call("GetArea",1)));
+                foreach (var entity in face.GetObjects("LimitingEdges"))
                 {
                     using var edge=As(entity,"IEdge");
                     if (!edge.GetBool("IsStraight")) continue;
@@ -161,18 +272,14 @@ internal sealed partial class KompasAssembly
                     // the underlying unbounded line of a mirrored insertion.
                     BeamStock.Vector Point(bool first)
                     {
-                        using var x=new ComDispatch.OutDouble();
-                        using var y=new ComDispatch.OutDouble();
-                        using var z=new ComDispatch.OutDouble();
-                        if (!Convert.ToBoolean(edge.Call("GetPoint",first,x,y,z)))
-                            throw new UserInputException("Не определена точка ребра двутавра.");
-                        return new BeamStock.Vector(x.Value,y.Value,z.Value);
+                        var point=EdgePoint(edge,first);
+                        return new BeamStock.Vector(point[0],point[1],point[2]);
                     }
                     plane.Edges.Add((Point(true),Point(false)));
                 }
                 planes.Add(plane);
             }
-            return BeamStock.Measure(planes,volume);
+            return BeamStock.Measure(planes,volume,kind==BlankKind.Unknown ? BlankKind.Beam : kind);
         }
         catch (Exception ex) when (ex is UserInputException or InvalidCastException ||
             ex is COMException && !AssemblyUnavailableException.Shared(ex)) { return null; }

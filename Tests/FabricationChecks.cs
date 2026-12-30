@@ -399,6 +399,17 @@ internal static partial class Program
         var blank = PlateBlank.Parse("Пластина@/Лист@/120 x 80 S=2")!;
         Check(blank.Fits(80,120,2) && blank.Fits(120,80,2) && !blank.Fits(80,120,3) &&
             !blank.Fits(80,119.99,2), "Profile dimensions must match the structural plate data");
+        int frameReads=0;
+        var side=new PlateBlank.Plane(20, (0,1,0), () =>
+        {
+            frameReads++;
+            return new double[]{1,0,0,0, 0,0,-1,0, 0,1,0,0, 2,3,1,1};
+        });
+        var cap=new PlateBlank.Plane(100, new double[]{1,0,0,0, 0,1,0,0, 0,0,1,0, 1,5,0,1});
+        Check(side.Alignment(cap)==0 && frameReads==0,"Comparing face normals must not load extra placements");
+        var sameFace=side;
+        Check(side.Distance(cap)==2 && sameFace.Project(2,4,1).Z==1 && frameReads==1,
+            "An offset and a projection on the same face use the exact frame once");
         var planes = new List<PlateBlank.Plane>();
         void Pair(int axis, double distance, double area)
         {

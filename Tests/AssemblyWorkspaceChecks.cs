@@ -17,6 +17,64 @@ internal static partial class Program
             entry.Text.StartsWith(prefix,StringComparison.Ordinal)).PerformClick();
     }
 
+    private static void CheckPreviewFrames()
+    {
+        using var host=TestWindow(640,510);
+        using var preview=new AssemblyPreview();
+        host.Controls.Add(preview);
+        host.Show();
+        Application.DoEvents();
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+        object? Field(string name)=>typeof(AssemblyPreview).GetField(name,flags)!.GetValue(preview);
+        var tree=new AssemblyComposition();
+        var root=tree.Add(new ComponentRow{Kind=ComponentKind.Product,Name="Узел"});
+        var other=tree.Add(new ComponentRow{Kind=ComponentKind.Part,Name="Планка",Marking="ТЕСТ.02"},root);
+        var mesh=new PreviewMesh();
+        mesh.Points.AddRange(new[]{System.Numerics.Vector3.Zero,System.Numerics.Vector3.UnitX,System.Numerics.Vector3.UnitY});
+        mesh.Indices.AddRange(new[]{0,1,2});
+        var opposite=new PreviewMesh();
+        opposite.Points.AddRange(new[]{System.Numerics.Vector3.UnitX,System.Numerics.Vector3.One,System.Numerics.Vector3.UnitY});
+        opposite.Indices.AddRange(new[]{0,1,2});
+        var remember=typeof(AssemblyPreview).GetMethod("Remember",flags)!;
+        preview.SetItem(tree,null);
+        remember.Invoke(preview,new object[]{root.Item,mesh});
+        remember.Invoke(preview,new object[]{other.Item,opposite});
+        for (int i=0;i<8;i++)
+        {
+            preview.SetItem(tree,i%2==0 ? root.Item : other.Item);
+            preview.Refresh();
+        }
+        var time=System.Diagnostics.Stopwatch.StartNew();
+        while ((Field("rendering")!=null || Field("frame")==null) && time.ElapsedMilliseconds<7000)
+        {
+            Application.DoEvents();
+            System.Threading.Thread.Sleep(2);
+        }
+        var rect=(Rectangle)typeof(AssemblyPreview).GetProperty("Area",flags)!.GetValue(preview);
+        Check(Field("frameSource")==opposite && Field("frame") is Bitmap bitmap && bitmap.Size==rect.Size,
+            "The final frame must be from the current component");
+        var rotation=(System.Numerics.Matrix4x4)typeof(AssemblyPreview).GetProperty("Rotation",flags)!.GetValue(preview);
+        var size=MeshRenderer.Fit(opposite,rotation);
+        using var expected=MeshRenderer.ScreenFrame(opposite,rect.Size,rotation,size.Pivot,size.Span,
+            System.Numerics.Vector2.Zero,1,InterfaceStyle.Subtle,false,default);
+        int ink=0;
+        for (int y=3;y<rect.Height;y+=13)
+            for (int x=3;x<rect.Width;x+=13)
+            {
+                var actual=((Bitmap)Field("frame")!).GetPixel(x,y);
+                Check(actual==expected.GetPixel(x,y),"Superseded pixels appeared after switching the part");
+                if (actual.ToArgb()!=InterfaceStyle.Subtle.ToArgb()) ink++;
+            }
+        Check(ink>0,"The mesh is visible");
+        preview.SetItem(tree,root.Item);
+        Check(Field("frame")==null,"Clear stale frames before requesting the next one");
+        preview.Refresh();
+        preview.SetItem(null,null);
+        preview.Dispose();
+        Application.DoEvents();
+        Console.WriteLine("PASS: obsolete preview cancellation, selected mesh pixels, clearing and disposal.");
+    }
+
     private static void CheckAssemblyWorkspace()
     {
         const string issue = "Гиб 1 · до кромки 10 мм, минимум 12 мм";
@@ -379,9 +437,9 @@ internal static partial class Program
             !Row(tube).Visible && Row(plate).Visible && Row(flat).Visible,"Sheet parameters only");
         Check(!grid.Columns["rightAngles"].Visible && grid.Columns["angles"].HeaderText=="Углы гиба" &&
             grid.Columns["select"].HeaderText=="Выгрузить","Single bend-annotation selector");
-        void ClickOption(string key)
+        void ClickOption(string key,ComponentNode? position=null)
         {
-            var cell=Row(plate).Cells[key];
+            var cell=Row(position ?? plate).Cells[key];
             grid.CurrentCell=cell;
             var args=new DataGridViewCellMouseEventArgs(cell.ColumnIndex,cell.RowIndex,4,4,
                 new MouseEventArgs(MouseButtons.Left,1,4,4,0));
@@ -547,6 +605,37 @@ internal static partial class Program
             reset.PerformClick();
             Check(search.TextLength == 0 && search.Width == width && !reset.Visible, "Reserve clear button space");
         }
+        var stock=new AssemblyComposition();
+        var product=stock.Add(new ComponentRow { Kind=ComponentKind.Product,Name="Учебная рама" });
+        var profile=stock.Add(new ComponentRow { Kind=ComponentKind.Part,Marking="Т.03",Name="Профиль",
+            Material="Труба 65х35х4;Ст3",TubeFeatures=(2,1) },product);
+        var raw=stock.Add(new ComponentRow { Kind=ComponentKind.Body,Marking="Т.04",Name="Стойка",
+            Material="Труба 45х45х3;Ст3" },product);
+        var angle=stock.Add(new ComponentRow { Kind=ComponentKind.Body,Marking="Т.05",Name="Уголок",
+            Material="Уголок 45х4;Ст3" },product);
+        var channel=stock.Add(new ComponentRow { Kind=ComponentKind.Body,Marking="Т.06",Name="Швеллер",
+            Material="Швеллер 10П;Ст3" },product);
+        tableView.SelectedIndex=0;
+        page.Display(stock);
+        Check(Row(angle).Cells["name"].ToolTipText.StartsWith("Уголок") &&
+            Row(channel).Cells["name"].ToolTipText.StartsWith("Швеллер"),"Structural section captions");
+        page.ChangeParameters(AssemblyPage.ParameterView.Tubes);
+        foreach (int w in new[]{1050,470,1050})
+        {
+            Resize(w);
+            Check(Row(profile).Visible && !Row(angle).Visible && !Row(channel).Visible &&
+                !Row(profile).Cells["chamfers"].ReadOnly && !Row(profile).Cells["threads"].ReadOnly &&
+                Row(raw).Cells["chamfers"].ReadOnly && Row(raw).Cells["threads"].ReadOnly,
+                "Tube operations must be available only on eligible parts");
+        }
+        ClickOption("chamfers",profile);
+        Check(Row(profile).Cells["chamfers"].Value is true && Row(profile).Cells["threads"].Value is false,
+            "Profile chamfers must not enable thread removal");
+        ClickOption("threads",profile);
+        page.ChangeParameters(AssemblyPage.ParameterView.Off);
+        page.ChangeParameters(AssemblyPage.ParameterView.Tubes);
+        Check(Row(profile).Cells["chamfers"].Value is true && Row(profile).Cells["threads"].Value is true,
+            "Profile tube choices must survive switching tabs");
         form.Close();
         Console.WriteLine("PASS: split action, 0/10/100 issues, source state after filter, tab changes and revoke.");
         Console.WriteLine("PASS: compact workspace, split export, sheet/tube groups, marked-only settings, search, DPI and view preferences.");

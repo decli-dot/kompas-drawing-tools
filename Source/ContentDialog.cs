@@ -10,6 +10,8 @@ internal sealed class ContentDialog : Form
     internal ContentDialog(string title, string message, string? action, string? alternative = null,
         string? closeText = null, int? dialogWidth = null)
     {
+        // A multiline Win32 edit control only displays CRLF as a line break.
+        message = message.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", Environment.NewLine);
         int width = dialogWidth ?? (alternative == null ? 465 : 530);
         var measured = TextRenderer.MeasureText(message, Body, new Size(this.Dp(width - 60), int.MaxValue),
             TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);

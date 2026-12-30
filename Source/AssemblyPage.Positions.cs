@@ -9,7 +9,7 @@ namespace KompasDrawingTools;
 
 internal sealed partial class AssemblyPage
 {
-    private static bool SheetOption(ComponentRow r) => r.CanDxf || r.Blank != null && r.BaseDxf;
+    private static bool SheetOption(ComponentRow r) => r.CanDxf || r.NeedsPreparation && r.BaseDxf;
     private bool InGroup(ComponentRow r) => parameterView == ParameterView.Sheets ? SheetOption(r) :
         parameterView != ParameterView.Tubes || r.CanIges;
 

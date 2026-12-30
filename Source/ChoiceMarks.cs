@@ -109,27 +109,39 @@ internal sealed class SquareListView : ListView
         DoubleBuffered = true;
     }
 
-    protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e) => e.DrawDefault = true;
+    protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
+    {
+        if (HeaderStyle != ColumnHeaderStyle.Nonclickable) { e.DrawDefault = true; return; }
+        using var fill = new SolidBrush(Subtle);
+        using var border = new Pen(Border);
+        var cell = e.Bounds;
+        e.Graphics.FillRectangle(fill, cell);
+        e.Graphics.DrawLine(border, cell.Right - 1, cell.Top, cell.Right - 1, cell.Bottom - 1);
+        e.Graphics.DrawLine(border, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
+        cell.Inflate(-this.Dp(6), 0);
+        if (cell.Width > 0) TextRenderer.DrawText(e.Graphics, e.Header.Text, Font, cell, Ink,
+            TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    }
 
     protected override void OnDrawItem(DrawListViewItemEventArgs e) => e.DrawDefault = !CheckBoxes;
 
     protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e)
     {
-        if (!CheckBoxes || e.ColumnIndex != 0) { e.DrawDefault = true; return; }
+        if (!CheckBoxes) { e.DrawDefault = true; return; }
         var cell = e.Bounds;
-        cell.Width = Math.Min(cell.Width, Columns[0].Width);
+        cell.Width = Math.Min(cell.Width, Columns[e.ColumnIndex].Width);
         bool selected = e.Item.Selected && (Focused || !HideSelection);
         Color bg = selected ? SelectedRow : e.Item.BackColor;
         Color ink = selected ? SelectedInk : e.Item.ForeColor;
         using var fill = new SolidBrush(bg);
         e.Graphics.FillRectangle(fill, cell);
-        int gutter = this.Dp(20);
-        ChoiceMarks.Square(e.Graphics, new Rectangle(cell.Left,cell.Top,gutter,cell.Height),
+        int gutter = this.Dp(e.ColumnIndex == 0 ? 20 : 6);
+        if (e.ColumnIndex == 0) ChoiceMarks.Square(e.Graphics, new Rectangle(cell.Left,cell.Top,gutter,cell.Height),
             this.Dp(15),e.Item.Checked,enabled:Enabled, ink:selected ? SelectedInk : (Color?)null);
         cell.X += gutter;
         cell.Width = Math.Max(1,cell.Width - gutter);
         TextRenderer.DrawText(e.Graphics,e.SubItem.Text,e.Item.Font,cell,ink,TextFormatFlags.EndEllipsis |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-        if (Focused && e.Item.Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics,cell,ink,bg);
+        if (e.ColumnIndex == 0 && Focused && e.Item.Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics,cell,ink,bg);
     }
 }

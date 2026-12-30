@@ -7,6 +7,69 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckCollectionDispatch()
+    {
+        var members = new System.Collections.Generic.Dictionary<string,int>();
+        var id = typeof(ITestSolid).GUID;
+        using var raw = ComDispatch.FromRuntimeObject(new TestSolid());
+        using (var first = raw.BindReader(id, members, "BodyId"))
+            Check(first.GetInt("BodyId")==7 && members["BodyId"]==12, "Learn the typed member ID");
+        using (var next = raw.BindReader(id, members, "BodyId"))
+            Check(next.GetInt("BodyId")==7, "A matching default dispatch can be retained");
+        using var other = ComDispatch.FromRuntimeObject(new TestAlternateSolid());
+        Check(other.GetInt("BodyId")==9 && Convert.ToInt32(other.GetById(12,"Other"))==5,
+            "An unrelated default dispatch can use the same member name and a different ID");
+        using (var typed = other.BindReader(id, members, "BodyId"))
+            Check(typed.GetInt("BodyId")==9, "Different member ID requires the typed interface");
+        using (var pair = other.BindReader(id, members, "Visible", "BodyId"))
+            Check(pair.GetInt("BodyId")==9 && pair.GetBool("Visible"), "A matching first member is insufficient");
+        using (var pair = other.BindReader(id, members, "Visible", "BodyId"))
+            Check(pair.GetInt("BodyId")==9, "Check the second member on every dispatch");
+        using (var firstThree = raw.BindReader(id,members,"Visible","State","BodyId"))
+            Check(firstThree.GetInt("State")==1, "Learn three typed members");
+        using (var triple = other.BindReader(id,members,"Visible","State","BodyId"))
+            Check(triple.GetInt("BodyId")==9, "Check all requested members before using the default interface");
+
+        using var source = ComDispatch.FromRuntimeObject(new TestSolids());
+        Check(source.GetObjects("Items").Select(x=>x.GetInt("BodyId")).SequenceEqual(new[]{7,9}),
+            "Typed dispatch array preserves each element and its own interface");
+        Check(ComDispatch.Objects(source.GetObjectsById(1, "Items")).Select(x=>x.GetInt("BodyId")).SequenceEqual(new[]{7,9}) &&
+            ComDispatch.Objects(source.GetObjectsById(3, "One")).Select(x=>x.GetInt("BodyId")).Single()==7 &&
+            !ComDispatch.Objects(source.GetObjectsById(4, "Absent")).Any(),
+            "Typed result bodies by DISPID must preserve order, single dispatch and empty VARIANT");
+        Check(source.GetObjects("One").Select(x=>x.GetInt("BodyId")).Single()==7 &&
+            source.GetObjects("Empty").Count()==0, "Single and empty collections");
+        Check(!source.GetOptionalObjects("Absent").Any() &&
+            source.GetObjects("Variants").Select(x=>x.GetInt("BodyId")).SequenceEqual(new[]{9,7}) &&
+            source.CallObjects("At",1).Select(x=>x.GetInt("BodyId")).Single()==9,
+            "Optional properties, VARIANT arrays and method results");
+        bool emptyRejected=false, failureReported=false;
+        try { _=source.GetObjects("Absent").Any(); }
+        catch (COMException) { emptyRejected=true; }
+        try { _=source.GetOptionalObjects("Broken").Any(); }
+        catch (COMException) { failureReported=true; }
+        Check(emptyRejected && failureReported, "Only an optional empty result can be ignored");
+        var mixed = new object?[] { new TestSolid(), null, new TestAlternateSolid() };
+        Check(ComDispatch.Objects(mixed).Select(x=>x.GetInt("BodyId")).First()==7,
+            "Cleaning up an unvisited empty slot must not mask the result");
+        bool slotRejected=false;
+        try { _=ComDispatch.Objects(mixed).Count(); }
+        catch (COMException) { slotRejected=true; }
+        Check(slotRejected, "Reject an empty VARIANT slot rather than silently omitting a component");
+        using var retained = source.GetObjects("Items").Select(x=>x.Retain()).First();
+        var borrowed = source.GetObjects("Items").First();
+        bool released = false;
+        try { borrowed.GetInt("BodyId"); }
+        catch (ObjectDisposedException) { released = true; }
+        Check(released && retained.GetInt("BodyId")==7 && source.GetObjects("Items").Count()==2,
+            "Early stop releases borrowed references but retained objects remain valid");
+
+        using var missing = ComDispatch.FromRuntimeObject(new DocumentSlots());
+        try { using var wrong = missing.BindReader(id, members, "BodyId"); }
+        catch (COMException ex) when (ex.ErrorCode==unchecked((int)0x80004002)) { return; }
+        throw new Exception("Missing interface must not borrow a collection's member IDs");
+    }
+
     private static void CheckActiveAssembly()
     {
         const string path = @"C:\Models\Main.a3d";
@@ -110,6 +173,7 @@ internal static partial class Program
 
     private static void CheckAssemblyConnection()
     {
+        CheckCollectionDispatch();
         CheckActiveAssembly();
         using var page = new AssemblyPage(autosave: false);
         var preview = PageField<AssemblyPreview>(page, "preview");
@@ -164,6 +228,40 @@ internal static partial class Program
 }
 
 // Exercise the same IDispatch calls as KOMPAS without opening a CAD session.
+[ComVisible(true), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+public interface ITestSolid
+{
+    [DispId(20)] bool Visible { get; }
+    [DispId(21)] int State { get; }
+    [DispId(12)] int BodyId { get; }
+}
+
+[ComVisible(true), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+public interface IAlternateSolid
+{
+    [DispId(20)] bool Visible { get; }
+    [DispId(21)] int State { get; }
+    [DispId(12)] int Other { get; }
+    [DispId(25)] int BodyId { get; }
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None), ComDefaultInterface(typeof(ITestSolid))]
+public sealed class TestSolid : ITestSolid
+{
+    public bool Visible => true;
+    public int State => 1;
+    public int BodyId => 7;
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None), ComDefaultInterface(typeof(IAlternateSolid))]
+public sealed class TestAlternateSolid : IAlternateSolid, ITestSolid
+{
+    public bool Visible => true;
+    public int State => 1;
+    public int Other => 5;
+    public int BodyId => 9;
+}
+
 [ComVisible(true), ClassInterface(ClassInterfaceType.AutoDispatch)]
 public sealed class DocumentSlots
 {
@@ -196,4 +294,28 @@ public sealed class AssemblyReadinessHost
     public bool Active => IsActive;
     public int DocumentType => Type;
     public object? EditObject => Editing ? this : null;
+}
+
+[ComVisible(true), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+public interface ITestSolids
+{
+    [DispId(1)] object[] Items { [return: MarshalAs(UnmanagedType.SafeArray,SafeArraySubType=VarEnum.VT_DISPATCH)] get; }
+    [DispId(2)] object[] Empty { [return: MarshalAs(UnmanagedType.SafeArray,SafeArraySubType=VarEnum.VT_DISPATCH)] get; }
+    [DispId(3)] object One { [return: MarshalAs(UnmanagedType.IDispatch)] get; }
+    [DispId(4)] object? Absent { get; }
+    [DispId(5)] object[] Variants { [return: MarshalAs(UnmanagedType.SafeArray,SafeArraySubType=VarEnum.VT_VARIANT)] get; }
+    [DispId(6)] [return: MarshalAs(UnmanagedType.IDispatch)] object At(int index);
+    [DispId(7)] object Broken { get; }
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None), ComDefaultInterface(typeof(ITestSolids))]
+public sealed class TestSolids : ITestSolids
+{
+    public object[] Items => new object[] { new TestSolid(),new TestAlternateSolid() };
+    public object[] Empty => Array.Empty<object>();
+    public object One => new TestSolid();
+    public object? Absent => null;
+    public object[] Variants => new object[] { new TestAlternateSolid(),new TestSolid() };
+    public object At(int index) => Items[index];
+    public object Broken => throw new COMException("Test failure",unchecked((int)0x80004005));
 }

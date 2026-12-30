@@ -70,6 +70,47 @@ internal sealed class ComDispatch : IDisposable
         return typed;
     }
 
+    // A homogeneous collection can already supply its item's default
+    // interface. For a secondary interface only use this path when every
+    // member the reader needs is listed. Learn IDs from QueryInterface and
+    // check each incoming object, never copy IDs from an unknown dispatch.
+    internal ComDispatch BindReader(Guid id, Dictionary<string, int> members, string member, params string[] others)
+    {
+        bool Matches(string name) => members.TryGetValue(name, out int expected) &&
+            LookupId(name, out int actual) == 0 && actual == expected;
+
+        bool match = Matches(member);
+        foreach (var other in others)
+        {
+            if (!match) break;
+            match = Matches(other);
+        }
+        if (match)
+        {
+            var reader = Retain();
+            reader.memberIds = members;
+            return reader;
+        }
+
+        var typed = QueryInterface(id, members);
+        try
+        {
+            void Learn(string name)
+            {
+                if (!members.ContainsKey(name) && typed.LookupId(name, out int value) == 0)
+                    members.Add(name, value);
+            }
+            Learn(member);
+            foreach (var other in others) Learn(other);
+            return typed;
+        }
+        catch
+        {
+            typed.Dispose();
+            throw;
+        }
+    }
+
     internal object RuntimeObject => Marshal.GetObjectForIUnknown(pointer);
 
     // Marshal supplies a proxy for the calling apartment. Raw interface pointers
@@ -168,6 +209,11 @@ internal sealed class ComDispatch : IDisposable
     // library. Use the documented DISPID on the corresponding dual interface.
     internal object? GetById(int id, string name) => Invoke(id, name, PropertyGet, Array.Empty<object?>());
 
+    // A result may be a single dispatch, an array or empty. The caller
+    // must consume the result once via Objects, even on early return.
+    internal object? GetObjectsById(int id, string name) =>
+        Invoke(id, name, PropertyGet, Array.Empty<object?>(), dispatchArray: true);
+
     internal void SetById(int id, string name, object value) => Invoke(id, name, PropertyPut, new[] { value });
 
     internal object? Call(string name, params object?[] arguments) => Invoke(name, Method, arguments);
@@ -180,13 +226,70 @@ internal sealed class ComDispatch : IDisposable
 
     private object? Invoke(string name, short flags, object?[] arguments) => Invoke(null, name, flags, arguments);
 
-    private object? Invoke(int? knownId, string name, short flags, object?[] arguments)
+    // Only collection readers opt into direct SAFEARRAY handling. The iterator
+    // acquires the result on first use and owns every entry, even on early exit.
+    internal IEnumerable<ComDispatch> GetObjects(string name, params object?[] arguments) =>
+        Collection(name, PropertyGet, arguments, optional: false);
+
+    internal IEnumerable<ComDispatch> GetOptionalObjects(string name, params object?[] arguments) =>
+        Collection(name, PropertyGet, arguments, optional: true);
+
+    internal IEnumerable<ComDispatch> CallObjects(string name, params object?[] arguments) =>
+        Collection(name, Method, arguments, optional: true);
+
+    private IEnumerable<ComDispatch> Collection(string name, short flags, object?[] arguments, bool optional)
+    {
+        var result = Invoke(null, name, flags, arguments, dispatchArray: true);
+        if (result == null && !optional)
+            throw new COMException("КОМПАС вернул пустое свойство " + name + ".");
+        foreach (var item in Objects(result)) yield return item;
+    }
+
+    // KOMPAS returns either one IDispatch or a SAFEARRAY of IDispatch.
+    // Values yielded here are borrowed until the next iteration.
+    internal static IEnumerable<ComDispatch> Objects(object? result)
+    {
+        if (result is ComDispatch single)
+        {
+            using (single) yield return single;
+        }
+        else if (result is ComDispatch[] items)
+        {
+            try
+            {
+                foreach (var item in items) yield return item;
+            }
+            finally { foreach (var item in items) item.Dispose(); }
+        }
+        else if (result is Array objects)
+        {
+            try
+            {
+                foreach (object? value in objects)
+                {
+                    if (value == null) throw new COMException("КОМПАС вернул пустой элемент коллекции.");
+                    using var item = ComDispatch.FromRuntimeObject(value);
+                    yield return item;
+                }
+            }
+            finally
+            {
+                // A VARIANT array may contain an empty slot, including after
+                // a caller stopped early. Still release all remaining RCWs.
+                foreach (object? value in objects)
+                    if (value != null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
+            }
+        }
+    }
+
+    private object? Invoke(int? knownId, string name, short flags, object?[] arguments, bool dispatchArray = false)
     {
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var call = CadActivity.Begin(name, start, arguments);
         try
         {
             int id = knownId ?? MemberId(name);
-            var value = InvokeCore(id, name, flags, arguments);
+            var value = InvokeCore(id, name, flags, arguments, dispatchArray);
             SessionDiagnostics.Com(name, start, null, value == null && flags != PropertyPut);
             return value;
         }
@@ -197,18 +300,23 @@ internal sealed class ComDispatch : IDisposable
         }
     }
 
+    private int LookupId(string name, out int id)
+    {
+        Guid iidNull = Guid.Empty;
+        return VTable<GetIdsOfNamesDelegate>(5)(pointer, ref iidNull, new[] { name }, 1, LocaleId, out id);
+    }
+
     private int MemberId(string name)
     {
         if (memberIds != null && memberIds.TryGetValue(name, out int cached))
             return cached;
-        Guid iidNull = Guid.Empty;
-        int result = VTable<GetIdsOfNamesDelegate>(5)(pointer, ref iidNull, new[] { name }, 1, LocaleId, out int id);
-        CheckResult(result, name);
-        if (memberIds != null) memberIds[name] = id;
+        CheckResult(LookupId(name, out int id), name);
+        // Unbound results get a private cache, scoped to this dispatch only.
+        (memberIds ??= new Dictionary<string, int>())[name] = id;
         return id;
     }
 
-    private object? InvokeCore(int id, string name, short flags, object?[] arguments)
+    private object? InvokeCore(int id, string name, short flags, object?[] arguments, bool dispatchArray)
     {
         Guid iidNull = Guid.Empty;
         var parameters = new DISPPARAMS { cArgs = arguments.Length };
@@ -259,6 +367,9 @@ internal sealed class ComDispatch : IDisposable
                 return new ComDispatch(returned);
             }
 
+            if (dispatchArray && type == (short)(VarEnum.VT_ARRAY | VarEnum.VT_DISPATCH) &&
+                TryReadDispatches(Marshal.ReadIntPtr(output, 8)) is { } items)
+                return items;
             return Marshal.GetObjectForNativeVariant(output);
         }
         finally
@@ -273,6 +384,40 @@ internal sealed class ComDispatch : IDisposable
                 VariantClear(output);
                 Marshal.FreeCoTaskMem(output);
             }
+        }
+    }
+
+    // Avoid constructing an RCW for every face and edge only to turn it
+    // back into IDispatch. SafeArrayGetElement copies (AddRefs) a dispatch.
+    // The original array is still cleared by InvokeCore's VariantClear.
+    private static ComDispatch[]? TryReadDispatches(IntPtr array)
+    {
+        if (array == IntPtr.Zero || SafeArrayGetDim(array) != 1 ||
+            SafeArrayGetElemsize(array) != IntPtr.Size ||
+            SafeArrayGetVartype(array, out var type) < 0 || type != (ushort)VarEnum.VT_DISPATCH ||
+            SafeArrayGetLBound(array, 1, out int lo) < 0 || SafeArrayGetUBound(array, 1, out int hi) < 0)
+            return null;
+
+        long length = (long)hi - lo + 1;
+        if (length < 0 || length > int.MaxValue) return null;
+        var items = new ComDispatch[(int)length];
+        int count = 0;
+        try
+        {
+            while (count < items.Length)
+            {
+                int index = lo + count;
+                CheckResult(SafeArrayGetElement(array, ref index, out var item), "SafeArrayGetElement");
+                if (item == IntPtr.Zero) throw new COMException("КОМПАС вернул пустой элемент коллекции.");
+                items[count] = new ComDispatch(item);
+                count++;
+            }
+            return items;
+        }
+        catch
+        {
+            for (int i = 0; i < count; i++) items[i].Dispose();
+            throw;
         }
     }
 
@@ -368,6 +513,24 @@ internal sealed class ComDispatch : IDisposable
 
     [DllImport("oleaut32.dll")]
     private static extern int GetActiveObject(ref Guid clsid, IntPtr reserved, out IntPtr unknown);
+
+    [DllImport("oleaut32.dll")]
+    private static extern uint SafeArrayGetDim(IntPtr array);
+
+    [DllImport("oleaut32.dll")]
+    private static extern uint SafeArrayGetElemsize(IntPtr array);
+
+    [DllImport("oleaut32.dll")]
+    private static extern int SafeArrayGetVartype(IntPtr array, out ushort type);
+
+    [DllImport("oleaut32.dll")]
+    private static extern int SafeArrayGetLBound(IntPtr array, uint dimension, out int bound);
+
+    [DllImport("oleaut32.dll")]
+    private static extern int SafeArrayGetUBound(IntPtr array, uint dimension, out int bound);
+
+    [DllImport("oleaut32.dll")]
+    private static extern int SafeArrayGetElement(IntPtr array, ref int index, out IntPtr element);
 
     [DllImport("oleaut32.dll")]
     private static extern void VariantInit(IntPtr variant);

@@ -117,7 +117,7 @@ internal sealed partial class AssemblyPage
                 link.BackColor = active ? SelectedRow : Color.Transparent;
                 link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor =
                     active && SystemInformation.HighContrast ? SelectedInk : IssueColor(level);
-                hints.SetToolTip(link,title + " · " + action);
+                hints.SetToolTip(link,title + " · " + action + (n>0 ? "\nF8 · следующая позиция, Shift+F8 · предыдущая" : ""));
             }
             // Editing a position can remove the last issue while the filter is still on.
             link.Enabled = link.TabStop = n > 0 || active;
@@ -131,6 +131,55 @@ internal sealed partial class AssemblyPage
             showCounts = show;
             resizeTools();
         }
+    }
+
+    private void MoveToIssue(bool previous)
+    {
+        if (Busy || composition==null) return;
+        if (InReports) SwitchReport(ReportTab.Details);
+        if (expandedPreview) preview.ToggleExpand();
+        table.EndEdit();
+        var seen=new HashSet<ComponentRow>();
+        var rows=(filtering ? matches : RowsInTable).Where(r=>
+        {
+            var item=Node(r).Item;
+            return partIssues.ContainsKey(item) && MatchesIssues(item) && seen.Add(item);
+        }).ToArray();
+        if (rows.Length==0)
+        {
+            if (Summary && !filtering && partIssues.ContainsKey(composition.Product))
+            {
+                onlyIssues.Checked=true;
+                if (table.CurrentRow!=null) table.Focus();
+                return;
+            }
+            Message(filtering ? "В текущей выборке нет позиций с замечаниями." : "В списке нет позиций с замечаниями.");
+            return;
+        }
+
+        // Follow the displayed order. Repeated occurrences share one set
+        // of findings. An active filter must continue to limit navigation.
+        int current=table.CurrentRow?.Index ?? (previous ? table.Rows.Count : -1);
+        int index=table.CurrentRow?.Tag is ComponentNode active ?
+            Array.FindIndex(rows,r=>Node(r).Item==active.Item) : -1;
+        if (index>=0) index=(index+(previous ? -1 : 1)+rows.Length)%rows.Length;
+        else
+        {
+            index=previous ? Array.FindLastIndex(rows,r=>r.Index<current) : Array.FindIndex(rows,r=>r.Index>current);
+            if (index<0) index=previous ? rows.Length-1 : 0;
+        }
+        var row=rows[index];
+        var node=Node(row);
+        if (!row.Visible && !filtering)
+        {
+            for (var parent=node.Parent;parent!=null;parent=parent.Parent) collapsed.Remove(parent);
+            UpdateTree();
+        }
+        if (!row.Visible) return;
+        table.GoToPosition(row);
+        table.Focus();
+        var finding=partIssues[node.Item].First(i=>!issueFilter.HasValue || i.Level==issueFilter);
+        Message($"Позиция с замечаниями {index+1} из {rows.Length} · {finding.Description}");
     }
 
     private void ToggleIssueFilter(IssueLevel level)
@@ -158,7 +207,13 @@ internal sealed partial class AssemblyPage
             table.Rows.Remove(rows[0]);
             rowsByItem.Remove(data.Product);
         }
-        else if (include) AddNode(data.Root);
+        else if (include)
+        {
+            var row=CreateRow(data.Root);
+            table.Rows.Add(row);
+            FormatNode(row);
+            FitColumns("mark","qty");
+        }
     }
 
     private void RefreshChecks()
@@ -215,7 +270,7 @@ internal sealed partial class AssemblyPage
             item.CanDxf || item.CanIges ? production.Naming.Stem(item) + (item.CanDxf ? ".dxf" : ".igs") : item.BlankHint;
         if (sizeErrors.TryGetValue(item,out var sizeError)) row.Cells["size"].ToolTipText = sizeError;
         else if (item.Flange != null) row.Cells["size"].ToolTipText = item.Flange.Summary(Checked(item,"allowance"));
-        else if (item.Blank != null && item.PrepareBlank) row.Cells["size"].ToolTipText = item.Blank.Description;
+        else if (item.NeedsPreparation && item.PrepareBlank) row.Cells["size"].ToolTipText = item.PreparationNote;
     }
 
     private void RefreshPartCheck(ComponentRow item)
@@ -276,7 +331,7 @@ internal sealed partial class AssemblyPage
         if (ReviewOnly)
         {
             var item=composition.Product;
-            Message(item.Manual?.Description ?? (ManualStock.Available(item)
+            Message(item.NeedsPreparation && item.BaseDxf ? item.BlankHint : item.Manual?.Description ?? (ManualStock.Available(item)
                 ? "Способ поставки · Раскрой → Выбрать заготовку…" : "Для этой детали нет DXF или IGES."));
             return;
         }

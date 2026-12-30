@@ -86,7 +86,7 @@ internal static partial class ProductionDialog
             all.Enabled=items.Count>0;
             heading.Text=items.Count==0 ? "Заготовок нет · выберите комплектующие" :
                 !all.Checked && metal==0 ? $"В отборе нет металла · можно добавить позиций {items.Count}" :
-                all.Checked ? $"Все заготовки · позиций {items.Count}" : $"Лист, трубы, двутавры и круг · позиций {metal}";
+                all.Checked ? $"Все заготовки · позиций {items.Count}" : $"Лист, трубы, профили и круг · позиций {metal}";
             apply.Enabled=(all.Checked ? items.Count : metal)>0 || preview.Rows.Count>0;
             if (preview.Rows.Count==0)
                 preview.Rows.Add(selected.HasSupplies ? "В выбранных разделах нет позиций" : "Выберите разделы комплектующих");

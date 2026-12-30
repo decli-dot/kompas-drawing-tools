@@ -197,7 +197,7 @@ internal static class SupportLabels
             if ((audit != null || labels.Contains(start)) && length > 6 && data[pos] == 0x78 &&
                 (0x7800 + data[pos + 1]) % 31 == 0)
             {
-                var plain = Inflate(data, pos, length, ref limit);
+                var plain = SupportModelArchive.Inflate(data, pos, length, ref limit, token);
                 if (plain != null)
                 {
                     int count = audit == null ? Restore(plain, labels[start]) : Mask(plain, start, file, audit, aliases);
@@ -206,7 +206,7 @@ internal static class SupportLabels
                         changed += count;
                         replacement = Compress(plain, page - start);
                         int check = plain.Length;
-                        var back = Inflate(replacement, 0, replacement.Length, ref check);
+                        var back = SupportModelArchive.Inflate(replacement, 0, replacement.Length, ref check, token);
                         if (back == null || !back.SequenceEqual(plain)) throw Invalid();
                     }
                 }
@@ -228,26 +228,6 @@ internal static class SupportLabels
         data = target.ToArray();
         BitConverter.GetBytes(data.Length - 2).CopyTo(info, 24);
         return true;
-    }
-
-    private static byte[]? Inflate(byte[] data, int offset, int length, ref int limit)
-    {
-        var decoder = new Inflater();
-        decoder.SetInput(data, offset, length);
-        using var result = new MemoryStream();
-        byte[] buffer = new byte[8192];
-        try
-        {
-            while (!decoder.IsFinished)
-            {
-                int n = decoder.Inflate(buffer);
-                if (n == 0) break;
-                if ((limit -= n) < 0) throw Invalid();
-                result.Write(buffer, 0, n);
-            }
-        }
-        catch (ICSharpCode.SharpZipLib.SharpZipBaseException) { return null; }
-        return decoder.IsFinished && decoder.TotalIn == length ? result.ToArray() : null;
     }
 
     private static byte[] Compress(byte[] value, int pages)

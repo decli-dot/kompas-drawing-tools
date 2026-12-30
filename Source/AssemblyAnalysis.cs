@@ -97,7 +97,7 @@ internal sealed class AssemblyAnalysis
             if (row.DensityIssue!="") Add("Масса",row.DensityIssue);
             if (measurements != null && measurements.TryGetValue(row,out var measure)) Add("Габариты",measure);
             if (row.FeatureProblem!="") Add("IGES",row.FeatureProblem);
-            if (row.Blank!=null && !row.PrepareBlank) Add("Настройки",row.BlankHint);
+            if (row.NeedsPreparation && !row.PrepareBlank) Add("Настройки",row.BlankHint);
             var item=new ProductionItem(row);
             foreach (string issue in item.Issues) Add("Состав",issue);
             foreach (var issue in row.SheetIssues) Add("Развёртка · "+issue.Caption,issue.Text);
@@ -133,6 +133,7 @@ internal sealed class AssemblyAnalysis
             if (flags.HasFlag(ExportOptions.RemoveChamfers)) modes.Add("без фасок");
             if (row.Flange!=null) modes.Add(flags.HasFlag(ExportOptions.Allowance) ? "с припусками" : "без припусков");
             if (flags.HasFlag(ExportOptions.MaxThickness)) modes.Add("макс. S");
+            if ((flags&ExportOptions.Preform)!=0) modes.Add(row.PreformMode);
             if (flags.HasFlag(ExportOptions.RemoveThreads)) modes.Add("без резьб");
             if (flags.HasFlag(ExportOptions.Mark)) modes.Add("маркировка");
             if (flags.HasFlag(ExportOptions.BendAngles))
@@ -149,8 +150,8 @@ internal sealed class AssemblyAnalysis
                 details.AppendLine($"  {Clean(row.Spec.Stock)}{mm} · {embodiment} · " +
                     (row.CanDxf ? "DXF" : row.CanIges ? "IGES" : "без выгрузки") +
                     (modes.Count>0 ? " · "+string.Join(", ",modes) : ""));
-                if (row.Blank!=null && row.PrepareBlank) details.AppendLine("  "+row.Blank.Description);
-                if (row.RoundPart) details.AppendLine($"  Операций фаски {row.TubeFeatures.Chamfers} · резьб {row.TubeFeatures.Threads}");
+                if (row.NeedsPreparation && row.PrepareBlank) details.AppendLine("  "+row.PreparationNote);
+                if (row.TubePart) details.AppendLine($"  Операций фаски {row.TubeFeatures.Chamfers} · резьб {row.TubeFeatures.Threads}");
             }
             foreach (var issue in issues) details.AppendLine($"  {issue.Value} · {issue.Key}");
             if (row.MissingLink) details.AppendLine("  Проверьте «Восстановить связи…» и перечитайте состав.");

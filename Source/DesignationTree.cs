@@ -490,48 +490,36 @@ internal sealed class DesignationTree : WorkshopGrid
             if (kind == BlankKind.Unknown && (profile("ПК-") || profile("ПП-") || profile("Труба профильная")))
                 kind = BlankKind.ProfileTube;
             if (kind == BlankKind.Unknown && profile("Труба")) kind = BlankKind.RoundTube;
-            if (kind == BlankKind.Unknown && !(profile("Уголок") || profile("Двутавр") || profile("Швеллер")))
-                kind = BlankKind.Part;
-            if (kind != BlankKind.Unknown) { BlankIcons.Draw(g, kind, area, bg, false); return; }
+            if (kind == BlankKind.Unknown)
+                kind=profile("Уголок") ? BlankKind.Angle : profile("Швеллер") ? BlankKind.Channel :
+                    profile("Двутавр") ? BlankKind.Beam : BlankKind.Part;
+            BlankIcons.Draw(g,kind,area,bg,false);
+            return;
         }
         var state = g.Save();
         g.TranslateTransform(area.X, area.Y);
         g.ScaleTransform(area.Width / 24f, area.Height / 24f);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Color edge = item.Assembly ? Blue : item.Body ? Warning : Positive;
+        Color edge = item.Assembly ? Blue : Positive;
         using var pen = new Pen(edge, 1.5f) { LineJoin = LineJoin.Round };
         using var top = new SolidBrush(Blend(bg, edge, .17f));
         using var side = new SolidBrush(Blend(bg, edge, .56f));
-        if (item.Body)
+        int y = item.Assembly ? 3 : 0;
+        Point[] face = { new(2,12), new(14-y,5+y), new(22,9+y), new(10+y,17) };
+        Point[] wall = { face[0],face[3],face[2],new(22,13+y),new(10+y,21),new(2,16) };
+        g.FillPolygon(side, wall); g.DrawPolygon(pen, wall);
+        g.FillPolygon(top, face); g.DrawPolygon(pen, face);
+        g.DrawLine(pen, 10+y,17,10+y,21);
+        if (item.Assembly)
         {
-            Point[] section = profile("Швеллер") ?
-                new Point[] { new(4,3),new(20,3),new(20,6),new(8,6),new(8,18),new(20,18),new(20,21),new(4,21) } :
-                profile("Двутавр") ?
-                new Point[] { new(3,3),new(21,3),new(21,6),new(14,6),new(14,18),new(21,18),new(21,21),new(3,21),
-                    new(3,18),new(10,18),new(10,6),new(3,6) } :
-                new Point[] { new(4,3),new(8,3),new(8,17),new(21,17),new(21,21),new(4,21) };
-            g.FillPolygon(side, section);
-            g.DrawPolygon(pen, section);
+            using var ring = new SolidBrush(Color.FromArgb(255,193,91));
+            using var outline = new Pen(Color.FromArgb(140,76,10), 1.25f);
+            g.FillEllipse(ring, 6,6,12,7); g.DrawEllipse(outline, 6,6,12,7);
+            g.FillRectangle(ring, 6,5,12,5);
+            g.DrawLine(outline,6,5,6,10); g.DrawLine(outline,18,5,18,10);
+            g.FillEllipse(ring,6,2,12,7); g.DrawEllipse(outline,6,2,12,7); g.DrawEllipse(outline,10,4,4,3);
         }
-        else
-        {
-            int y = item.Assembly ? 3 : 0;
-            Point[] face = { new(2,12), new(14-y,5+y), new(22,9+y), new(10+y,17) };
-            Point[] wall = { face[0],face[3],face[2],new(22,13+y),new(10+y,21),new(2,16) };
-            g.FillPolygon(side, wall); g.DrawPolygon(pen, wall);
-            g.FillPolygon(top, face); g.DrawPolygon(pen, face);
-            g.DrawLine(pen, 10+y,17,10+y,21);
-            if (item.Assembly)
-            {
-                using var ring = new SolidBrush(Color.FromArgb(255,193,91));
-                using var outline = new Pen(Color.FromArgb(140,76,10), 1.25f);
-                g.FillEllipse(ring, 6,6,12,7); g.DrawEllipse(outline, 6,6,12,7);
-                g.FillRectangle(ring, 6,5,12,5);
-                g.DrawLine(outline,6,5,6,10); g.DrawLine(outline,18,5,18,10);
-                g.FillEllipse(ring,6,2,12,7); g.DrawEllipse(outline,6,2,12,7); g.DrawEllipse(outline,10,4,4,3);
-            }
-            else g.DrawEllipse(pen,11,8,6,4);
-        }
+        else g.DrawEllipse(pen,11,8,6,4);
         g.Restore(state);
     }
 }

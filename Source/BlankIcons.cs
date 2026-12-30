@@ -17,6 +17,8 @@ internal static class BlankIcons
         BlankKind.ProfileTube=>"Профильная труба",
         BlankKind.RoundTube=>"Круглая труба",
         BlankKind.Beam=>"Двутавр",
+        BlankKind.Angle=>"Уголок",
+        BlankKind.Channel=>"Швеллер",
         BlankKind.RoundBar=>"Круг",
         BlankKind.Shell=>"Обечайка",
         BlankKind.Billet=>"Изделие-заготовка",
@@ -46,7 +48,7 @@ internal static class BlankIcons
         Color ink=SystemInformation.HighContrast ? (selected ? SelectedInk : Ink) : kind switch
         {
             BlankKind.BentSheet or BlankKind.Insulation => Warning,
-            BlankKind.ProfileTube or BlankKind.Hose or BlankKind.Beam => Positive,
+            BlankKind.ProfileTube or BlankKind.Hose or BlankKind.Beam or BlankKind.Angle or BlankKind.Channel => Positive,
             BlankKind.RoundTube or BlankKind.Elbow or BlankKind.Tee or BlankKind.Coupling
                 or BlankKind.Pump or BlankKind.Camlock => Tube,
             BlankKind.RoundBar or BlankKind.Bolt or BlankKind.Rivet or BlankKind.Washer or BlankKind.Nut => Violet,
@@ -348,6 +350,20 @@ internal static class BlankIcons
                         g.FillPath(face,end);
                         g.DrawPath(edge,end);
                     }
+                    break;
+                case BlankKind.Angle:
+                case BlankKind.Channel:
+                    Facet(wall,new(2,9),new(12,3),new(16,3),new(16,18),new(30,18),new(30,22),new(20,28),new(2,28));
+                    g.DrawLine(edge,6,9,16,3);
+                    g.DrawLine(edge,6,24,16,18);
+                    g.DrawLine(edge,20,24,30,18);
+                    if (kind==BlankKind.Channel)
+                    {
+                        Facet(wall,new(2,9),new(12,3),new(30,3),new(30,7),new(20,13),new(2,13));
+                        g.DrawLine(edge,20,9,30,3);
+                        Facet(face,new(2,9),new(20,9),new(20,13),new(6,13),new(6,24),new(20,24),new(20,28),new(2,28));
+                    }
+                    else Facet(face,new(2,9),new(6,9),new(6,24),new(20,24),new(20,28),new(2,28));
                     break;
                 case BlankKind.Beam:
                     Facet(wall,new(2,9),new(12,3),new(30,3),new(30,7),new(23,7),new(23,18),new(30,18),

@@ -28,11 +28,17 @@ internal sealed partial class AssemblyPage
         if (Busy) return;
         table.EndEdit();
         var menu = PrepareMenu();
-        void ActionItem(string text, Action action, bool active = false, bool enabled = true, Symbol icon = Symbol.None)
+        void ActionItem(string text, Action action, bool active = false, bool enabled = true, Symbol icon = Symbol.None, string shortcut = "")
         {
-            var command = new ToolStripMenuItem(text) { Checked = active, Enabled = enabled, Tag = icon };
+            var command = new ToolStripMenuItem(text) { Checked = active, Enabled = enabled, Tag = icon,
+                ShortcutKeyDisplayString = shortcut };
             command.Click += (_,_) => { if (!Busy) action(); };
             menu.Items.Add(command);
+        }
+        void CheckNetworkLinks()
+        {
+            using var dialog = new NetworkLinksDialog(composition);
+            dialog.ShowDialog(this);
         }
         string scope = selected.Count == 0 ? (composition?.StandalonePart == true ? "деталь" : "вся сборка") : "выбрано " + selected.Count;
         if (source == open)
@@ -61,9 +67,10 @@ internal sealed partial class AssemblyPage
                 if (composition!=null && (!composition.StandalonePart || composition.Product.FileTime!=default))
                     ActionItem("Прочитать сохранённую версию…",ReadSavedVersion);
             }
+            menu.Items.Add(new ToolStripSeparator());
+            ActionItem("Проверить сетевые ссылки…", CheckNetworkLinks, icon: Symbol.Link);
             if (composition is { StandalonePart: false })
             {
-                menu.Items.Add(new ToolStripSeparator());
                 if (!FromDisk) ActionItem("Восстановить связи…", FindLinks);
                 ActionItem("Сверить спецификации A3D и CDW…", CompareSpecifications);
                 ActionItem("Замены по спецификации…",ChooseAlternatives,composition?.Omitted.Length>0);
@@ -81,11 +88,14 @@ internal sealed partial class AssemblyPage
         else if (source == inspect)
         {
             ActionItem("Проверить изделие", () => Review());
+            ActionItem("Проверить сетевые ссылки…", CheckNetworkLinks, icon: Symbol.Link);
             if (!FromDisk && composition is { } data)
                 foreach (var node in data.UniqueComponents.Append(data.Root).Where(data.AllowsRebuild))
                     ActionItem("Перестроить сборку "+node.Item.ExportMarking+"…",()=>OfferRebuild(data,node));
             ActionItem("Проверить и сообщить об ошибке…",()=>Review(offerReport:true));
             ActionItem("Только с замечаниями", () => onlyIssues.Checked = !onlyIssues.Checked, onlyIssues.Checked);
+            ActionItem("Следующая позиция с замечаниями",()=>MoveToIssue(false),enabled:partIssues.Count>0,shortcut:"F8");
+            ActionItem("Предыдущая позиция с замечаниями",()=>MoveToIssue(true),enabled:partIssues.Count>0,shortcut:"Shift+F8");
             ActionItem("Отчёт о проверке · PDF", () => Review(new ProductionOptions { Report = true }));
         }
         else if (source == productionMenu)
@@ -474,7 +484,7 @@ internal sealed partial class AssemblyPage
             // Include unavailable leaf sheets in a full preview so that
             // the user can see which blanks could not be placed.
             options = options.Where(p => (selected.Count == 0 || selected.Contains(p.Key)) &&
-                (p.Key.CanDxf || parameters.Workbook && (p.Key.CanIges || p.Key.CuttingTube!=null || p.Key.Spec.Beam || p.Key.Manual!=null) ||
+                (p.Key.CanDxf || parameters.Workbook && (p.Key.CanIges || p.Key.CuttingTube!=null || p.Key.Spec.Structural || p.Key.Manual!=null) ||
                  previewLayout && !parameters.Subset && p.Key.IsItem && p.Key.Spec.Sheet))
                 .ToDictionary(p=>p.Key,p=>p.Value);
             if (options.Count == 0) { Message(previewLayout ? "Нет листовых деталей для предпросмотра." :

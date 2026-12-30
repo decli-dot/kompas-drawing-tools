@@ -113,7 +113,16 @@ internal static partial class Program
         Check(Refresh() == 1 && Refresh() == 0 && server.Body.Contains(ticket.Key) && !server.Body.Contains("Описание"), "Status retrieval and deduplication");
         var saved = store.All().Single(i => i.Hash == ticket.Hash);
         Check(saved.Number == "KDT-0111" && saved.Unread && saved.NeedsUpdate, "Persistent released state and notification");
-        store.MarkRead(saved);
+        // A reader without delete sharing can hold an otherwise valid
+        // ticket briefly. It must remain readable and be replaced intact.
+        using (var reader=File.Open(Path.Combine(directory,ticket.Hash+".ticket"),FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            var release=new Thread(()=>{ Thread.Sleep(55); reader.Dispose(); });
+            release.Start();
+            try { store.MarkRead(saved); }
+            finally { release.Join(); }
+        }
+        Check(!store.All().Single(i=>i.Hash==ticket.Hash).Unread,"Retry ticket replacement after a temporary lock");
         var more = Guid.NewGuid().ToString("N");
         store.Record(ticket, more, "Новые данные", "Черновик", true);
         store.Record(ticket, more, "Новые данные", "Ждёт регистрации", true);

@@ -63,6 +63,10 @@ internal static partial class Program
         Expect(End(0,0,0,30,true),End(1542.7,.3,.4,30,true),1555,true);
         Expect(End(0,0,0,30,true),End(12,0,0,30,true),12,false);
         var flat=End(0,0,0,30);
+        Check(flat.SquareCenter(tube.Spec) is { } center &&
+            center.Zip(new[]{-120000d,0,120000},(p,q)=>Math.Abs(p-q)<1e-6).All(equal=>equal) &&
+            End(0,.15,0,30).SquareCenter(tube.Spec)==null,
+            "Only a complete square cut identifies the centre of the guide");
         var sides=new List<double>{50,50,30,30,44,44,24,24}.Select(w=>w*500).ToList();
         var corners=new List<(double,double)>();
         string? Identity(ProfileTubeEnd last,double volume=444*500e-9) =>
@@ -88,6 +92,16 @@ internal static partial class Program
             ProfileTubeEnd.Measure(new ProductMaterial("Труба 50х30х4"),new[]{flat,End(500,0,0,30)}).Length==null &&
             StockChecks.LengthIssue(tube,null).Contains(StockChecks.UnverifiedLength),
             "An incomplete end, wrong wall, wrong section or ambiguous caps cannot confirm a length");
+        u=new[]{1d,0,0}; v=new[]{0d,1,0}; axis=new[]{0d,0,1};
+        var fork=End(0,0,0,30,true);
+        ProfileTubeEnd Land(double z)=>new(Plane(axis,0,0,z),110);
+        var tips=new[]{Land(540),Land(540),Land(486)};
+        Check(fork.SplitLength(tube.Spec,(50,30,540),tips)==540 &&
+            fork.SplitLength(tube.Spec,(50,30,542),tips)==null &&
+            fork.SplitLength(tube.Spec,(50,40,540),tips)==null &&
+            fork.SplitLength(tube.Spec,(50,30,540),tips.Skip(1).ToArray())==null &&
+            End(0,.1,0,30).SplitLength(tube.Spec,(50,30,540),tips)==null,
+            "A split end needs matching transverse extents and two lands at the opposite axial limit");
     }
 
     private static void CheckManufacturing(string folder)
@@ -96,8 +110,22 @@ internal static partial class Program
         var axis=new[]{.6,.8,0};
         KompasAssembly.CylinderSkin SkinAt(double radius,double t,double length,int sign=1)=>
             new(radius,new[]{.6*t,.8*t,0},new[]{.6*sign,.8*sign,0},length);
+        var shellPair=new[]{SkinAt(120,0,200),SkinAt(117,200,200,-1)};
+        KompasAssembly.CylinderSkin Bore(double x,double y)=>new(8,new[]{x,y,117},new[]{0d,0,1},4);
+        Check(KompasAssembly.PlainShell(shellPair,234,3) && !KompasAssembly.PlainShell(shellPair,234,4) &&
+            shellPair[1].CrossDrilled(Bore(60,80)) && !shellPair[1].CrossDrilled(Bore(60,81)) &&
+            !shellPair[1].CrossDrilled(Bore(3,4)) && !shellPair[1].CrossDrilled(SkinAt(10,0,100)),
+            "Defer only a radial bore within both ends of the matched rolled shell");
         var walls=new List<KompasAssembly.CylinderSkin>{SkinAt(38,1,45.229),SkinAt(34.5,48,48,-1)};
         Check(KompasAssembly.AxialTubeLength(walls,76,3.5)==48,"Bevel on a tilted 48 mm tube");
+        Check(KompasAssembly.AxialTubeLength(walls,76,3.5,fullWalls:true)==null,
+            "A shortened local patch cannot establish the length of an unnamed slotted tube");
+        var slot=new List<KompasAssembly.CylinderSkin>{SkinAt(38,0,310),SkinAt(34.5,310,310,-1)};
+        Check(KompasAssembly.AxialTubeLength(slot,76,3.5,fullWalls:true)==310,
+            "A longitudinal slot preserves the full span of both coaxial skins");
+        slot.Add(SkinAt(38,410,310));
+        Check(KompasAssembly.AxialTubeLength(slot,76,3.5,fullWalls:true)==null,
+            "Extra disconnected cylinders invalidate a slotted tube");
         walls[0]=SkinAt(30.15,1,66);
         walls[1]=SkinAt(27.15,0,70);
         Check(KompasAssembly.AxialTubeLength(walls,60.3,3)==70,"Chamfered 70 mm tube");

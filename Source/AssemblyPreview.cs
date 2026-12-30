@@ -36,6 +36,9 @@ internal sealed partial class AssemblyPreview : Control
     private ComponentRow? item;
     private CancellationTokenSource? request;
     private Bitmap? frame;
+    private PreviewMesh? frameSource;
+    private CancellationTokenSource? rendering;
+    private bool frameNeeded=true, renderingMotion;
     private PreviewMesh? mesh;
     private string note = "";
     private bool paused, attempted, moving, expanded;
@@ -135,7 +138,11 @@ internal sealed partial class AssemblyPreview : Control
         };
         VisibleChanged += (_, _) =>
         {
-            if (!Visible) Cancel();
+            if (!Visible)
+            {
+                Cancel();
+                CancelFrame();
+            }
             Schedule();
         };
         LocateButtons();
@@ -144,7 +151,7 @@ internal sealed partial class AssemblyPreview : Control
     internal void SetItem(AssemblyComposition? source, ComponentRow? component, ExportOptions options = ExportOptions.None)
     {
         options &= SheetGeometryCache.ProjectionFlags | ExportOptions.Tube;
-        if (item == component && source == tree && !(component?.Blank!=null && sheetOptions!=options))
+        if (item == component && source == tree && !(component?.NeedsPreparation==true && sheetOptions!=options))
         {
             if (sheetOptions != options)
             {
@@ -208,8 +215,17 @@ internal sealed partial class AssemblyPreview : Control
         Cursor = Ready ? Flat && tool != Instrument.None ? Cursors.Cross : Cursors.Hand : Cursors.Default;
         if (!paused && Visible && item != null && !Ready && !attempted && request == null)
         {
-            waiting ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            delay.Start();
+            // A sample tree has no live document. A COM lookup here could block
+            // the next read on the shared STA behind an unrelated editor.
+            if (tree == null || tree.Reference == 0) note = "Откройте модель в КОМПАСе.";
+            else
+            {
+                waiting ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                // A 3D lookup can be cancelled during traversal. Leave a
+                // longer pause before starting a private DXF or IGES copy.
+                delay.Interval=Flat || TubeMode!=0 ? 130 : 85;
+                delay.Start();
+            }
         }
         Invalidate();
     }
@@ -352,9 +368,67 @@ internal sealed partial class AssemblyPreview : Control
             settle.Stop();
             settle.Start();
         }
-        frame?.Dispose();
-        frame = null;
+        frameNeeded=true;
+        // Keep one moving frame in flight. Replacing it for every mouse
+        // event would starve the viewer until the user stopped dragging.
+        if (!fast || !renderingMotion || frameSource!=mesh || Flat) CancelFrame();
+        if (frameSource!=mesh || Flat)
+        {
+            frame?.Dispose();
+            frame=null;
+            frameSource=null;
+        }
         Invalidate();
+    }
+
+    private void CancelFrame()
+    {
+        if (rendering==null) return;
+        rendering.Cancel();
+        frameNeeded=true;
+    }
+
+    // Only immutable triangle data and a snapshot of the view leave the UI.
+    // Never dispatch drawing to the STA used by the CAD model and export.
+    private async void RenderFrame(PreviewMesh source,Size size)
+    {
+        if (!Visible || IsDisposed || Disposing) return;
+        frameNeeded=false;
+        frameSource=source;
+        var rotation=Rotation;
+        var center=pivot;
+        var extent=span;
+        var offset=pan;
+        float factor=zoom;
+        var paper=Subtle;
+        bool motion=renderingMotion=moving;
+        using var job=rendering=new CancellationTokenSource();
+        try
+        {
+            var next=await Task.Run(()=>MeshRenderer.ScreenFrame(source,size,rotation,center,extent,
+                offset,factor,paper,motion,job.Token),job.Token);
+            if (job.IsCancellationRequested || IsDisposed || Disposing || Flat || source!=mesh)
+            {
+                next.Dispose();
+                return;
+            }
+            frame?.Dispose();
+            frame=next;
+        }
+        catch (OperationCanceledException) when (job.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is OutOfMemoryException or ArgumentException or System.Runtime.InteropServices.ExternalException)
+        {
+            if (!job.IsCancellationRequested)
+            {
+                frame?.Dispose();
+                frame=null;
+            }
+        }
+        finally
+        {
+            rendering=null;
+            if (!IsDisposed && !Disposing && Visible) Invalidate();
+        }
     }
 
     private void LocateButtons()
@@ -496,9 +570,20 @@ internal sealed partial class AssemblyPreview : Control
         }
         else if (!Flat && mesh != null)
         {
-            frame ??= MeshRenderer.Draw(mesh, area.Size, Rotation, pivot, span, pan, zoom, Subtle, moving);
-            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-            g.DrawImage(frame, area);
+            if (frameNeeded && rendering==null) RenderFrame(mesh,area.Size);
+            if (frame!=null)
+            {
+                if (frame.Size==area.Size) g.DrawImageUnscaled(frame,area.Location);
+                else
+                {
+                    // Preserve the aspect ratio while the window is being resized.
+                    float fitScale=Math.Min((float)area.Width/frame.Width,(float)area.Height/frame.Height);
+                    float w=frame.Width*fitScale,h=frame.Height*fitScale;
+                    g.DrawImage(frame,area.X+(area.Width-w)/2,area.Y+(area.Height-h)/2,w,h);
+                }
+            }
+            else CaptionAt(rendering!=null ? "Отрисовка 3D…" : "Не удалось отобразить модель. Повторите попытку двойным щелчком.",
+                Small,Muted,area.Y,area.Height);
             if (Height >= Px(260))
                 CaptionAt(TubeCaption, Small, TubeMode == 2 || HasTubeSizes && tubePicture!.Warnings.Count>0 ?
                     Warning : Muted, area.Bottom, TubeTextHeight);
@@ -512,11 +597,14 @@ internal sealed partial class AssemblyPreview : Control
         if (disposing)
         {
             Cancel();
+            CancelFrame();
             Worker.Dispose();
             fitHint.Dispose();
             delay.Dispose();
             settle.Dispose();
             frame?.Dispose();
+            frame=null;
+            frameSource=null;
             cache.Clear();
             recent.Clear();
         }

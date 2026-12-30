@@ -15,7 +15,7 @@ internal sealed partial class SheetEdits
     private readonly (StockGroup Group,Board Original)[] sheets;
     // Keep a separate history per cutting profile. Marking and bend labels
     // can be regenerated without changing any placement.
-    private const ExportOptions ShapeOptions = ExportOptions.Allowance | ExportOptions.MaxThickness | ExportOptions.RemoveChamfers;
+    private const ExportOptions ShapeOptions = ExportOptions.Allowance | ExportOptions.SheetPreparation;
     private readonly HashSet<(ComponentRow Row, ExportOptions Shape, string? Choice)> rows;
 
     private static IEnumerable<(ComponentRow Row, ExportOptions Shape, string? Choice)> Blanks(IEnumerable<ProductionItem> items) =>

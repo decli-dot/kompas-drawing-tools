@@ -81,6 +81,8 @@ internal sealed class ProductionItem
                 Row.Material=="" ? "Материал не задан" :
                 Row.Turned is { } part && ManualStock.Available(Row)
                     ? part.Limits+". Выберите заготовку с припуском или готовую деталь в меню «Раскрой»" :
+                ManualStock.Available(Row) && ManualStock.ReadyOnly(Row)
+                    ? Row.StockReason+". Если деталь поступает целиком, выберите «Готовая деталь» в меню «Раскрой»" :
                 Row.StockReason!="" ? Row.StockReason :
                 "По материалу и геометрии нельзя установить способ изготовления";
             return (InPurchase ? "В составе узла. "+Row.SupplyContext+
@@ -97,7 +99,7 @@ internal sealed class ProductionItem
         get
         {
             if (Row.SheetIssue.Length!=0) return Row.SheetIssue;
-            if (Row.Blank!=null && !Row.PrepareBlank) return Row.BlankHint;
+            if (Row.NeedsPreparation && !Row.PrepareBlank) return Row.BlankHint;
             if (InspectionError.Length!=0) return InspectionError;
             if (Row.SourceChanged && !Row.ChangeApproved) return Row.Warning;
             if (!Row.CanDxf) return "Нет листовой геометрии для развёртки";
@@ -118,6 +120,7 @@ internal sealed class ProductionItem
     {
         CuttingRow = Row = row;
         Choice=row.Manual;
+        if (Choice==null) ProfileSectionMm2=row.TubeAreaMm2;
         if (Choice!=null)
         {
             CuttingRow=Choice.CuttingCopy(row);
@@ -134,6 +137,7 @@ internal sealed class ProductionItem
             VerifiedStock=CuttingRow;
         }
         Issues.AddRange(ModelIssues(row));
+        if (row.Preform && row.PrepareBlank) Issues.Add(row.PreparationNote,IssueLevel.Recommendation);
         if (!row.IsItem || row.Problem.Length > 0) return;
         if (row.CanIges && !Length.HasValue) Issues.Add("Не определена длина трубы");
         if ((row.CanIges || row.CanDxf) && !row.Amount.Kg.HasValue) Issues.Add("Нет массы в модели");
@@ -149,7 +153,8 @@ internal sealed class ProductionItem
         var warning = row.Warning;
         if (warning.Length != 0 && purchase.Length == 0) yield return ModelNotice(row,warning);
         if (!row.IsItem) yield break;
-        foreach (var issue in StockChecks.Findings(row)) yield return issue;
+        foreach (var issue in StockChecks.Findings(row))
+            if (issue.Level != IssueLevel.Warning || issue.Text != warning || purchase.Length != 0) yield return issue;
         if (row.Material.Length == 0) yield return new("Не задан материал");
         if (row.ExportMarking.Length == 0) yield return new("Нет обозначения");
         if (row.SheetIssue.Length>0 && row.SheetIssue!=warning)
@@ -491,7 +496,7 @@ internal sealed partial class KompasAssembly
                     var section = verified ? data.Geometry.Section(row,pair.Value) : null;
                     i.Issues.AddRange(section ?? PreviewTube(data, row, pair.Value, token).Warnings);
                 }
-                if (blankReport && row.Spec.Pipe && !row.Spec.RoundPipe)
+                if (blankReport && row.Spec.Pipe && !row.Spec.RoundPipe && row.TubeAreaMm2==null && row.MissingTubeStock=="")
                     InspectBlankStock(data,i,token);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

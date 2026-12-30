@@ -25,6 +25,11 @@ internal readonly struct MaterialAmount
         Metres = metres is > 0 and < double.PositiveInfinity ? metres : null;
     }
 
+    // Automation can return a numeric VARIANT of another width or no
+    // computed value. Do not interpret status flags or text as measurements.
+    internal static double? Number(object? value) => value is double or float or int or long or short or decimal
+        ? Convert.ToDouble(value) : null;
+
     internal static MaterialAmount FromModel(double? mass, int massUnits, double? volume, int lengthUnits,
         double? density = null)
     {
@@ -165,10 +170,21 @@ internal sealed class ComponentRow
     internal bool? ProjectedChamfers;
     internal bool FlangePart => !RolledShell && Spec.Sheet && (!Sheet || !HasBends) &&
         Regex.IsMatch(Name, @"\bфлан(?:ец|цы)\b", RegexOptions.IgnoreCase);
-    internal bool PrepareBlank;
+    internal bool HasLouvers, PrepareBlank;
+    internal int RollHoles;
+    internal bool Preform => HasLouvers || RollHoles>0;
+    internal bool NeedsPreparation => Blank!=null || Preform;
+    internal ExportOptions PreformFlag => HasLouvers ? ExportOptions.BeforeLouvers :
+        RollHoles>0 ? ExportOptions.BeforeDrilling : ExportOptions.None;
+    internal string PreformMode => HasLouvers ? "До формовки жалюзи" : "До сверления";
+    internal string PreparationNote => HasLouvers ? "Без просечек · выполнить после резки" :
+        RollHoles>0 ? $"Без отверстий · сверлить после вальцовки ({RollHoles})" : Blank?.Description ?? "";
     internal bool FromSolid => Rectangle || ProfileKey != null || Blank!=null && PrepareBlank;
-    internal string BlankHint => Blank==null ? "" : "Для развёртки включите «"+Blank.Option+"». "+Blank.Description;
-    internal ExportOptions Preparation => Blank!=null && PrepareBlank ? Blank.Flag : ExportOptions.None;
+    internal string BlankHint => Preform ?
+        $"Раскрой → Подготовка заготовок… → «{PreformMode}». {PreparationNote}." :
+        Blank==null ? "" : "Для развёртки включите «"+Blank.Option+"». "+Blank.Description;
+    internal ExportOptions Preparation => !PrepareBlank ? ExportOptions.None :
+        Preform ? PreformFlag : Blank?.Flag ?? ExportOptions.None;
     internal string FlatIssue = "";
     internal string GaugeIssue = "", DensityIssue = "";
     internal string ThicknessIssue => GaugeIssue.Length!=0 ? GaugeIssue :
@@ -191,6 +207,8 @@ internal sealed class ComponentRow
     internal ReviewIssue[] SheetIssues = Array.Empty<ReviewIssue>();
     internal double? TubeLengthMm;
     internal double? MeasuredLengthMm, DeclaredLengthMm;
+    internal double? TubeAreaMm2;
+    internal bool SweptTube;
     internal string LengthIssue = "", LengthSource = "";
     internal double? BarLengthMm;
     internal MaterialAmount Amount;
@@ -221,7 +239,7 @@ internal sealed class ComponentRow
         _ => "Комплекты"
     };
     internal string FullMaterial => Purchased && !(Kind == ComponentKind.Body && Spec.Pipe) ? "" :
-        Beam!=null && !ProductMaterial.UnpackFraction(Material).TrimStart().StartsWith("Двутавр",StringComparison.OrdinalIgnoreCase)
+        Beam!=null && !ProductMaterial.UnpackFraction(Material).TrimStart().StartsWith(Spec.SectionName,StringComparison.OrdinalIgnoreCase)
             ? Spec.Stock+"\n"+Material :
         ProductMaterial.UnpackFraction(ConfirmedProfile ?? Material).Replace(";", "\n");
     internal string MaterialKey => Regex.Replace(Material, @"\s+", " ").ToUpperInvariant();
@@ -268,6 +286,8 @@ internal sealed class ComponentRow
             Spec = new ProductMaterial(material);
             ConfirmedProfile = null;
             CuttingTube = null;
+            TubeAreaMm2 = null;
+            SweptTube = false;
             Seal = null;
             Turned = null;
             Manual = null;
@@ -284,7 +304,7 @@ internal sealed class ComponentRow
     internal bool ObliqueTubeCut;
     internal BeamStock? Beam { get; private set; }
     internal string BeamIssue = "";
-    internal bool BeamCandidate => Spec.Beam || Spec.FlatCandidate &&
+    internal bool BeamCandidate => Spec.Structural || Spec.FlatCandidate &&
         Regex.IsMatch(Name,@"\bдвутавр(?:ная|ный|ное)?\b",RegexOptions.IgnoreCase) &&
         BendRules.IdentifiedMetal(Material);
 
@@ -292,7 +312,13 @@ internal sealed class ComponentRow
     {
         if (beam==null)
         {
-            BeamIssue="Не подтверждены сечение и торцы двутавра. Проверьте геометрию профиля";
+            BeamIssue=Spec.SectionName+" · не подтверждены сечение и торцы. Проверьте геометрию профиля";
+            return;
+        }
+        if (!Spec.MatchesSection(beam))
+        {
+            Beam=null;
+            BeamIssue=$"Сечение «{Spec.Stock}» расходится с моделью ({beam.Section}). Проверьте сортамент";
             return;
         }
         Beam=beam;
@@ -300,7 +326,7 @@ internal sealed class ComponentRow
         Spec=new ProductMaterial(Material,beam);
         Dimensions=ProductMaterial.Dimension(beam.Length);
         LengthSource="по крайним точкам вдоль оси профиля";
-        if (Spec.Grade.Length==0) BeamIssue="Укажите марку металла двутавра в модели";
+        if (Spec.Grade.Length==0) BeamIssue="Укажите марку металла профиля в модели";
     }
     internal TubeStock? CuttingTube;
     internal SealProfile? Seal;
@@ -310,6 +336,7 @@ internal sealed class ComponentRow
     // An unsupported contour is not a failed sheet or a model error.
     internal string StockReason = "";
     internal string MissingTubeStock = "";
+    internal string TubeVolumeIssue = "";
     internal bool AssemblyMachining;
     internal string StockIssue = "";
     internal string InvalidOperation = "";
@@ -343,13 +370,16 @@ internal sealed class ComponentRow
     internal (int Chamfers, int Threads) TubeFeatures;
     internal string FeatureProblem = "";
     internal bool RoundPart => CanIges && Kind == ComponentKind.Part && Spec.RoundPipe;
-    internal ExportOptions AvailableOptions => Blank!=null && BaseDxf ?
+    internal bool TubePart => RoundPart || CanIges && Kind == ComponentKind.Part && Spec.ProfileSection.HasValue;
+    internal ExportOptions AvailableOptions => Preform && BaseDxf ?
+        PreformFlag | ExportOptions.Mark | ExportOptions.DebugFragment :
+        Blank!=null && BaseDxf ?
         Blank.Flag | ExportOptions.Mark | ExportOptions.DebugFragment :
         Flange!=null && CanDxf ? ExportOptions.Allowance | ExportOptions.Mark | ExportOptions.DebugFragment :
         CanDxf ? (FromSolid || !HasBends ? ExportOptions.Mark | ExportOptions.DebugFragment : ExportOptions.Sheet) |
             ((ProjectedChamfers ?? HasSheetChamfers) && Sheet && !FromSolid && !RolledShell && Kind == ComponentKind.Part
                 ? ExportOptions.HideChamferLines : ExportOptions.None) :
-        !RoundPart ? ExportOptions.None :
+        !TubePart ? ExportOptions.None :
         (TubeFeatures.Chamfers > 0 ? ExportOptions.RemoveChamfers : 0) |
         (TubeFeatures.Threads > 0 ? ExportOptions.RemoveThreads : 0);
     internal string Warning
@@ -370,7 +400,8 @@ internal sealed class ComponentRow
             if (ThicknessIssue.Length>0) return ThicknessIssue;
             if (DensityIssue.Length>0) return DensityIssue;
             if (StockIssue.Length>0) return StockIssue;
-            if (Blank!=null && !PrepareBlank) return BlankHint;
+            if (TubeVolumeIssue.Length>0) return TubeVolumeIssue;
+            if (NeedsPreparation && !PrepareBlank) return BlankHint;
             if (FlatIssue != "") return FlatIssue;
             if (CanDxf && Spec.Thickness == null) return "Не определена толщина листа";
             if (CanIges && Spec.Stock == "Труба") return "Не определён размер трубы";
@@ -390,7 +421,7 @@ internal sealed class ComponentRow
     internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
     internal bool BaseDxf => Problem.Length == 0 && IsItem && Spec.Sheet && ThicknessIssue.Length==0 &&
         (Sheet && !FlangePart || Rectangle || ProfileKey!=null || Blank!=null);
-    internal bool CanDxf => BaseDxf && (Blank==null || PrepareBlank);
+    internal bool CanDxf => BaseDxf && (!NeedsPreparation || PrepareBlank);
     // Keep the original KOMPAS spelling in keys, snapshots and geometry checks.
     internal string DisplayName => Name.Contains("$d") ?
         Regex.Replace(Name, @"\s*\$d\s*([^;$]+);\s*([^$]+)\$", m=>
@@ -420,12 +451,12 @@ internal sealed class ComponentRow
         Warning.Length != 0 ? Warning :
         RolledShell ? RollDiameter is double d ? "Обечайка · внутренний Ø" + ProductMaterial.Mm(d) + " мм" : "Обечайка" :
         Flange!=null ? Flange.Description :
-        Blank!=null && PrepareBlank ? Blank.Description :
+        NeedsPreparation && PrepareBlank ? PreparationNote :
         Rectangle ? "Пластина БЧ · прямоугольник проверен" :
         Spec.MeasuredSheet && ProfileKey!=null ? $"Плоская деталь · толщина по модели {ProductMaterial.Mm(ModelThickness!.Value)} мм" :
         ProfileKey != null ? "Контур тела · проверены обе стороны" :
         BeamIssue.Length!=0 ? BeamIssue :
-        Beam!=null ? "Двутавр · "+Beam.Section :
+        Beam!=null ? Spec.SectionName+" · "+Beam.Section :
         Spec.Sheet && !Sheet ? "Нет развёртки" :
         CanDxf && !Unfold ? "Авторазвёртка" : "";
 
@@ -537,6 +568,8 @@ internal sealed partial class AssemblyComposition
             if (existing.StockIssue.Length==0) existing.StockIssue=row.StockIssue;
             existing.Unfold &= row.Unfold;
             existing.HasSheetChamfers |= row.HasSheetChamfers;
+            existing.HasLouvers |= row.HasLouvers;
+            if (existing.RollHoles!=row.RollHoles) existing.Problem="Вхождения не подтверждают отверстия обечайки. Обновите состав.";
             if (existing.Blank?.Key != row.Blank?.Key || existing.ProfileKey != row.ProfileKey || existing.Rectangle != row.Rectangle ||
                 existing.NoDrawing != row.NoDrawing && (existing.Plate != null || row.Plate != null))
             {
@@ -549,6 +582,8 @@ internal sealed partial class AssemblyComposition
             }
             if (existing.GaugeIssue.Length==0 && row.ThicknessIssue.Length>0) existing.GaugeIssue=row.ThicknessIssue;
             existing.ObliqueTubeCut |= row.ObliqueTubeCut;
+            if (existing.MissingTubeStock=="") existing.MissingTubeStock=row.MissingTubeStock;
+            if (existing.TubeVolumeIssue=="") existing.TubeVolumeIssue=row.TubeVolumeIssue;
             if (existing.LengthIssue.Length==0) existing.LengthIssue=row.LengthIssue;
             if (row.Spec.Pipe && existing.CaptionIssue.Length==0) existing.CaptionIssue=row.CaptionIssue;
             existing.NoDrawing &= row.NoDrawing;
@@ -632,16 +667,18 @@ internal sealed partial class AssemblyComposition
                 row.ConfirmedProfile == other.ConfirmedProfile && row.CaptionIssue == other.CaptionIssue &&
                 row.ObliqueTubeCut == other.ObliqueTubeCut && row.LengthIssue == other.LengthIssue && row.LengthSource==other.LengthSource &&
                 row.AssemblyMachining == other.AssemblyMachining && row.StockIssue == other.StockIssue &&
-                row.MissingTubeStock == other.MissingTubeStock && row.BeamIssue==other.BeamIssue &&
+                row.MissingTubeStock == other.MissingTubeStock && row.TubeVolumeIssue==other.TubeVolumeIssue &&
+                row.BeamIssue==other.BeamIssue &&
                 row.Beam?.Oblique==other.Beam?.Oblique &&
                 row.RolledShell == other.RolledShell && row.RollDiameter == other.RollDiameter &&
                 row.ExportMarking == other.ExportMarking && row.CanIges == other.CanIges &&
                 row.NoDrawing == other.NoDrawing && row.Rectangle == other.Rectangle &&
-                row.HasSheetChamfers == other.HasSheetChamfers &&
+                row.HasSheetChamfers == other.HasSheetChamfers && row.HasLouvers == other.HasLouvers && row.RollHoles == other.RollHoles &&
                 row.HasBends == other.HasBends && row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
                 row.GaugeIssue==other.GaugeIssue && row.DensityIssue==other.DensityIssue &&
                 row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold &&
                 row.TubeLengthMm == other.TubeLengthMm && row.BarLengthMm == other.BarLengthMm &&
+                row.SweptTube==other.SweptTube && row.TubeAreaMm2==other.TubeAreaMm2 &&
                 (!row.Spec.Billet || row.Amount.Kg == other.Amount.Kg) &&
                 row.Amount.SameDensity(other.Amount)))
         {
@@ -738,10 +775,17 @@ internal static class ExportFiles
         return SafeName(name);
     }
 
+    private static readonly char[] InvalidNameChars=Path.GetInvalidFileNameChars();
     internal static string SafeName(string name)
     {
-        var invalid = Path.GetInvalidFileNameChars();
-        name = new string(name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim().TrimEnd('.', ' ');
+        if (name.IndexOfAny(InvalidNameChars)>=0)
+        {
+            var safe=name.ToCharArray();
+            for (int i=0;i<safe.Length;i++)
+                if (Array.IndexOf(InvalidNameChars,safe[i])>=0) safe[i]='_';
+            name=new string(safe);
+        }
+        name=name.Trim().TrimEnd('.', ' ');
         if (name.Length == 0) name = "Компонент";
         string device = name.Split('.')[0].TrimEnd().ToUpperInvariant();
         if (device == "CON" || device == "PRN" || device == "AUX" || device == "NUL" ||
@@ -792,11 +836,17 @@ internal static class ExportFiles
         }
     }
 
+    // Verify the uncompressed, ordered records emitted by the KOMPAS solid
+    // converter. Every pair of directory records owns one range of parameters.
     internal static void CheckIges(string path)
     {
-        using var reader = new StreamReader(path, System.Text.Encoding.Default);
+        // Column offsets are bytes. Comments can use a different code page.
+        using var reader = new StreamReader(path, System.Text.Encoding.ASCII, false);
         const string sections = "SGDPT";
-        int index = -1;
+        var counts = new int[sections.Length];
+        var ends = new List<int>();
+        int index = -1, type = 0, owner = 0, last = 0;
+        bool surface = false;
         string? line;
         while ((line = reader.ReadLine()) != null)
         {
@@ -804,8 +854,53 @@ internal static class ExportFiles
             int next = sections.IndexOf(line[72]);
             if (next < 0 || next < index || next > index + 1) break;
             index = next;
-            if (index == 4 && reader.EndOfStream) return;
+            int number = ++counts[index];
+            if (Positive(line, 73, 7) != number) break;
+            if (line[72] == 'D')
+            {
+                if ((number & 1) != 0)
+                {
+                    type = Positive(line, 0, 8);
+                    if (type == 0 || Positive(line, 8, 8) != last + 1) break;
+                    surface |= type is 108 or 114 or 118 or 120 or 122 or 128 or 140 or 143 or 144
+                        or 186 or 190 or 192 or 194 or 196 or 198 or 510;
+                }
+                else
+                {
+                    int count = Positive(line, 24, 8);
+                    if (Positive(line, 0, 8) != type || count == 0 || count > 9999999 - last) break;
+                    last += count;
+                    ends.Add(last);
+                }
+            }
+            else if (line[72] == 'P')
+            {
+                if ((counts[2] & 1) != 0 || owner >= ends.Count ||
+                    Positive(line, 64, 8) != owner * 2 + 1) break;
+                if (number == ends[owner]) owner++;
+            }
+            else if (line[72] == 'T')
+            {
+                if (!surface || number != 1 || !reader.EndOfStream || owner != ends.Count) break;
+                for (int i = 0; i < 4; i++)
+                    if (line[8 * i] != sections[i] || Positive(line, 8 * i + 1, 7) != counts[i])
+                        throw new InvalidDataException("В IGES расходятся размеры разделов.");
+                return;
+            }
         }
-        throw new InvalidDataException("Конвертер не сформировал полный файл IGES.");
+        throw new InvalidDataException("Конвертер не сформировал полный файл IGES с поверхностями.");
+
+        static int Positive(string row, int start, int width)
+        {
+            int end = start + width, value = 0;
+            while (start < end && row[start] == ' ') start++;
+            for (; start < end; start++)
+            {
+                int digit = row[start] - '0';
+                if (digit < 0 || digit > 9) return 0;
+                value = value * 10 + digit;
+            }
+            return value;
+        }
     }
 }

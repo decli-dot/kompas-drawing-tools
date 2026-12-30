@@ -11,6 +11,11 @@ internal static partial class Program
     private static void CheckStockResolution(string folder)
     {
         CheckProfileSources();
+        Check(MaterialAmount.Number(3)==3 && MaterialAmount.Number(2.5f)==2.5 &&
+            MaterialAmount.Number(true)==null && MaterialAmount.Number(null)==null && MaterialAmount.Number("4")==null,
+            "COM inertia accepts numeric variants only");
+        CheckTubeVolume();
+        CheckTubePath();
         CheckPrintRequirements(folder);
         CheckPurchaseContext(folder);
         CheckManualStock();
@@ -23,6 +28,78 @@ internal static partial class Program
         order.Items.AddRange(rows.Select(r=>new ProductionItem(r)));
         order.PlanStock(new ProductionOptions(),default);
         return new ProductionReports(order,default);
+    }
+
+    private static void CheckTubePath()
+    {
+        var a=new double[]{0,0,0};
+        var b=new double[]{0,0,120};
+        var c=new double[]{40,0,160};
+        var d=new double[]{120,0,160};
+        double arc=20*Math.PI;
+        var path=new[]{(a,b,120d),(c,b,arc),(c,d,80d)};
+        double length=200+arc;
+        Check(KompasAssembly.Centerline(path,d,a,length) && KompasAssembly.Centerline(path,a,d,length) &&
+            !KompasAssembly.Centerline(path,new double[]{0,1,0},d,length) &&
+            !KompasAssembly.Centerline(path,a,d,length+1) &&
+            !KompasAssembly.Centerline(new[]{path[0],path[2]},a,d,200),
+            "Accept only the continuous native guide between both end centres, in either direction");
+    }
+
+    private static void CheckTubeVolume()
+    {
+        ComponentRow Test(string material,double area,double? length=200)
+        {
+            var row=new ComponentRow { Kind=ComponentKind.Part,Material=material,Quantity=1,NoDrawing=true,
+                Amount=new MaterialAmount(1,area*200e-9,7850) };
+            StockChecks.TubeLength(row,700,length);
+            StockChecks.CheckTubeVolume(row);
+            return row;
+        }
+        const string tube="Труба 50х4;Ст3";
+        var first = new double[] { 0, 0, 0 };
+        var second = new double[] { 0, 0, 200 };
+        var centers = new[] { first, second };
+        var areas = new[] { Math.PI * 50 * 200, Math.PI * 42 * 200 };
+        var skins = new List<KompasAssembly.CylinderSkin>
+        {
+            new(25, first, new double[] { 0, 0, 1 }, 200),
+            new(21, second, new double[] { 0, 0, -1 }, 200)
+        };
+        bool Geometry() => KompasAssembly.StraightTubeFaces(skins, centers, areas, 50, 4, 200);
+        ComponentRow Profile(double excess, bool steel=true)
+        {
+            var r = new ComponentRow { Kind=ComponentKind.Body, Material=tube, Quantity=1, NoDrawing=true,
+                CreatedByEasySteel=steel, Amount=new MaterialAmount(.9, Math.PI*46*4*200e-9*(1+excess), 7850) };
+            StockChecks.TubeLength(r,200,200);
+            StockChecks.CheckTubeVolume(r,Geometry);
+            return r;
+        }
+        var checkedTube = Profile(.006);
+        Check(Geometry() && checkedTube.MissingTubeStock=="" && checkedTube.TubeVolumeIssue.Length!=0 &&
+            BlankTypes.For(checkedTube)==BlankKind.RoundTube && StockReport(checkedTube).Plan.Bars==1 &&
+            ProductionItem.ModelIssues(checkedTube).Count(i=>i.Text==checkedTube.TubeVolumeIssue)==1 &&
+            checkedTube.Amount.Kg==.9 && Profile(.02).MissingTubeStock!="" && Profile(.006,false).MissingTubeStock!="",
+            "Only an analytically confirmed, plain structural tube may override a small discrepancy. Preserve the model mass");
+        areas[0] -= 1;
+        Check(!Geometry() && Profile(.006).MissingTubeStock!="", "A cut wall is not a complete cylinder");
+        areas[0] += 1;
+        centers[1] = new double[] {0,0,199};
+        Check(!Geometry(), "Both annuli must span the measured length");
+        centers[1] = second;
+        skins[1] = new KompasAssembly.CylinderSkin(21,new double[]{0,1,200},new double[]{0,0,-1},200);
+        Check(!Geometry(), "Reject a non-concentric bore");
+        var solid=Test(tube,Math.PI*25*25);
+        var report=StockReport(solid);
+        var line=report.Blanks.Single();
+        Check(solid.CanIges && solid.MissingTubeStock.Contains("сплошному") &&
+            line.Kind==BlankKind.Unknown && line.MassKg==null && line.LengthMm==null &&
+            report.Plan.Bars==0 && report.Plan.Notes.Any(n=>n.Omitted && n.Note==solid.MissingTubeStock),
+            "A solid rod cannot be cut or weighed as tubing even with an oversized allowance");
+        Check(Test(tube,Math.PI*46*4*1.0001).MissingTubeStock=="" &&
+            Test(tube,350).MissingTubeStock=="" && Test(tube,1800,null).MissingTubeStock=="" &&
+            Test("Труба 40х30х3;Ст3",1200).MissingTubeStock!="",
+            "Use known geometry, allow machining and integration tolerance, reject solid rectangular stock");
     }
 
     private static void CheckProfileSources()
@@ -259,6 +336,25 @@ internal static partial class Program
         row.Problem="Ошибка модели";
         Check(!ManualStock.Available(row) && Rejected(BlankKind.ReadyPart,"") && StockReport(row).Plan.Missed==3,
             "Manual selection cannot bypass a broken model");
+        var complex = new ComponentRow { Kind=ComponentKind.Part, Material="Сталь 45", Quantity=2,
+            Name="Образец", StockReason="Несколько уровней поверхности" };
+        Check(ManualStock.Available(complex) && ManualStock.ReadyOnly(complex) &&
+            BlankTypes.For(complex)==BlankKind.Unknown, "Do not assume a supply route for unclassified geometry");
+        bool barRejected=false;
+        try { ManualStock.Create(complex,BlankKind.RoundBar,"300","40"); }
+        catch (UserInputException) { barRejected=true; }
+        Check(barRejected, "Unverified dimensions may not be used as a bar");
+        complex.Manual=ManualStock.Create(complex,BlankKind.ReadyPart);
+        var pieces = StockReport(complex);
+        Check(pieces.Plan.Bars==0 && pieces.Plan.Unclassified==0 &&
+            pieces.Groups.Single(g=>g.Title=="Готовые детали").Quantity==2 &&
+            !complex.CanDxf && !complex.CanIges, "Ready part must not create cutting geometry");
+        complex.Manual=null;
+        complex.MissingLink=true;
+        Check(!ManualStock.Available(complex),"A missing model must remain visible");
+        complex.MissingLink=false;
+        complex.SourceChanged=true;
+        Check(!ManualStock.Available(complex),"A changed source is not a supply decision");
         var a=new SealProfile.Section(24,new[]{(0d,0d,0d),(6d,0d,0d),(6d,4d,0d),(0d,4d,0d)});
         var b=new SealProfile.Section(24,new[]{(0d,0d,90d),(6d,0d,90d),(6d,4d,90d),(0d,4d,90d)});
         Check(SealProfile.Section.Estimate(new[]{a,b},24*105e-9)==105 &&

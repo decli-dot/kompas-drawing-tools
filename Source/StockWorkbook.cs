@@ -296,7 +296,7 @@ internal static class StockWorkbook
         foreach (bool sheet in new[]{true,false})
         {
             var groups=plan.Groups.Where(g=>g.Sheet==sheet).ToList();
-            page.Heading(sheet?"Листовой прокат":plan.HasBeams ? "Трубы и двутавры" : "Трубы");
+            page.Heading(sheet?"Листовой прокат":plan.HasBeams ? "Трубы и фасонный прокат" : "Трубы");
             int first=page.N+1;
             foreach (var g in groups)
             {

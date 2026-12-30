@@ -12,7 +12,9 @@ internal static partial class Program
     {
         CheckScratchModels(folder);
         CheckCutReview(folder);
+        CheckClosedForming();
         CheckMeasuredBeam();
+        CheckOpenSections();
         CheckBlankConsistency();
         CheckStockResolution(folder);
         CheckPrismComparison();
@@ -62,6 +64,72 @@ internal static partial class Program
     private static StockPlan TestPlacement(params ProductionItem[] items) =>
         StockPlan.Make(items,items.Select(i=>i.Row),new ProductionOptions
             { Formats=new[]{new SheetFormat("",700,1200)} },default);
+
+    private static void CheckClosedForming()
+    {
+        var mesh=new PreviewMesh();
+        mesh.Points.AddRange(new[]{System.Numerics.Vector3.Zero,System.Numerics.Vector3.UnitX,
+            System.Numerics.Vector3.UnitY,System.Numerics.Vector3.UnitZ});
+        mesh.Indices.AddRange(new[]{0,1,2, 0,2,3, 0,3,1});
+        Check(mesh.ThroughOpenings()==null,"An open mesh is not evidence about through cuts");
+        mesh.Indices.AddRange(new[]{1,3,2});
+        Check(mesh.ThroughOpenings()==0,"A closed solid without handles");
+        mesh.Indices.AddRange(new[]{1,3,2});
+        Check(mesh.ThroughOpenings()==null,"A duplicate face invalidates the topology");
+
+        var flat=new CuttingDxf();
+        TestOutline(flat,0,0,100,70);
+        flat.Circle(20,20,6);
+        TestOutline(flat,40,30,30,10);
+        flat.Bend(0,60,100,60);
+        bool Bead(double x,double y,double u,double v) => x>35 && u>35;
+        var clean=KompasAssembly.CheckFormingContours(flat,1,Bead);
+        Check(clean.Closed && clean.Geometry.Any(c=>c.Style==CuttingDxf.Fold) &&
+            Math.Abs(FlatArea.Measure(clean)!.Value*1e6-(7000-36*Math.PI))<1e-6 &&
+            KompasAssembly.CheckFormingContours(flat,2,Bead)==flat,
+            "Remove only a proven closed forming, retaining real cutouts and bend axes");
+        Check(KompasAssembly.ConfirmedPreform(clean,6,5) && !KompasAssembly.ConfirmedPreform(clean,5,5) &&
+            !KompasAssembly.ConfirmedPreform(clean,null,5) && !KompasAssembly.ConfirmedPreform(clean,6,4) &&
+            !KompasAssembly.ConfirmedPreform(clean,1,0),"Match omitted vents to the actual number of openings");
+        var vent=new ComponentRow { Kind=ComponentKind.Part, Material="Лист 2;Ст3", Sheet=true, HasBends=false, HasLouvers=true };
+        Check(vent.BaseDxf && !vent.CanDxf && !new ExportChoice(vent,false,true,ExportOptions.BeforeLouvers).Selected &&
+            vent.Warning==vent.BlankHint && vent.Warning.Length>0,"A saved export option cannot authorize louver removal");
+        vent.PrepareBlank=true;
+        Check(vent.CanDxf && !vent.FromSolid &&
+            new ExportChoice(vent,false,true,ExportOptions.None).Options==ExportOptions.BeforeLouvers &&
+            SheetGeometryCache.Flags(vent.Preparation)!=ExportOptions.None,"Separate explicitly approved preform geometry");
+        var shell=vent.ForBranch(1);
+        shell.HasLouvers=false;
+        shell.RolledShell=true;
+        shell.RollHoles=2;
+        Check(shell.Preparation==ExportOptions.BeforeDrilling &&
+            new ExportChoice(shell,false,true,ExportOptions.BeforeLouvers).Options==ExportOptions.BeforeDrilling &&
+            SheetGeometryCache.Flags(shell.Preparation)!=SheetGeometryCache.Flags(vent.Preparation),
+            "Do not transfer panel approval to another preparation type");
+        shell.PrepareBlank=false;
+        Check(!shell.CanDxf && shell.Warning.Contains("сверления") &&
+            !new ExportChoice(shell,false,true,ExportOptions.BeforeDrilling).Selected,
+            "Do not skip holes from a layout without explicit approval");
+        var front=new SolidProfile();
+        var back=new SolidProfile();
+        var wrong=new SolidProfile();
+        front.Seam(new[]{1d,8,2,6,5,4,6,2},new[]{1d,2,1,1},new[]{0d,0,0,.2,1,1,1});
+        back.Seam(new[]{6d,2,5,4,2,6,1,8},new[]{1d,1,2,1},new[]{0d,0,0,4,5,5,5});
+        wrong.Seam(new[]{6d,2,5,4,2,6,1,8},new[]{1d,1,2,1},new[]{0d,0,0,3,5,5,5});
+        Check(front.Key==back.Key && front.Key!=wrong.Key,
+            "Opposite conical seams must match the control polygon, weights and knot spacing");
+        bool Blocked(int? holes,Func<double,double,double,double,bool> inside)
+        {
+            try { KompasAssembly.CheckFormingContours(flat,holes,inside); return false; }
+            catch (UserInputException) { return true; }
+        }
+        Check(Blocked(null,Bead) && Blocked(1,(_,_,_,_)=>true) &&
+            Blocked(1,(x,y,u,v)=>Bead(x,y,u,v) && y<39),
+            "Uncertain topology, extra candidates or a partly exposed slot stop the cut");
+        Check(Blocked(1,(_,_,_,_)=>false),"Missing forming faces cannot authorize removal of a cut");
+        flat.Circle(20,20,2);
+        Check(Blocked(3,Bead),"A nested island does not count as another through opening");
+    }
 
     private static void CheckCutReview(string folder)
     {
@@ -190,6 +258,15 @@ internal static partial class Program
         Check(straight.Length==length && !straight.Oblique && angled.Oblique && angled.Length==length+20 &&
             angled.Key==straight.Key && angled.Area==area && angled.Height==120 && angled.Web==6 &&
             angled.Width==80 && angled.Flange==8,"Use the axial projection, retaining the actual section");
+        var window=Faces(0);
+        foreach (double z in new[]{300,400})
+        {
+            var wall=new Face(new Vector(0,0,1),180);
+            wall.Edges.Add((new Vector(-3,15,z),new Vector(3,15,z)));
+            window.Add(wall);
+        }
+        Check(BeamStock.Measure(window,volume-180*100e-9) is { Length:length,Area:area,Oblique:false },
+            "A through window in the web does not create a shorter blank");
         var broken=Faces(0);
         broken[0].Edges.RemoveAt(0);
         Check(BeamStock.Measure(broken,volume)==null && BeamStock.Measure(Faces(0,area-5),volume)==null &&
@@ -213,6 +290,73 @@ internal static partial class Program
         second.SetBeam(straight);
         Check(second.Spec.Grade=="Ст45" && TestPlacement(part,new ProductionItem(second)).Groups.Count==2,
             "The same dimensions cannot merge grades");
+    }
+
+    private static void CheckOpenSections()
+    {
+        const double length=700;
+        List<Face> Section(bool channel,out double area)
+        {
+            double h=channel ? 100 : 60, w=45, web=4, t=channel ? 6 : web, toe=2, radius=5;
+            int count=channel ? 2 : 1;
+            area=h*web+count*(w-web)*t+(1-Math.PI/4)*(count*radius*radius-2*toe*toe);
+            var xy=new List<(double,double)>
+            {
+                (0,0),(0,h),(w,0),(w,t-toe),(w-toe,t),(web+radius,t),(web,t+radius)
+            };
+            if (channel) xy.AddRange(new[]{(w,h),(w,h-t+toe),(w-toe,h-t),(web+radius,h-t),(web,h-t-radius)});
+            else xy.AddRange(new[]{(web,h-toe),(web-toe,h)});
+            var sides=new Face(new Vector(.6,.8,0),0);
+            Vector At(double x,double y,double z)=>new(150+.6*x+.8*y,-72+.8*x-.6*y,z);
+            foreach (var (x,y) in xy) sides.Edges.Add((At(x,y,0),At(x,y,length)));
+            var first=new Face(new Vector(0,0,-1),area);
+            var last=new Face(new Vector(0,0,1),area);
+            first.Edges.Add((At(0,h,0),At(0,0,0)));
+            last.Edges.Add((At(0,h,length),At(0,0,length)));
+            // Two straight edges can be shared with a second planar face.
+            sides.Edges.AddRange(sides.Edges.Take(3).ToList());
+            return new List<Face>{sides,first,last};
+        }
+        foreach (bool channel in new[]{false,true})
+        {
+            var kind=channel ? BlankKind.Channel : BlankKind.Angle;
+            var faces=Section(channel,out double area);
+            double volume=length*area*1e-9;
+            var section=BeamStock.Measure(faces,volume*.9,kind);
+            var row=new ComponentRow { Kind=ComponentKind.Body,Quantity=2,
+                Material=(channel ? "Швеллер $b 10П ГОСТ 8240-97" : "Уголок $b 60x45x4 ГОСТ 8510-86")+";С245 ГОСТ 27772-2015$",
+                Amount=new MaterialAmount(volume*.9*7850,volume*.9,7850) };
+            Check(row.BeamCandidate && !row.Spec.Pipe && !row.Spec.RoundBar &&
+                row.Spec.SectionKind==kind && row.Spec.Grade=="С245" && !row.Spec.Stock.Contains(" b "),
+                "Read the material fraction as an open structural section");
+            row.SetBeam(section);
+            var item=new ProductionItem(row);
+            var line=new BlankReportRow(item);
+            var plan=TestPlacement(item);
+            Check(row.BeamIssue=="" && line.Kind==kind && line.Linear && line.Metal &&
+                line.LengthMm==length && line.MassKg is double mass && Math.Abs(mass-volume*7850)<1e-7 &&
+                plan.HasBeams && plan.Bars==1 && plan.Missed==0 && plan.Groups.Single().Pieces==2,
+                "Use full end section including fillets and both toes for stock and mass");
+            Check(BeamStock.Measure(faces,volume,channel ? BlankKind.Angle : BlankKind.Channel)==null &&
+                BeamStock.Measure(faces,volume)==null,"Different rolled sections must not be interchanged");
+            var mismatch=new ComponentRow { Kind=ComponentKind.Body,Quantity=1,
+                Material=channel ? "Швеллер 14П;С245" : "Уголок 60x45x5;С245" };
+            mismatch.SetBeam(section);
+            Check(mismatch.Beam==null && mismatch.BeamIssue!="" && TestPlacement(new ProductionItem(mismatch)).Missed==1,
+                "A different nominal section cannot enter the saw plan");
+            if (channel)
+            {
+                foreach (var text in new[]{"Швеллер 10У;С245","Швеллер 10Пх;С245","Швеллер;С245"})
+                {
+                    var unknown=new ComponentRow { Kind=ComponentKind.Body,Quantity=1,Material=text };
+                    unknown.SetBeam(section);
+                    Check(unknown.Beam==null && unknown.BeamIssue!="" && TestPlacement(new ProductionItem(unknown)).Missed==1,
+                        "Do not infer a parallel-flange channel from an unknown or missing designation");
+                }
+            }
+            faces[0].Edges.RemoveAt(5);
+            Check(BeamStock.Measure(faces,volume,kind)==null,"A missing root edge cannot confirm the profile");
+        }
     }
 
     private static void CheckBlankConsistency()

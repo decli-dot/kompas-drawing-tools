@@ -68,7 +68,7 @@ internal sealed class ProductionReports
         (KnownMass,Unknown)=Total(Blanks);
         var sheets = new RequirementGroup("Листовой прокат","лист");
         var tubes = new RequirementGroup("Трубы","хлыст");
-        var beams = new RequirementGroup("Двутавры","хлыст");
+        var beams = new RequirementGroup("Фасонный прокат","хлыст");
         var round = new RequirementGroup("Круг","шт.");
         var other = new RequirementGroup("Другие заготовки","шт.");
         var seals=new RequirementGroup("Уплотнения · уточнить поставку","шт.",shortTitle:"Уплотнения");
@@ -123,7 +123,7 @@ internal sealed class ProductionReports
                     if (!lengths.TryGetValue(bar.Length,out var need))
                     {
                         lengths[bar.Length]=need=new Requirement(group.Name,bar.Length.ToString(),0);
-                        (group.Items[0].CuttingRow.Spec.Beam ? beams : tubes).Rows.Add(need);
+                        (group.Items[0].CuttingRow.Spec.Structural ? beams : tubes).Rows.Add(need);
                     }
                     need.Quantity++;
                     var layout=new ReportLayout(Tubes.Count+1,group,null,bar);
@@ -145,8 +145,8 @@ internal sealed class ProductionReports
             int rest=item.Row.Quantity-n;
             if (rest<=0) continue;
             var omitted=plan.Notes.FirstOrDefault(n=>n.Item==item && n.Omitted).Note;
-            var section=stock.Spec.Sheet ? sheets : stock.Spec.Pipe ? tubes :
-                stock.Spec.Beam ? beams : stock.Spec.RoundBar ? round : pair.Value.Kind switch
+            var section=item.Row.MissingTubeStock!="" ? blocked : stock.Spec.Sheet ? sheets : stock.Spec.Pipe ? tubes :
+                stock.Spec.Structural ? beams : stock.Spec.RoundBar ? round : pair.Value.Kind switch
                 {
                     BlankKind.Print3D=>printed,
                     BlankKind.SealProfile=>pair.Value.LengthMm.HasValue ? cutSeals : seals,

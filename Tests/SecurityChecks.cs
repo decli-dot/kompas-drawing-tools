@@ -120,7 +120,13 @@ internal static partial class Program
         Reject(() => stale.SetUpdateFolder(null));
         Reject(() => session.VerifyPassword(oldPassword));
         session.VerifyPassword(newPassword);
-        session.SetUpdateFolder(dir);
+        using (var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var release = new Thread(() => { Thread.Sleep(55); reader.Dispose(); });
+            release.Start();
+            try { session.SetUpdateFolder(dir); }
+            finally { release.Join(); }
+        }
         Reject(() => CatalogStore.Session.Open(store, oldPassword));
         using var reopened = CatalogStore.Session.Open(store, newPassword);
         Check(reopened.Data.UpdateFolder == dir && reopened.Data.Developers.SequenceEqual(old.Developers) &&

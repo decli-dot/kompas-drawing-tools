@@ -80,7 +80,7 @@ internal sealed class StockPlan
     internal int Nested => Groups.Sum(g=>g.Boards.Sum(b=>b.Parts.Count(p=>p.Host!=null)));
     internal bool HasCutouts => UseCutouts || Nested>0;
     internal int Bars => Groups.Sum(g=>g.Bars.Count);
-    internal bool HasBeams => input.Any(i=>i.CuttingRow.Spec.Beam);
+    internal bool HasBeams => input.Any(i=>i.CuttingRow.Spec.Structural);
     internal string BarsTitle => HasBeams ? "Хлысты" : "Трубы";
     internal int Missed => Notes.Where(n=>n.Omitted && !n.Item.Row.MissingLink).Sum(n=>n.Item.Row.Quantity);
     internal readonly int MissingModels;
@@ -269,7 +269,7 @@ internal sealed class StockPlan
             {
                 if ((!row.CanIges && row.Beam==null) || !(item.Millimeters is double mm) || !(mm>0) || spec.Stock=="Труба")
                 {
-                    Skip(spec.Beam ? "Не определены сечение или длина двутавра" : "Не определены сечение или длина трубы");
+                    Skip(spec.Structural ? "Не определены сечение или длина профиля" : "Не определены сечение или длина трубы");
                     continue;
                 }
                 if (mm>12000)
