@@ -15,11 +15,17 @@ internal sealed class OperationMeter : Control
     private readonly bool compact;
     private string stage="";
     private CadActivity? observed;
-    private string? slowCall;
+    private CadActivity.Notice? slowCall;
     private string series = "";
     private string announcedRemaining = "";
     private long firstTick, lastTick;
     private int initial;
+
+    // The first row may use a larger font. Use one line if the full
+    // notice fits, or there is not enough height above the progress bar.
+    internal static int DetailTop(Size room, int fullWidth, int titleHeight, int detailHeight) =>
+        fullWidth > room.Width && room.Height >= titleHeight + detailHeight
+            ? (room.Height + titleHeight - detailHeight) / 2 : 0;
 
     internal static string Estimate(int completed, int count, long elapsedMs, long sinceLastMs)
     {
@@ -52,11 +58,11 @@ internal sealed class OperationMeter : Control
         Visible=false;
         pulse.Tick+=(_,_) =>
         {
-            string? call = observed?.Describe(Cancelling, Stopwatch.GetTimestamp());
-            if (call != slowCall)
+            var call = observed?.Describe(Cancelling, Stopwatch.GetTimestamp());
+            if (call?.Text != slowCall?.Text)
             {
                 slowCall = call;
-                AccessibleName = call ?? stage;
+                AccessibleName = call?.Text ?? stage;
             }
             var remaining = Remaining;
             if (remaining != announcedRemaining) DescribeProgress(remaining);
@@ -89,7 +95,7 @@ internal sealed class OperationMeter : Control
         stage=label;
         total=Math.Max(0,count);
         done=Math.Min(total,Math.Max(0,completed));
-        AccessibleName=slowCall ?? label;
+        AccessibleName=slowCall?.Text ?? label;
         DescribeProgress(Remaining);
         Invalidate();
     }
@@ -156,7 +162,10 @@ internal sealed class OperationMeter : Control
             TextRenderer.DrawText(g,text,this.UiFont(Small),new Rectangle(right-width,0,width,y),ink,flags|TextFormatFlags.Right);
             right-=width+this.Dp(12);
         }
-        if (!compact)
+        // The wait itself already gives the duration. On narrow progress
+        // bars reserve space for the completed count and the actionable hint.
+        bool countedWait = slowCall != null && Percent.HasValue && barWidth < this.Dp(480);
+        if (!compact && !countedWait)
         {
             Value(elapsed.ToString(elapsed.TotalHours>=1?@"h\:mm\:ss":@"mm\:ss"),Muted);
             if (barWidth>this.Dp(400))
@@ -168,14 +177,34 @@ internal sealed class OperationMeter : Control
         }
         if (Percent is int percent)
         {
-            string count = !compact && barWidth>this.Dp(350) ? $"{Counter}    {percent}%" : Counter;
+            string count = !compact && !countedWait && barWidth>this.Dp(350) ? $"{Counter}    {percent}%" : Counter;
             Value(PercentOnly ? $"{percent}%" : count, color);
         }
         if (remaining.Length != 0 && right - left > this.Dp(compact ? 170 : 315))
             Value(compact ? remaining : "Осталось " + remaining, Muted);
         if (right>left)
-            TextRenderer.DrawText(g,slowCall ?? stage,this.UiFont(compact?Small:Strong),new Rectangle(left,0,right-left,y),compact?Muted:Ink,
-                flags|TextFormatFlags.EndEllipsis);
+        {
+            var area = new Rectangle(left,0,right-left,y);
+            var font = this.UiFont(compact ? Small : Strong);
+            var small = this.UiFont(Small);
+            string label = slowCall?.Text ?? stage;
+            int WidthOf(string text) => TextRenderer.MeasureText(g,text,font,Size.Empty,flags).Width;
+            if (!compact && slowCall is { } notice)
+            {
+                int width = WidthOf(label);
+                int split = DetailTop(area.Size,width,font.Height,small.Height);
+                if (split > 0 && notice.Detail is string detail)
+                {
+                    TextRenderer.DrawText(g,detail,small,new Rectangle(left,split,area.Width,area.Height-split),
+                        Muted,flags|TextFormatFlags.EndEllipsis);
+                    label = notice.Title;
+                    area.Height = split;
+                    width = WidthOf(label);
+                }
+                if (width > area.Width) font = small;
+            }
+            TextRenderer.DrawText(g,label,font,area,compact?Muted:Ink,flags|TextFormatFlags.EndEllipsis);
+        }
         using var track=new SolidBrush(SystemInformation.HighContrast?SystemColors.GrayText:Blend(bg,Muted,.24f));
         using var active=new SolidBrush(color);
         int x=left;

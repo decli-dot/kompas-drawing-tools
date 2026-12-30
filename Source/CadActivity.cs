@@ -64,7 +64,21 @@ internal sealed class CadActivity
         Volatile.Write(ref started, stamp);
     }
 
-    internal string? Describe(bool cancelling, long now)
+    internal readonly struct Notice
+    {
+        internal readonly string Title;
+        internal readonly string? Detail;
+        internal readonly string Text;
+
+        internal Notice(string title, string? detail)
+        {
+            Title = title;
+            Detail = detail;
+            Text = detail == null ? title : title + " · " + detail;
+        }
+    }
+
+    internal Notice? Describe(bool cancelling, long now)
     {
         long start = Volatile.Read(ref started);
         string? member = Volatile.Read(ref name);
@@ -93,8 +107,10 @@ internal sealed class CadActivity
             _ => "КОМПАС · " + member
         };
         long seconds = (now - start) / Stopwatch.Frequency;
-        string hint = !cancelling && seconds >= 5 && member.StartsWith("Open", StringComparison.Ordinal)
-            ? " · Проверьте сетевые ссылки" : "";
-        return (cancelling ? "Остановка · " : "") + action + " · " + seconds + " с" + hint;
+        string label = action + " · " + seconds + " с";
+        if (cancelling) return new Notice("Остановка", label);
+        string? hint = seconds >= 5 && member.StartsWith("Open", StringComparison.Ordinal)
+            ? "Проверьте сетевые ссылки" : null;
+        return new Notice(label, hint);
     }
 }

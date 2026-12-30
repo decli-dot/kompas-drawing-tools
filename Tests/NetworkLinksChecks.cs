@@ -99,18 +99,29 @@ internal static partial class Program
             using (CadActivity.Begin("Open", now, new object?[] { "private.a3d", true, true }))
             {
                 Check(activity.Describe(false, now) == null, "Do not flicker between fast calls");
-                Check(activity.Describe(false, later) is string message && message.Contains("сборки") &&
-                    message.Contains("11 с") && message.Contains("сетевые ссылки") && !message.Contains("private"),
-                    "Show the slow operation without a document path");
+                Check(activity.Describe(false, now + 2 * Stopwatch.Frequency) is { Detail: null },
+                    "Do not suggest checking links before a sustained wait");
+                Check(activity.Describe(false, later) is { } message &&
+                    message.Title == "Открытие сборки · 11 с" && message.Detail == "Проверьте сетевые ссылки" &&
+                    message.Text == message.Title + " · " + message.Detail && !message.Text.Contains("private"),
+                    "The narrow hint and the full accessible message must not contain a path");
                 using (CadActivity.Begin("Open", now, new object?[] { "private.m3d", false, false }))
-                    Check(activity.Describe(true, later)?.StartsWith("Остановка · Открытие копии") == true,
+                    Check(activity.Describe(true, later) is { Title: "Остановка", Detail: "Открытие копии детали · 11 с" },
                         "Closing a scratch model must not hide the pending cancellation");
-                Check(activity.Describe(false, later)?.Contains("сборки") == true, "Nested calls restore the previous stage");
+                Check(activity.Describe(false, later)?.Text.Contains("сборки") == true, "Nested calls restore the previous stage");
             }
             Check(activity.Describe(false, later) == null, "Finished COM call left a stale warning");
         }
         using (CadActivity.Begin("Open", now, Array.Empty<object?>()))
             Check(activity.Describe(false, later) == null, "Detached COM activity");
+        foreach (int scale in new[] { 1, 2 })
+        {
+            int Split(int width, int height) => OperationMeter.DetailTop(new Size(width*scale,height*scale),
+                350*scale,19*scale,15*scale);
+            Check(Split(200,40)==22*scale && Split(349,34)==19*scale &&
+                Split(350,40)==0 && Split(500,40)==0 && Split(200,33)==0,
+                "Move the detail below the title only if both lines fit above the progress bar");
+        }
         Check(OperationMeter.Estimate(1,10,2000,0) == "" && OperationMeter.Estimate(3,9,750,0) == "" &&
             OperationMeter.Estimate(2,10,4000,0) == "≈ 16 с" && OperationMeter.Estimate(4,4,6000,0) == "" &&
             OperationMeter.Estimate(3,9,3000,4000) == "", "Estimate only measurable work, hide after stalls");
