@@ -63,10 +63,32 @@ internal static partial class Program
             Check(File.ReadAllBytes(staged).SequenceEqual(Sample(expected,eol)),"IGES dates are stable on repeat");
         }
 
+        foreach (var sample in new[]
+        {
+            (Model: "240229:235958", Created: "240229.235959"),
+            (Model: "240229:125959", Created: "240229.130000"),
+            (Model: "240228:235959", Created: "240229.000000"),
+            (Model: "240229:235959", Created: "240301.000000"),
+            (Model: "241231:235959", Created: "250101.000000")
+        })
+        {
+            string header=Head("Дата,;H","stage.igs");
+            string raw=header+"16H-17741130:"+sample.Created.Substring(7)+","+details+"13H"+sample.Model+";";
+            string expected=header+"13H"+sample.Created+",   "+details+"13H"+sample.Model.Replace(':','.')+";";
+            File.WriteAllBytes(staged,Sample(raw,"\r\n"));
+            IgesFile.Prepare(staged);
+            ExportFiles.CheckIges(staged);
+            IgesFile.Prepare(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(Sample(expected,"\r\n")),
+                "The IGES file stamp can follow the model stamp by one second across midnight");
+        }
+
         string correct="13H240229:235958;";
         foreach (string dates in new[]
         {
             wrong+details+"13H230229:235958;", wrong+details+"13H240229:235959;",
+            wrong+details+"13H240229:235956;", "16H-17741130:000000,"+details+correct,
+            "16H-17741130:240000,"+details+"13H240229:235959;",
             wrong+details+"13H240229.235958;", wrong+details+"13H240229:23595;",
             wrong+details+"13H240229:235958!", wrong+details+";", wrong+"1E-6;",
             "16H-17750101:235958,"+details+correct, "15H20240229.235958,"+details+correct,

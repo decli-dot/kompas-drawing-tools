@@ -118,8 +118,9 @@ internal static class IgesFile
     }
 
     // KOMPAS v23 can write a negative year in Global 18. Recover the
-    // converter's date only for its known placeholder and an exact clock
-    // match with Global 25 (IGES 5.3, 2.2.4.3.18 and 2.2.4.3.25).
+    // date only for its known placeholder. C3D records the model clock
+    // first and can produce the file stamp a second later (Global 25 and
+    // Global 18, IGES 5.3, 2.2.4.3.25 and 2.2.4.3.18).
     private static void NormalizeConverterDates(string global, int cursor, byte[] bytes)
     {
         const string placeholder = "16H-17741130:";
@@ -149,15 +150,23 @@ internal static class IgesFile
             }
             if (field == 25)
             {
-                if (cursor - token != 16 || string.CompareOrdinal(global, token, "13H", 0, 3) != 0 ||
-                    string.CompareOrdinal(global, generated + placeholder.Length, global, token + 10, 6) != 0) return;
+                if (cursor - token != 16 || string.CompareOrdinal(global, token, "13H", 0, 3) != 0) return;
                 string date = global.Substring(token + 3, 13);
                 if (!DateTime.TryParseExact(date, "yyMMdd':'HHmmss", CultureInfo.InvariantCulture,
-                    DateTimeStyles.None, out _)) return;
+                    DateTimeStyles.None, out var model)) return;
+
+                // Preserve both observed times, including a rollover at midnight.
+                var created = model;
+                if (string.CompareOrdinal(global, generated + placeholder.Length, global, token + 10, 6) != 0)
+                {
+                    created = model.AddSeconds(1);
+                    string clock = created.ToString("HHmmss", CultureInfo.InvariantCulture);
+                    if (string.CompareOrdinal(global, generated + placeholder.Length, clock, 0, 6) != 0) return;
+                }
 
                 // The shorter date frees three columns. Leave them as leading
                 // blanks on numeric parameter 19 without shifting other fields.
-                string stamp = "13H" + date.Replace(':', '.') + ",   ";
+                string stamp = "13H" + created.ToString("yyMMdd.HHmmss", CultureInfo.InvariantCulture) + ",   ";
                 Encoding.ASCII.GetBytes(stamp, 0, stamp.Length, bytes, generated);
                 bytes[token + 9] = (byte)'.';
             }
