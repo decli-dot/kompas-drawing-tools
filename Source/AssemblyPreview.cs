@@ -37,7 +37,7 @@ internal sealed partial class AssemblyPreview : Control
     private CancellationTokenSource? request;
     private Bitmap? frame;
     private PreviewMesh? frameSource;
-    private CancellationTokenSource? rendering;
+    private FrameJob? rendering;
     private bool frameNeeded=true, renderingMotion;
     private PreviewMesh? mesh;
     private string note = "";
@@ -381,54 +381,105 @@ internal sealed partial class AssemblyPreview : Control
         Invalidate();
     }
 
-    private void CancelFrame()
+    // The worker owns only the new bitmap. The displayed frame and the
+    // pending job are both owned by the control's thread.
+    private sealed class FrameJob
     {
-        if (rendering==null) return;
-        rendering.Cancel();
-        frameNeeded=true;
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly Task<Bitmap> Result;
+
+        internal FrameJob(Func<CancellationToken,Bitmap> draw)
+        {
+            var token = Stop.Token;
+            Result = Task.Run(() => draw(token), token);
+        }
     }
 
-    // Only immutable triangle data and a snapshot of the view leave the UI.
-    // Never dispatch drawing to the STA used by the CAD model and export.
-    private async void RenderFrame(PreviewMesh source,Size size)
+    private void CancelFrame()
     {
-        if (!Visible || IsDisposed || Disposing) return;
-        frameNeeded=false;
-        frameSource=source;
-        var rotation=Rotation;
-        var center=pivot;
-        var extent=span;
-        var offset=pan;
-        float factor=zoom;
-        var paper=Subtle;
-        bool motion=renderingMotion=moving;
-        using var job=rendering=new CancellationTokenSource();
+        if (rendering == null) return;
+        rendering.Stop.Cancel();
+        frameNeeded = true;
+    }
+
+    private void RenderFrame(PreviewMesh source, Size size)
+    {
+        if (!Visible || !IsHandleCreated || IsDisposed || Disposing) return;
+        frameNeeded = false;
+        frameSource = source;
+        var rotation = Rotation;
+        var center = pivot;
+        var extent = span;
+        var offset = pan;
+        float factor = zoom;
+        var paper = Subtle;
+        bool motion = renderingMotion = moving;
+        var job = rendering = new FrameJob(token => MeshRenderer.ScreenFrame(
+            source, size, rotation, center, extent, offset, factor, paper, motion, token));
+
+        // Painting can also run without a WinForms SynchronizationContext.
+        // Do not rely on await to return to the owner of the GDI+ image.
+        _ = job.Result.ContinueWith(_ =>
+        {
+            try { BeginInvoke(new Action(() => PresentFrame(job))); }
+            catch (InvalidOperationException)
+            {
+                // The handle was destroyed. AbandonFrame owns the result.
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void PresentFrame(FrameJob job)
+    {
+        if (job != rendering) return;
+        rendering = null;
+        using var stop = job.Stop;
         try
         {
-            var next=await Task.Run(()=>MeshRenderer.ScreenFrame(source,size,rotation,center,extent,
-                offset,factor,paper,motion,job.Token),job.Token);
-            if (job.IsCancellationRequested || IsDisposed || Disposing || Flat || source!=mesh)
+            var next = job.Result.GetAwaiter().GetResult(); // Already complete.
+            if (stop.IsCancellationRequested || IsDisposed || Disposing || Flat || frameSource != mesh)
             {
                 next.Dispose();
                 return;
             }
             frame?.Dispose();
-            frame=next;
+            frame = next;
         }
-        catch (OperationCanceledException) when (job.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception ex) when (ex is OutOfMemoryException or ArgumentException or System.Runtime.InteropServices.ExternalException)
         {
-            if (!job.IsCancellationRequested)
+            if (!stop.IsCancellationRequested)
             {
                 frame?.Dispose();
-                frame=null;
+                frame = null;
             }
         }
         finally
         {
-            rendering=null;
             if (!IsDisposed && !Disposing && Visible) Invalidate();
         }
+    }
+
+    private void AbandonFrame()
+    {
+        if (rendering is not { } job) return;
+        rendering = null;
+        frameNeeded = true;
+        job.Stop.Cancel();
+        // A queued BeginInvoke can be lost with the handle. Reclaim only the
+        // unpublished result and never wait for the worker on the UI thread.
+        _ = job.Result.ContinueWith(done =>
+        {
+            using var stop = job.Stop;
+            if (done.Status == TaskStatus.RanToCompletion) done.Result.Dispose();
+            else _ = done.Exception;
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        AbandonFrame();
+        base.OnHandleDestroyed(e);
     }
 
     private void LocateButtons()
@@ -597,7 +648,7 @@ internal sealed partial class AssemblyPreview : Control
         if (disposing)
         {
             Cancel();
-            CancelFrame();
+            AbandonFrame();
             Worker.Dispose();
             fitHint.Dispose();
             delay.Dispose();

@@ -39,6 +39,34 @@ internal static partial class Program
         preview.SetItem(tree,null);
         remember.Invoke(preview,new object[]{root.Item,mesh});
         remember.Invoke(preview,new object[]{other.Item,opposite});
+        // A preview can be painted before an application message loop has
+        // installed its synchronization context. Completion still belongs to
+        // the control's owner, even during a nested paint or a handle change.
+        int owner=System.Threading.Thread.CurrentThread.ManagedThreadId;
+        int wrongThread=0;
+        preview.Invalidated+=(_,_)=>{
+            if (System.Threading.Thread.CurrentThread.ManagedThreadId!=owner)
+                System.Threading.Interlocked.Increment(ref wrongThread);
+        };
+        preview.SetItem(tree,root.Item);
+        var context=System.Threading.SynchronizationContext.Current;
+        try
+        {
+            System.Threading.SynchronizationContext.SetSynchronizationContext(null);
+            preview.Refresh();
+        }
+        finally { System.Threading.SynchronizationContext.SetSynchronizationContext(context); }
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        while ((Field("rendering")!=null || Field("frame")==null) && timer.ElapsedMilliseconds<7000)
+        {
+            Application.DoEvents();
+            System.Threading.Thread.Sleep(2);
+        }
+        Check(Field("rendering")==null && Field("frame") is Bitmap, "A frame must reach the preview without an ambient context");
+        Check(System.Threading.Volatile.Read(ref wrongThread)==0, "The renderer invalidated the window from a worker thread");
+        preview.SetItem(tree,other.Item);
+        preview.Refresh();
+        typeof(Control).GetMethod("RecreateHandle",flags)!.Invoke(preview,null);
         for (int i=0;i<8;i++)
         {
             preview.SetItem(tree,i%2==0 ? root.Item : other.Item);
@@ -72,7 +100,9 @@ internal static partial class Program
         preview.SetItem(null,null);
         preview.Dispose();
         Application.DoEvents();
-        Console.WriteLine("PASS: obsolete preview cancellation, selected mesh pixels, clearing and disposal.");
+        Check(Field("rendering")==null && Field("frame")==null, "A closed preview retained a frame");
+        Check(System.Threading.Volatile.Read(ref wrongThread)==0, "The preview must repaint on its UI thread");
+        Console.WriteLine("PASS: UI-thread preview frames, handle recreation, cancellation, selected pixels and disposal.");
     }
 
     private static void CheckAssemblyWorkspace()
