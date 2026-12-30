@@ -44,7 +44,13 @@ internal static partial class Program
             string path = Path.Combine(folder, "Пример.m3d");
             var missing = new HashSet<string>(StringComparer.Ordinal);
             Check(KompasAssembly.SourceStamp(path, missing) == null && missing.Contains(path), "Remember a failed lookup during one walk");
-            byte[] block = Encoding.Unicode.GetBytes(layout + "\0" + layout + "\0")
+            string parent = @"\\demo.invalid\ТолькоДляПоиска\" + new string('Я', 96) + @"\Узел.A3D";
+            Check(new NetworkLinks.Finding("Деталь.M3D", NetworkLinks.Kind.External, parent).ToAssembly &&
+                !new NetworkLinks.Finding("Узел.a3d", NetworkLinks.Kind.External, parent).ToAssembly &&
+                !new NetworkLinks.Finding("Лист.m3d", NetworkLinks.Kind.External, model).ToAssembly &&
+                !new NetworkLinks.Finding("Лист.m3d", NetworkLinks.Kind.FormerLocation, parent).ToAssembly,
+                "Only a link from a part to an assembly has the dedicated category");
+            byte[] block = Encoding.Unicode.GetBytes(layout + "\0" + layout + "\0" + parent + "\0")
                 .Concat(new byte[] { 0x7f }).Concat(Encoding.Unicode.GetBytes(image + "\0")).ToArray();
             byte[] content = new byte[] { 75, 70 }.Concat(block).ToArray();
             byte[] info = new byte[38];
@@ -76,7 +82,7 @@ internal static partial class Program
             var original = File.ReadAllBytes(path);
             var report = NetworkLinks.Scan(new[] { folder }, true, default);
             Check(report.Checked == 1 && report.WithLinks == 1 && report.Skipped == 2 && !report.Limited &&
-                report.Rows.Count == 5 && report.Rows.Any(x => x.Type == NetworkLinks.Kind.Layout && x.Target == layout) &&
+                report.Rows.Count == 6 && report.Rows.Any(x => x.Type == NetworkLinks.Kind.Layout && x.Target == layout) &&
                 report.Rows.Any(x => x.Type == NetworkLinks.Kind.Image && x.Target == image) &&
                 report.Rows.Any(x => x.Type == NetworkLinks.Kind.FormerLocation && x.Target == model) &&
                 original.SequenceEqual(File.ReadAllBytes(path)), "Read-only KF scan, both UTF-16 alignments, invalid offset and prohibited XML");
@@ -96,7 +102,19 @@ internal static partial class Program
             var task = window.CheckAsync(new[] { path }, false);
             var timer = Stopwatch.StartNew();
             while (!task.IsCompleted && timer.Elapsed.TotalSeconds < 10) { Application.DoEvents(); Thread.Sleep(2); }
-            Check(task.IsCompleted && !task.IsFaulted && grid.RowCount == 3 && query.Enabled, "Local results in a standalone dialog");
+            Check(task.IsCompleted && !task.IsFaulted && grid.RowCount == 4 && query.Enabled, "Local results in a standalone dialog");
+            Check((string)grid[1,0].Value == "К сборке" && (string)grid[2,0].Value == parent &&
+                Descendants(window).OfType<Label>().Any(x => x.Text.StartsWith("Деталь ссылается на сборку.")),
+                "Part references first, with full target value and specific help");
+            query.Text = "к сборке";
+            Check(grid.RowCount == 1 && (string)grid[2,0].Value == parent, "Find reverse links by category");
+            query.Text = "ТолькоДляПоиска";
+            Check(grid.RowCount == 1 && (string)grid[2,0].FormattedValue == @"…\Узел.A3D",
+                "Search the hidden part of a long path");
+            string tail = NetworkLinksDialog.FitPath(new string('Щ', 100) + ".m3d", grid.Font, grid.Dp(105));
+            Check(tail.StartsWith("Щ") && tail.Contains("…") && tail.EndsWith(".m3d") &&
+                NetworkLinksDialog.FitPath("A.m3d", grid.Font, grid.Dp(105)) == "A.m3d",
+                "Keep file extension without shortening compact names");
             query.Text = ".png";
             Check(grid.RowCount == 1 && (string)grid[2,0].Value == image, "Filter network paths");
             query.Text = "не найдено";
@@ -104,7 +122,9 @@ internal static partial class Program
             query.Clear();
             window.Size = window.MinimumSize;
             Application.DoEvents();
-            Check(grid.RowCount == 3 && grid.Height > 68 && grid.Width > 390, "Result after clearing a filter");
+            Check(grid.RowCount == 4 && grid.Height > 68 && grid.Width > 390, "Result after clearing a filter");
+            Check((string)grid[2,0].Value == parent && (string)grid[2,0].FormattedValue == @"…\Узел.A3D",
+                "Narrow view preserves the target file name and original value");
             window.Close();
         }
         finally { Directory.Delete(folder, true); }

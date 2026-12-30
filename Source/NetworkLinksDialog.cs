@@ -79,6 +79,15 @@ internal sealed class NetworkLinksDialog : Form
             var row = visible[e.RowIndex];
             e.Value = e.ColumnIndex switch { 0 => Path.GetFileName(row.Document), 1 => row.Category, _ => row.Target };
         };
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= visible.Length || e.ColumnIndex is not (0 or 2) ||
+                e.ColumnIndex == 2 && visible[e.RowIndex].Type == NetworkLinks.Kind.Skipped ||
+                e.Value is not string path || path.Length == 0) return;
+            int width = grid.Columns[e.ColumnIndex].Width - grid.Dp(10) - e.CellStyle.Padding.Horizontal;
+            e.Value = FitPath(path, e.CellStyle.Font ?? grid.Font, width);
+            e.FormattingApplied = true;
+        };
         grid.CellToolTipTextNeeded += (_, e) =>
         {
             if (e.RowIndex >= 0 && e.RowIndex < visible.Length)
@@ -124,6 +133,11 @@ internal sealed class NetworkLinksDialog : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.C) && grid.ContainsFocus && copy.Enabled)
+        {
+            copy.PerformClick();
+            return true;
+        }
         if (keyData == Keys.Escape)
         {
             if (query.Enabled && query.TextLength != 0) query.Clear();
@@ -175,12 +189,41 @@ internal sealed class NetworkLinksDialog : Form
         }
     }
 
+    // Only shorten the displayed cell. Filtering, tooltips and copying use the full paths.
+    internal static string FitPath(string path, Font font, int width)
+    {
+        bool Fits(string text) => TextRenderer.MeasureText(text, font, Size.Empty,
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width <= width;
+        if (Fits(path)) return path;
+        int slash = path.LastIndexOf('\\');
+        string name = path.Substring(slash + 1);
+        if (slash >= 0 && Fits(@"…\" + name)) return @"…\" + name;
+
+        // Keep the beginning of the file name and its extension even in a narrow column.
+        string Trim(int keep)
+        {
+            int end = Math.Min(keep, Math.Max(4, keep / 3));
+            int first = keep - end, last = name.Length - end;
+            if (first > 0 && char.IsHighSurrogate(name[first - 1])) first--;
+            if (last < name.Length && char.IsLowSurrogate(name[last])) last++;
+            return name.Substring(0, first) + "…" + name.Substring(last);
+        }
+        int lo = 0, hi = name.Length;
+        while (lo + 1 < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (Fits(Trim(mid))) lo = mid;
+            else hi = mid;
+        }
+        return Trim(lo);
+    }
+
     private void Filter()
     {
         string term = query.Text.Trim();
         bool Found(string text) => text.IndexOf(term, StringComparison.CurrentCultureIgnoreCase) >= 0;
         visible = last?.Rows.Where(x => term.Length == 0 || Found(x.Document) || Found(x.Category) || Found(x.Target))
-            .OrderBy(x => x.Type).ToArray() ?? Array.Empty<NetworkLinks.Finding>();
+            .OrderBy(x => x.ToAssembly ? -1 : (int)x.Type).ToArray() ?? Array.Empty<NetworkLinks.Finding>();
         grid.RowCount = visible.Length;
         if (visible.Length != 0) grid.CurrentCell = grid[0, 0];
         grid.Invalidate();
@@ -188,9 +231,9 @@ internal sealed class NetworkLinksDialog : Form
         SetLiveText(summary, last == null ? "Выберите файлы или папку с подпапками" :
             last.Checked + last.Skipped == 0 ? "Документы КОМПАСа не найдены" :
             (last.Limited ? "Частичная проверка · " : "") + $"Проверено {last.Checked} · со ссылками {last.WithLinks}" +
-            (last.OnlyHistory == 0 ? "" : $" · только прежний путь {last.OnlyHistory}") +
-            (last.Skipped == 0 ? "" : $" · пропущено {last.Skipped}") +
-            (term.Length == 0 ? "" : $" · строк {visible.Length}"));
+            (last.OnlyHistory == 0 ? "" : $" · только прежний путь {last.OnlyHistory}") +
+            (last.Skipped == 0 ? "" : $" · пропущено {last.Skipped}") +
+            (term.Length == 0 ? "" : $" · строк {visible.Length}"));
         Describe();
     }
 
@@ -202,6 +245,8 @@ internal sealed class NetworkLinksDialog : Form
         {
             NetworkLinks.Kind.Layout => "Проверьте библиотеку оформления спецификации в КОМПАСе. Недоступный сетевой путь может замедлить открытие.",
             NetworkLinks.Kind.Image => "Проверьте ссылку на изображение. Если файл доступен, в КОМПАСе можно указать его новое расположение или встроить изображение в документ.",
+            NetworkLinks.Kind.External when Selected?.ToAssembly == true =>
+                "Деталь ссылается на сборку. В КОМПАСе откройте «Файл → Информация о документе → Внешние ссылки». Сверьте сборку и исполнение на копии.",
             NetworkLinks.Kind.External => "В КОМПАСе откройте «Файл → Информация о документе → Внешние ссылки». Проверьте, используется ли этот путь. Доступность сервера не проверялась.",
             NetworkLinks.Kind.FormerLocation => "Документ раньше хранился по этому адресу. Одна эта запись не подтверждает, что КОМПАС обращается к серверу.",
             NetworkLinks.Kind.Skipped => "Проверьте доступ к локальной копии. Проверка поддерживает форматы КОМПАС-3D v21–23.",

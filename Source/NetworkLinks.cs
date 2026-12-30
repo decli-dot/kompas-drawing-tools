@@ -18,11 +18,14 @@ internal sealed class NetworkLinks
     {
         internal readonly string Document, Target;
         internal readonly Kind Type;
+        internal bool ToAssembly => Type == Kind.External &&
+            Document.EndsWith(".m3d", StringComparison.OrdinalIgnoreCase) &&
+            Target.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase);
         internal string Category => Type switch
         {
             Kind.Layout => "Оформление",
             Kind.Image => "Изображение",
-            Kind.External => "Ссылка",
+            Kind.External => ToAssembly ? "К сборке" : "Ссылка",
             Kind.FormerLocation => "Прежний путь",
             _ => "Пропущено"
         };
