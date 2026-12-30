@@ -24,7 +24,7 @@ internal static class IgesFile
         using var file = opened!;
         var preferences = Validate(file, prepare: true);
         file.Position = 0;
-        RemoveWorkingFolder(file);
+        PrepareHeader(file);
         // PREF=3 gives the importer the choice of the UV or 3D curve. Keep the
         // original points, parameterization, references and model tolerance.
         foreach (long offset in preferences)
@@ -50,7 +50,7 @@ internal static class IgesFile
     }
 
     // KOMPAS writes the full temporary path into Global parameter 4.
-    private static void RemoveWorkingFolder(FileStream file)
+    private static void PrepareHeader(FileStream file)
     {
         var offsets = new List<long>();
         var header = new List<byte>();
@@ -80,20 +80,25 @@ internal static class IgesFile
         if (length == 0) throw Invalid();
         int name = cursor - 1;
         while (name > start && bytes[name - 1] != '\\' && bytes[name - 1] != '/') name--;
-        if (name == start) return;
-        int keep = cursor - 1 - name;
-        if (keep <= 0) throw Invalid();
-
-        // Preserve field length with blanks inside the string. No subsequent
-        // fields, record numbers, byte encodings or geometry need rewriting.
-        Buffer.BlockCopy(bytes, name, bytes, start, keep);
-        for (int i = keep; i < length; i++) bytes[start + i] = (byte)' ';
-        for (int i = start; i < start + length;)
+        if (name != start)
         {
-            int count = Math.Min(72 - i % 72, start + length - i);
-            file.Position = offsets[i / 72] + i % 72;
-            file.Write(bytes, i, count);
-            i += count;
+            int keep = cursor - 1 - name;
+            if (keep <= 0) throw Invalid();
+            Buffer.BlockCopy(bytes, name, bytes, start, keep);
+            for (int i = keep; i < length; i++) bytes[start + i] = (byte)' ';
+        }
+
+        // Edit the data columns only. Retain the original encoding of the
+        // product, author and organization, and all physical record offsets.
+        NormalizeConverterDates(global, cursor, bytes);
+        for (int i = 0; i < offsets.Count; i++)
+        {
+            int from = i * 72, end = from + 72;
+            while (from < end && bytes[from] == header[from]) from++;
+            if (from == end) continue;
+            while (bytes[end - 1] == header[end - 1]) end--;
+            file.Position = offsets[i] + from % 72;
+            file.Write(bytes, from, end - from);
         }
 
         int ReadString()
@@ -110,6 +115,54 @@ internal static class IgesFile
 
         static InvalidDataException Invalid() =>
             new("Не удалось проверить имя файла в заголовке IGES. Проверьте формат конвертера КОМПАСа.");
+    }
+
+    // KOMPAS v23 can write a negative year in Global 18. Recover the
+    // converter's date only for its known placeholder and an exact clock
+    // match with Global 25 (IGES 5.3, 2.2.4.3.18 and 2.2.4.3.25).
+    private static void NormalizeConverterDates(string global, int cursor, byte[] bytes)
+    {
+        const string placeholder = "16H-17741130:";
+        int generated = -1;
+        for (int field = 5; field <= 25; field++)
+        {
+            while (cursor < global.Length && global[cursor] == ' ') cursor++;
+            int token = cursor;
+            // A comma or semicolon inside a counted string is literal data.
+            while (cursor < global.Length && global[cursor] >= '0' && global[cursor] <= '9') cursor++;
+            if (cursor < global.Length && global[cursor] == 'H')
+            {
+                if (!int.TryParse(global.Substring(token, cursor - token), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out int size) || size >= global.Length - cursor - 1) return;
+                cursor += 1 + size;
+            }
+            else
+            {
+                while (cursor < global.Length && global[cursor] != ',' && global[cursor] != ';') cursor++;
+            }
+            if (cursor >= global.Length || (global[cursor] != ',' && (field != 25 || global[cursor] != ';'))) return;
+            if (field == 18)
+            {
+                if (cursor - token != 19 || string.CompareOrdinal(global, token, placeholder, 0, placeholder.Length) != 0)
+                    return;
+                generated = token;
+            }
+            if (field == 25)
+            {
+                if (cursor - token != 16 || string.CompareOrdinal(global, token, "13H", 0, 3) != 0 ||
+                    string.CompareOrdinal(global, generated + placeholder.Length, global, token + 10, 6) != 0) return;
+                string date = global.Substring(token + 3, 13);
+                if (!DateTime.TryParseExact(date, "yyMMdd':'HHmmss", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out _)) return;
+
+                // The shorter date frees three columns. Leave them as leading
+                // blanks on numeric parameter 19 without shifting other fields.
+                string stamp = "13H" + date.Replace(':', '.') + ",   ";
+                Encoding.ASCII.GetBytes(stamp, 0, stamp.Length, bytes, generated);
+                bytes[token + 9] = (byte)'.';
+            }
+            cursor++;
+        }
     }
 
     // Verify the uncompressed, ordered records emitted by the KOMPAS solid

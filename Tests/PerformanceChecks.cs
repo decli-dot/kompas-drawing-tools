@@ -38,6 +38,49 @@ internal static partial class Program
             Check(File.ReadAllBytes(staged).SequenceEqual(expected),"IGES header already has a bare file name");
         }
 
+        // C3D marks the creation date with a negative year, but records the
+        // same clock reading and a valid day in the model time stamp.
+        string Head(string product,string name) => "1H,,1H;,"+Field(product)+Field(name)+
+            "0H,3H1.0,32,38,6,308,15,7Ha,;bHcD,1,2,2HMM,1000,1,";
+        const string details="1E-6,50000,6HИмя,;H,5Hа;б,в,0,0,";
+        const string wrong="16H-17741130:235958,";
+        for (int offset=0;offset<72;offset++)
+        {
+            string product="Изделие,;H"+new string('z',offset);
+            string dir=offset%2==0 ? @"C:\Локально,;\" : "";
+            string file="stage.igs";
+            string eol=offset%3==0 ? "\n" : "\r\n";
+            string end=offset%5==0 ? ",6Ha;b,cD;" : ";";
+            string raw=Head(product,dir+file)+wrong+details+"13H240229:235958"+end;
+            string expected=Head(product,file.PadRight(dir.Length+file.Length))+
+                "13H240229.235958,   "+details+"13H240229.235958"+end;
+            File.WriteAllBytes(staged,Sample(raw,eol));
+            IgesFile.Prepare(staged);
+            ExportFiles.CheckIges(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(Sample(expected,eol)),
+                "Recover IGES converter dates without changing geometry, units or non-ASCII model properties");
+            IgesFile.Prepare(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(Sample(expected,eol)),"IGES dates are stable on repeat");
+        }
+
+        string correct="13H240229:235958;";
+        foreach (string dates in new[]
+        {
+            wrong+details+"13H230229:235958;", wrong+details+"13H240229:235959;",
+            wrong+details+"13H240229.235958;", wrong+details+"13H240229:23595;",
+            wrong+details+"13H240229:235958!", wrong+details+";", wrong+"1E-6;",
+            "16H-17750101:235958,"+details+correct, "15H20240229.235958,"+details+correct,
+            "13H240229.235958,"+details+"13H240229.235958;",
+            "16H-17741130:265958,"+details+"13H240229:265958;",
+            wrong+"1E-6,50000,9999999999999Htest,5Hа;б,в,0,0,"+correct
+        })
+        {
+            byte[] original=Sample(Head(wrong+details+correct,"name.igs")+dates,"\n");
+            File.WriteAllBytes(staged,original);
+            IgesFile.Prepare(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(original),"Never guess an IGES date");
+        }
+
         byte[] held=File.ReadAllBytes(staged);
         using (var reader=new FileStream(staged,FileMode.Open,FileAccess.Read,FileShare.Read))
         {
