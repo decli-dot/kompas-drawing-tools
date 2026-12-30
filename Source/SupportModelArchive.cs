@@ -26,6 +26,15 @@ internal static class SupportModelArchive
     internal static byte[]? Inflate(byte[] data, int offset, int length, ref int limit,
         CancellationToken token, int maxRecord = int.MaxValue)
     {
+        var bytes = InflateFirst(data, offset, length, ref limit, token, maxRecord, out int consumed);
+        return consumed == length ? bytes : null;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static byte[]? InflateFirst(byte[] data, int offset, int length, ref int limit,
+        CancellationToken token, int maxRecord, out int consumed)
+    {
+        consumed = 0;
         var decoder = new Inflater();
         decoder.SetInput(data, offset, length);
         using var result = new MemoryStream();
@@ -43,7 +52,9 @@ internal static class SupportModelArchive
             }
         }
         catch (ICSharpCode.SharpZipLib.SharpZipBaseException) { return null; }
-        return decoder.IsFinished && decoder.TotalIn == length ? result.ToArray() : null;
+        if (!decoder.IsFinished || decoder.TotalIn <= 0 || decoder.TotalIn > length) return null;
+        consumed = (int)decoder.TotalIn;
+        return result.ToArray();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

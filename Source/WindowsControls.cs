@@ -8,6 +8,34 @@ namespace KompasDrawingTools;
 
 internal class WorkshopGrid : DataGridView
 {
+    // Retain the identifying suffix of a designation, or both ends of
+    // a filename or operation name. Only the displayed cell is shortened.
+    internal static string ShortenCell(string name, Func<string,bool> fits, bool suffixOnly=false)
+    {
+        string Trim(int keep)
+        {
+            int end = suffixOnly ? keep : Math.Min(keep, Math.Max(4, keep / 3));
+            int first = keep - end, last = name.Length - end;
+            if (first > 0 && char.IsHighSurrogate(name[first - 1])) first--;
+            if (last < name.Length && char.IsLowSurrogate(name[last])) last++;
+            return name.Substring(0, first) + "…" + name.Substring(last);
+        }
+        int lo = 0, hi = name.Length;
+        while (lo + 1 < hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            if (fits(Trim(mid))) lo = mid;
+            else hi = mid;
+        }
+        if (suffixOnly && lo>0)
+        {
+            // Start on a complete group of the designation when possible.
+            int dot=name.IndexOf('.',name.Length-lo-1);
+            if (dot>=0 && dot<=name.Length-4) lo=name.Length-dot-1;
+        }
+        return Trim(lo);
+    }
+
     internal WorkshopGrid()
     {
         DoubleBuffered = true;

@@ -43,6 +43,7 @@ internal static partial class Program
         string Head(string product,string name) => "1H,,1H;,"+Field(product)+Field(name)+
             "0H,3H1.0,32,38,6,308,15,7Ha,;bHcD,1,2,2HMM,1000,1,";
         const string details="1E-6,50000,6HИмя,;H,5Hа;б,в,0,0,";
+        const string clean="1E-6,50000,        ,5Hа;б,в,0,0,";
         const string wrong="16H-17741130:235958,";
         for (int offset=0;offset<72;offset++)
         {
@@ -53,12 +54,12 @@ internal static partial class Program
             string end=offset%5==0 ? ",6Ha;b,cD;" : ";";
             string raw=Head(product,dir+file)+wrong+details+"13H240229:235958"+end;
             string expected=Head(product,file.PadRight(dir.Length+file.Length))+
-                "13H240229.235958,   "+details+"13H240229.235958"+end;
+                "13H240229.235958,   "+clean+"13H240229.235958"+end;
             File.WriteAllBytes(staged,Sample(raw,eol));
             IgesFile.Prepare(staged);
             ExportFiles.CheckIges(staged);
             Check(File.ReadAllBytes(staged).SequenceEqual(Sample(expected,eol)),
-                "Recover IGES converter dates without changing geometry, units or non-ASCII model properties");
+                "Clear author and recover IGES dates, retaining geometry, units, product and organization");
             IgesFile.Prepare(staged);
             Check(File.ReadAllBytes(staged).SequenceEqual(Sample(expected,eol)),"IGES dates are stable on repeat");
         }
@@ -74,7 +75,7 @@ internal static partial class Program
         {
             string header=Head("Дата,;H","stage.igs");
             string raw=header+"16H-17741130:"+sample.Created.Substring(7)+","+details+"13H"+sample.Model+";";
-            string expected=header+"13H"+sample.Created+",   "+details+"13H"+sample.Model.Replace(':','.')+";";
+            string expected=header+"13H"+sample.Created+",   "+clean+"13H"+sample.Model.Replace(':','.')+";";
             File.WriteAllBytes(staged,Sample(raw,"\r\n"));
             IgesFile.Prepare(staged);
             ExportFiles.CheckIges(staged);
@@ -93,14 +94,35 @@ internal static partial class Program
             wrong+details+"13H240229:235958!", wrong+details+";", wrong+"1E-6;",
             "16H-17750101:235958,"+details+correct, "15H20240229.235958,"+details+correct,
             "13H240229.235958,"+details+"13H240229.235958;",
-            "16H-17741130:265958,"+details+"13H240229:265958;",
-            wrong+"1E-6,50000,9999999999999Htest,5Hа;б,в,0,0,"+correct
+            "16H-17741130:265958,"+details+"13H240229:265958;"
         })
         {
-            byte[] original=Sample(Head(wrong+details+correct,"name.igs")+dates,"\n");
+            string prefix=Head(wrong+details+correct,"name.igs");
+            byte[] original=Sample(prefix+dates,"\n");
             File.WriteAllBytes(staged,original);
             IgesFile.Prepare(staged);
-            Check(File.ReadAllBytes(staged).SequenceEqual(original),"Never guess an IGES date");
+            Check(File.ReadAllBytes(staged).SequenceEqual(Sample(prefix+dates.Replace(details,clean),"\n")),
+                "Clear only the author even when the converter dates cannot be recovered");
+        }
+
+        // Vary the byte position of the author across all record columns.
+        // The same text inside another counted property must survive.
+        for (int offset=0;offset<72;offset++)
+        {
+            string author="Автор,;H"+new string('я',83);
+            string token=Field(author).TrimEnd(',');
+            string prefix=Head(author+new string('x',offset),"stage.igs");
+            if (offset%2==0) prefix=",,"+prefix.Substring(8);
+            prefix+=(offset%3==0 ? "" : "15H20240229.235958")+",1E-6,50000, ";
+            string tail=offset%5==0 ? ";" : ", "+Field(author)+"0,0,13H240229.235958;";
+            string eol=offset%2==0 ? "\r\n" : "\n";
+            byte[] expected=Sample(prefix+new string(' ',token.Length)+tail,eol);
+            File.WriteAllBytes(staged,Sample(prefix+token+tail,eol));
+            ExportFiles.CheckIges(staged);
+            IgesFile.Prepare(staged);
+            IgesFile.Prepare(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(expected),
+                "Remove a multi-record author without shifting record boundaries or altering other properties");
         }
 
         byte[] held=File.ReadAllBytes(staged);
@@ -113,7 +135,9 @@ internal static partial class Program
         }
 
         foreach (string bad in new[] { "", "1H,,1H;,0H,0H,", "1H,,1H;,99999999999Hshort,",
-            "1H,,1H;,1Ha,7Hbad,", @"1H,,1H;,1Ha,3HC:\,", "1H,,1H;,1Ha,4Htest!" })
+            "1H,,1H;,1Ha,7Hbad,", @"1H,,1H;,1Ha,3HC:\,", "1H,,1H;,1Ha,4Htest!",
+            Head("Test","stage.igs")+wrong+"1E-6,50000,9999999999999Htest,5Hа;б,в,0,0,"+correct,
+            Head("Test","stage.igs")+"13H240229.235958,1E-6,50000,3Htest,0H,0,0;" })
         {
             byte[] before=Sample(bad,"\r\n");
             File.WriteAllBytes(staged,before);
@@ -186,6 +210,58 @@ internal static partial class Program
         Check(blocked && File.ReadAllText(staged)==truncated,"Validate the trailer before editing curve preferences");
     }
 
+    private static void CheckTubeVariants(ComponentRow example)
+    {
+        int? Lookup(int parent,params (int Parent,bool Variant,string Name,bool Same)[] entries) =>
+            KompasAssembly.TubeBlankIndex(parent,entries.Length,i=>
+            {
+                var entry=entries[i];
+                return (entry.Variant,entry.Parent==parent || i==parent,entry.Name,entry.Same);
+            });
+        var root=(-1,false,"",true);
+        var sibling=(0,false,"",true);
+        var first=(0,true,"Развёртка",true);
+        var second=(2,true,"  РАЗВЕРТКА  ",true);
+        Check(Lookup(0,root,first,sibling,second)==1 && Lookup(2,root,first,sibling,second)==3 &&
+            Lookup(3,root,first,sibling,second)==3,"Resolve the flat variant of this occurrence only");
+        Check(Lookup(2,root,first,sibling,(2,true,"Развёртка старая",true))==null &&
+            Lookup(0,root,(0,false,"Развёртка",true))==null &&
+            Lookup(2,root,first,sibling,(2,true,"Обработка",true))==null,
+            "A name fragment, sibling or regular execution cannot supply a tube blank");
+        bool Fails(Func<int?> run)
+        {
+            try { run();return false; }
+            catch (UserInputException) { return true; }
+        }
+        Check(Fails(()=>Lookup(0,root,first,(0,true,"развертка",true))) &&
+            Fails(()=>Lookup(0,root,(0,true,"Развёртка",false))) && Fails(()=>Lookup(2,root)),
+            "Reject ambiguous, mismatched or missing tube executions");
+
+        var source=example.ForBranch(1);
+        source.Material="Труба 30х30х2;Ст20";
+        source.Sheet=source.HasBends=true;
+        source.TubeBlank=(1,1250.5);
+        var next=source.ForBranch(1);
+        next.TubeBlank=null;
+        var prior=new AssemblyComposition { Reference=23 };
+        var live=new AssemblyComposition { Reference=23 };
+        prior.Add(source);
+        live.Add(next);
+        prior.Inspections.Clean=live.Inspections.Clean=true;
+        Check(source.CheckTubeBlank && live.PreviousTubeBlank(next,prior)==source.TubeBlank &&
+            AssemblyGeometryCache.Key(next)!=AssemblyGeometryCache.Key(source),
+            "Only fresh matching inspections can reuse a variant length");
+        next.ModelThickness=99;
+        Check(live.PreviousTubeBlank(next,prior)==null,"Reject changed thickness");
+        next.ModelThickness=source.ModelThickness;
+        next.SourceDigest="different";
+        Check(live.PreviousTubeBlank(next,prior)==null,"Reject changed variant source");
+        source.AssemblyMachining=true;
+        source.Occurrence=new PartOccurrence(source.Marking,false,true);
+        Check(!KompasAssembly.CanExportSavedIges(new ExportChoice(source,true,false),true),
+            "A tube with a flat variant must use a private model");
+    }
+
     private static void CheckAssemblyReuse(string dir,ComponentRow original)
     {
         var row=original.ForBranch(1);
@@ -217,10 +293,23 @@ internal static partial class Program
             SheetGeometryCache.Flags(ExportOptions.RemoveChamfers)!=SheetGeometryCache.Flags(ExportOptions.None),
             "Blank preparation must not reuse the original contour");
 
+        CheckTubeVariants(row);
         var pipe=row.ForBranch(1);
         pipe.Sheet=false;
         pipe.Material="Труба 42х7;08Х18Н10";
         pipe.TubeFeatures=(1,1);
+        string ordinaryKey = AssemblyGeometryCache.Key(pipe);
+        Check(!pipe.NeedsIgesTopology, "Ordinary tubes keep the surface transfer");
+        var folded = pipe.ForBranch(1);
+        folded.Sheet=true;
+        folded.HasBends=false;
+        Check(!folded.NeedsIgesTopology, "A flat sheet alone does not require topology");
+        string flatKey = AssemblyGeometryCache.Key(folded);
+        folded.HasBends=true;
+        Check(folded.NeedsIgesTopology && flatKey!=AssemblyGeometryCache.Key(folded) &&
+            ordinaryKey!=AssemblyGeometryCache.Key(folded), "Bent tube seams require a separate solid IGES cache entry");
+        folded.Kind=ComponentKind.Body;
+        Check(!folded.NeedsIgesTopology, "Selected assembly bodies stay isolated");
         bool Plain(ExportOptions opts=0) => AssemblyGeometryCache.PlainTube(new ExportChoice(pipe,true,false,opts));
         Check(Plain() && !Plain(ExportOptions.Tube) && !Plain(ExportOptions.RemoveChamfers) &&
             !Plain(ExportOptions.RemoveThreads),"Only unmodified tubes can reuse IGES");
@@ -267,6 +356,35 @@ internal static partial class Program
         }
         CheckIgesHeader(staged,lines);
         CheckIgesBoundaries(staged);
+        void TestTopology(bool accept, params int[] types)
+        {
+            var records = lines.Take(2).ToList();
+            string Field(int n) => n.ToString().PadLeft(8);
+            for (int i=0; i<types.Length; i++)
+            {
+                records.Add(Record(Field(types[i])+Field(i+1),'D',2*i+1));
+                records.Add(Record(Field(types[i])+Field(0)+Field(0)+Field(1),'D',2*i+2));
+            }
+            for (int i=0; i<types.Length; i++)
+            {
+                string data = types[i]==186 ? "186,3,1,0;" : types[i]+",1;";
+                records.Add(Record(data.PadRight(64)+Field(2*i+1),'P',i+1));
+            }
+            records.Add(Record("S      1G      1D"+(2*types.Length).ToString().PadLeft(7)+
+                "P"+types.Length.ToString().PadLeft(7),'T'));
+            var check = new ExportResult();
+            string target=Path.Combine(dir,"solid.igs");
+            ExportFiles.Write(check,target,temp => File.WriteAllLines(temp,records,System.Text.Encoding.ASCII),
+                requireSolid:true);
+            Check(File.Exists(target)==accept && check.Errors.Count==(accept ? 0 : 1) &&
+                check.Files.Count==(accept ? 1 : 0), "Reject a silent IGES mode fallback before publishing");
+            if (accept) File.Delete(target);
+        }
+        TestTopology(false,144);
+        TestTopology(false,186,514,510,508,504);
+        TestTopology(false,186,514,186,510,508,504,502);
+        TestTopology(false,186,510,514,508,504,502); // Pointer to a face, despite a separate shell.
+        TestTopology(true,186,514,510,508,504,502);
         Reject(lines.Take(5).ToArray(),"missing terminator");
         Reject(lines.Select(x=>x.Replace("144","110")).ToArray(),"curve only");
         Wrong(1,Record("",'G',2));

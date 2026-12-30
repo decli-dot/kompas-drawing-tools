@@ -44,6 +44,7 @@ internal sealed partial class AssemblyPage : TabPage
     private readonly ContextMenuStrip commandMenu = new() { Font = Body, Renderer = new ChoiceMenuRenderer() };
     private readonly List<string> log = new();
     private AssemblyComposition? composition;
+    private bool showModelOrigin;
     private readonly OperationMeter activity=new();
     private readonly OperationMeter dimensionsProgress=new(compact:true);
     private CancellationTokenSource? operation;
@@ -349,14 +350,16 @@ internal sealed partial class AssemblyPage : TabPage
         if (!table.Columns.Contains("result")) return;
         bool compact = !detailed.Checked;
         int available = table.Width - SystemInformation.VerticalScrollBarWidth - 3;
+        int statusWidth = table.Columns["result"].MinimumWidth;
+        if (compact && showModelOrigin) statusWidth = Math.Max(statusWidth, table.HeaderPixels(168));
         int left = available - table.Columns["select"].Width - table.Columns["qty"].Width -
-            table.Columns["result"].MinimumWidth - table.HeaderPixels(158);
+            statusWidth - table.HeaderPixels(158);
         ShowField("material", !compact || !EditingParameters && left >= table.HeaderPixels(135));
         ShowField("size", !compact || !EditingParameters && left >= table.HeaderPixels(135) + table.Columns["size"].Width);
         int fixedWidth = table.Columns.Cast<DataGridViewColumn>()
             .Where(c => c.Visible && c.Name is not ("name" or "material" or "result")).Sum(c => c.Width);
         int space = Math.Max(0, table.Width - SystemInformation.VerticalScrollBarWidth - 3 - fixedWidth);
-        int result = Math.Max(table.Columns["result"].MinimumWidth,
+        int result = Math.Max(statusWidth,
             Math.Min(table.HeaderPixels(detailed.Checked ? 320 : 220), space * 28 / 100));
         int material = !table.Columns["material"].Visible ? 0 :
             Math.Max(table.HeaderPixels(135), Math.Min(table.HeaderPixels(390), space * 31 / 100));
@@ -515,6 +518,7 @@ internal sealed partial class AssemblyPage : TabPage
         if (newSource && data!=null) assemblySupplies.Observe(data.Complete);
         if (data?.Product.Key!=productKey) production.Formats=Array.Empty<SheetFormat>();
         composition = data;
+        showModelOrigin = data?.Rows.Any(row => row.ReportProblem && row.ModelHint?.Source.Length > 0) == true;
         reportTab=ReportTab.Details;
         InvalidateReports();
         if (data != null && data.Complete.Inspections.Clean)

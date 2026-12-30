@@ -385,6 +385,7 @@ internal static partial class Program
         CheckNetworkLinks();
         CheckAssemblyActivity();
         CheckAssemblyWorkspace();
+        CheckModelDiagnostics();
         CheckPreviewFrames();
         CheckLargeAssemblyGrid(folder);
         CheckProductionModel(folder);

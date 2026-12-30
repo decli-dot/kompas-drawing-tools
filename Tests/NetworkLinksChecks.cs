@@ -57,7 +57,7 @@ internal static partial class Program
             info[0] = 75; info[1] = 70; info[5] = 23; info[6] = 1; info[15] = 16;
             BitConverter.GetBytes(block.Length).CopyTo(info, 24);
             BitConverter.GetBytes((ushort)block.Length).CopyTo(info, 36);
-            void Write(string target, byte[] index, string xml)
+            void Write(string target, byte[] index, string xml, byte[]? body = null)
             {
                 using var stream = File.Create(target);
                 using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
@@ -66,7 +66,7 @@ internal static partial class Program
                     using var item = zip.CreateEntry(name).Open();
                     item.Write(bytes, 0, bytes.Length);
                 }
-                Entry("Contents", content);
+                Entry("Contents", body ?? content);
                 Entry("SysInfo", index);
                 Entry("MetaProductInfo", Encoding.UTF8.GetBytes(xml));
             }
@@ -88,6 +88,49 @@ internal static partial class Program
                 original.SequenceEqual(File.ReadAllBytes(path)), "Read-only KF scan, both UTF-16 alignments, invalid offset and prohibited XML");
             Check(NetworkLinks.Scan(new[] { model, path, path }, false, default) is { Checked: 1, Skipped: 1 },
                 "No network lookup and no duplicate documents");
+            // A KF record can finish on a full page. The next page then starts
+            // a separate zlib stream, even if the first page has no short tail.
+            byte[] Record(string target, int bytes)
+            {
+                using var output = new MemoryStream();
+                var payload = new byte[bytes];
+                Field(target).CopyTo(payload, 0);
+                var encoder = new ICSharpCode.SharpZipLib.Zip.Compression.Deflater(0);
+                using (var compressed = new ICSharpCode.SharpZipLib.Zip.Compression.Streams.DeflaterOutputStream(output, encoder))
+                    compressed.Write(payload, 0, payload.Length);
+                return output.ToArray();
+            }
+            var full = Record(layout, 4085);
+            var next = Record(image, 160);
+            Check(full.Length == 4096, "Full compressed KF page fixture");
+            var both = full.Concat(next).ToArray();
+            var pageInfo = new byte[48];
+            Array.Copy(info, pageInfo, 28);
+            pageInfo[6] = 2;
+            BitConverter.GetBytes(both.Length).CopyTo(pageInfo, 24);
+            BitConverter.GetBytes((ushort)full.Length).CopyTo(pageInfo, 36);
+            BitConverter.GetBytes((long)full.Length).CopyTo(pageInfo, 38);
+            BitConverter.GetBytes((ushort)next.Length).CopyTo(pageInfo, 46);
+            string pages = Path.Combine(folder, "Страницы.m3d");
+            NetworkLinks ScanPages(byte[] records)
+            {
+                Write(pages, pageInfo, "<doc/>", new byte[] { 75, 70 }.Concat(records).ToArray());
+                return NetworkLinks.Scan(new[] { pages }, false, default);
+            }
+            var two = ScanPages(both);
+            Check(two.Checked == 1 && two.Skipped == 0 && two.Rows.Count == 2 &&
+                new HashSet<string>(two.Rows.Select(x => x.Target)).SetEquals(new[] { layout, image }),
+                "Read both KF records when the first ends at a full page boundary");
+            int budget = 1 << 20;
+            Check(SupportModelArchive.Inflate(both, 0, both.Length, ref budget, default) == null,
+                "Whole-record decoding must reject unconsumed data");
+            var misaligned = Record(layout, 4084).Concat(Record(image, 161)).ToArray();
+            Check(misaligned.Length == both.Length && ScanPages(misaligned) is { Checked: 0, Skipped: 1 },
+                "Refuse a stream boundary in the middle of a KF page");
+            both[both.Length - 1] ^= 1;
+            Check(ScanPages(both) is { Checked: 0, Skipped: 1 },
+                "A corrupt second record must not publish partial findings");
+
             using var stop = new CancellationTokenSource();
             bool stopped = false;
             try { NetworkLinks.Scan(new[] { path }, false, stop.Token, (_, _) => stop.Cancel()); }

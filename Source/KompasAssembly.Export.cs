@@ -275,6 +275,7 @@ internal sealed partial class KompasAssembly
         var row = choice.Row;
         var options = choice.Options;
         FlatParameters? inputs=null;
+        bool proveSymmetry=false;
         // A plain IGES writes only the staged output. Never pass a live editor,
         // a different execution, an unfold or a simplification to this path.
         if (destination != null && !details && CanExportSavedIges(choice, verifiedSource))
@@ -297,23 +298,33 @@ internal sealed partial class KompasAssembly
         }
         inputs = choice.Dxf && !choice.Iges && tree != null && CanFitFlat(row) && CanReadSavedPart(row)
             ? FlatInputs(original,tree,row,token) : null;
-        WithComponentModel(docs,original,row,ExportSelected,result:result,token:token);
+        WithComponentModel(docs,original,row,ExportSelected,result:result,token:token,
+            requireSymmetry: CanCheckReflectedBlank(choice) ? () => proveSymmetry=true : null);
 
         void ExportSelected(ComDispatch doc,ComDispatch model,ComDispatch selected,ComDispatch feature,
             string source,bool privatePart)
         {
             token.ThrowIfCancellationRequested();
-            using var body = row.Kind == ComponentKind.Body ? FindBody(doc, feature, row) : null;
+            using var body = row.Kind == ComponentKind.Body ? FindBody(doc, feature, row,token) : null;
             if (choice.Iges && body != null && destination != null)
                 ExportFiles.Write(result, destination + ".igs", path => WriteBody(docs, doc, model, body, path));
             else if (choice.Iges)
             {
+                if (row.CheckTubeBlank)
+                {
+                    var blank=SelectTubeBlank(doc,model,selected,source,privatePart,row,token);
+                    if (row.TubeBlank!=blank)
+                        throw new AssemblySourceException("Изменился вариант «Развёртка» трубы. Обновите состав.");
+                    if (blank is { } stock)
+                        result.Notes.Add($"Вариант «Развёртка» выбранного исполнения · {ProductMaterial.Mm(stock.Length)} мм.");
+                }
                 if ((options & ExportOptions.Tube) != 0)
                 {
                     if (!privatePart || !row.TubePart || doc.GetBool("ReadOnly"))
                         throw new UserInputException("Для исключения операций нужна временная копия детали.");
                     var before = TubeMesh(doc);
-                    SimplifyTube(model, selected, choice, result);
+                    using var blankPart=row.TubeBlank.HasValue ? model.RequireObject("TopPart") : null;
+                    SimplifyTube(model, blankPart ?? selected, choice, result);
                     var after = TubeMesh(doc);
                     before.CheckPassage(after, options);
                     if (destination == null)
@@ -335,7 +346,9 @@ internal sealed partial class KompasAssembly
                     result.Solid = row.RoundPart && privatePart ? TubeMesh(doc) : SolidMesh(rebuilt, row, token);
                     return;
                 }
-                ExportFiles.Write(result, destination + ".igs", path => WriteIges(doc, path));
+                bool topology = row.NeedsIgesTopology;
+                ExportFiles.Write(result, destination + ".igs",
+                    path => WriteIges(doc, path, topology: topology), requireSolid: topology);
             }
             if (choice.Dxf)
             {
@@ -376,7 +389,8 @@ internal sealed partial class KompasAssembly
                 {
                     // Building an unfold can change bend parameters and save a model.
                     if (!privatePart) throw new UserInputException("Для развёртки нужна временная копия детали.");
-                    flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details, token);
+                    flat = BuildUnfold(docs, doc, selected, source, body, options, result, row, details, token,
+                        proveSymmetry);
                 }
                 if (row.CutChoice is { } selection)
                 {
@@ -421,6 +435,17 @@ internal sealed partial class KompasAssembly
         }
     }
 
+    internal static bool CanCheckReflectedBlank(ExportChoice choice)
+    {
+        var row=choice.Row;
+        return choice.Dxf && !choice.Iges && row.Kind==ComponentKind.Part && row.CanDxf &&
+            row.Sheet && row.HasBends && !row.FromSolid && row.ModelThickness is >0 && !row.HasSheetChamfers &&
+            !row.Preform && !row.RolledShell && !row.AssemblyMachining && row.CutChoice==null &&
+            !row.SourceChanged && row.Embodiment==0 && row.ModelNumber is { Length: >0 } &&
+            row.Occurrence is { UnchangedWithoutCode: false } occurrence &&
+            string.Equals(row.ModelNumber,occurrence.Number,StringComparison.OrdinalIgnoreCase);
+    }
+
     private static int ComponentEmbodiment(ComDispatch versions, ComponentRow row)
     {
         if (row.Occurrence is not PartOccurrence occurrence) return row.Embodiment;
@@ -460,7 +485,7 @@ internal sealed partial class KompasAssembly
         CanReadSavedPart(row);
 
     internal static bool CanExportSavedIges(ExportChoice choice, bool verifiedSource) =>
-        verifiedSource && AssemblyGeometryCache.PlainTube(choice) && choice.Row.AssemblyMachining &&
+        verifiedSource && AssemblyGeometryCache.PlainTube(choice) && !choice.Row.CheckTubeBlank && choice.Row.AssemblyMachining &&
         choice.Row.SourceDigest != null && choice.Row.Occurrence is { UnchangedWithoutCode: true, Number.Length: > 0 } &&
         CanReadSavedPart(choice.Row);
 
@@ -534,7 +559,7 @@ internal sealed partial class KompasAssembly
     private void WithComponentModel(ComDispatch docs, ComDispatch original, ComponentRow row,
         Action<ComDispatch,ComDispatch,ComDispatch,ComDispatch,string,bool> inspect, bool readingStock = false,
         ExportResult? result = null, string[]? assemblyFiles = null, Func<ComDispatch,bool>? tryReadBeam = null,
-        CancellationToken token = default)
+        CancellationToken token = default, Action? requireSymmetry = null)
     {
         token.ThrowIfCancellationRequested();
         using var existing = docs.GetObject("Item", row.FileName);
@@ -593,7 +618,19 @@ internal sealed partial class KompasAssembly
                 using var model = As(doc, "IKompasDocument3D");
                 using var part = model.RequireObject("TopPart");
                 using var versions = As(part, "IEmbodimentsManager");
-                int index = ComponentEmbodiment(versions, row);
+                int index;
+                bool reflectedBlank=false;
+                try { index=ComponentEmbodiment(versions,row); }
+                catch (UnresolvedMirrorException) when (requireSymmetry!=null && detail && owned && scratch!=null)
+                {
+                    // Only the sole, explicitly coded source may be unfolded for
+                    // this check. A local rename or possible child stays ambiguous.
+                    if (versions.GetInt("EmbodimentCount")!=1 || versions.GetInt("CurrentEmbodimentIndex")!=0 ||
+                        !string.Equals(ModelNumber(versions,row.Marking,out _),row.ModelNumber,
+                            StringComparison.OrdinalIgnoreCase)) throw;
+                    index=0;
+                    reflectedBlank=true;
+                }
                 // Never switch an editor for the source A3D, even if it is
                 // hidden. Retry on an isolated copy after this scope closes.
                 if (scratch==null && versions.GetInt("CurrentEmbodimentIndex")!=index)
@@ -651,13 +688,18 @@ internal sealed partial class KompasAssembly
                         }
                         catch (COMException) when (index == row.Embodiment) { }
                     }
-                    if (!sameSide || index != row.Embodiment && !exactNumber || current.GetInt("CurrentEmbodimentIndex") != index)
+                    if (current.GetInt("CurrentEmbodimentIndex")!=index || (reflectedBlank
+                        ? sameSide || !exactNumber
+                        : !sameSide || index!=row.Embodiment && !exactNumber))
                         throw new UserInputException("КОМПАС не подтвердил исполнение и зеркальность детали.");
-                    if (row.Kind == ComponentKind.Part && exactNumber && occurrence.Number.Length != 0)
+                    if (reflectedBlank) requireSymmetry!();
+                    else if (row.Kind == ComponentKind.Part && exactNumber && occurrence.Number.Length != 0)
                         verified = (index,left);
                 }
                 using var feature = As(selected, "IFeature7");
-                if (!feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
+                // A3D can be invalid because of a different component.
+                // A checked local body is identified and rechecked by FindBody.
+                if ((!feature.GetBool("Valid") && (detail || !row.UsesCheckedBody)) || feature.GetInt("ObjectError") != 0)
                     throw new UserInputException(copyAssembly ?
                         "Не подтверждена геометрия выбранного исполнения. Проверьте модель и связи подсборки." :
                         "Проверьте модель и внешние ссылки компонента.");
@@ -705,7 +747,8 @@ internal sealed partial class KompasAssembly
         }, () => CloseHidden(target, host));
     }
 
-    private ComDispatch FindBody(ComDispatch host, ComDispatch feature, ComponentRow row)
+    private ComDispatch FindBody(ComDispatch host, ComDispatch feature, ComponentRow row,
+        CancellationToken token = default)
     {
         foreach (var item in Objects(feature.GetById(2010, "ResultBodies")))
         {
@@ -718,6 +761,13 @@ internal sealed partial class KompasAssembly
             // the measured thickness and profile again before writing the DXF.
             if (!body.GetBool("IsSolid") || ReadBody(body, row, material).SourceKey != row.SourceKey)
                 throw new UserInputException("Свойства тела изменились. Обновите состав.");
+            if (row.UsesCheckedBody)
+            {
+                if (BodyHistoryProblem(body,token) is string issue)
+                    throw new UserInputException("Проверьте тело в КОМПАСе · "+issue);
+                if (!row.Amount.SameVolume(ReadAmount(body)))
+                    throw new UserInputException("Изменился объём тела. Обновите состав.");
+            }
             return body.Retain();
         }
         throw new UserInputException("Исходное тело не найдено.");
@@ -817,7 +867,7 @@ internal sealed partial class KompasAssembly
         finally { File.Delete(file); }
     }
 
-    private void WriteIges(ComDispatch doc, string path, bool mesh = false)
+    private void WriteIges(ComDispatch doc, string path, bool mesh = false, bool topology = false)
     {
         // IKompasDocument.SaveAs("*.igs") can produce a native ZIP with an
         // IGES extension. API5 actually transfers the 3D model to C3D Converter.
@@ -829,6 +879,9 @@ internal sealed partial class KompasAssembly
         options.Call("Init");
         options.Set("format", mesh ? 6 : 4);
         if (mesh) options.Set("formatBinary", true);
+        // API5 spells the flag this way. Keep the ordinary surface transfer
+        // for other tubes. Sewing separate faces loses the seams of folded profiles.
+        else if (topology) options.Set("topolgyIncluded", true);
         options.Set("lengthUnits", 1); // ksLUnMM
         options.Call("SetObjectsOptions", 0, true); // solids
         foreach (int option in new[] { 2, 4, 6, 10, 14, 16 }) options.Call("SetObjectsOptions", option, false);

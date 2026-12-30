@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using static KompasDrawingTools.InterfaceStyle;
 
@@ -76,6 +77,19 @@ internal sealed partial class AssemblyPage
         return summary + "\n" + string.Join("  ·  ", new[] { item.CanDxf ? "DXF" : "IGES" }.Concat(flags));
     }
 
+    private static string? SheetCause(string message)
+    {
+        if (message.StartsWith("Коническая поверхность.",StringComparison.Ordinal)) return "Коническая грань";
+        if (message.StartsWith("В листовых операциях разные толщины",StringComparison.Ordinal))
+            return "Разная толщина листа";
+        if (!message.StartsWith("Материал ",StringComparison.Ordinal) || !message.Contains("мм, модель ")) return null;
+        // The conflict can come from a later occurrence in the same row.
+        // Both values must come from that finding, not from the first solid.
+        var sizes=Regex.Match(message,@"^Материал ([0-9]+(?:[,.][0-9]+)?) мм, модель ([0-9]+(?:[,.][0-9]+)?) мм");
+        return sizes.Success && sizes.Groups[1].Value!=sizes.Groups[2].Value
+            ? $"Лист {sizes.Groups[1].Value} · модель {sizes.Groups[2].Value} мм" : "Разная толщина";
+    }
+
     internal static string SummaryOf(ComponentRow item, string message)
     {
         if (message.Length == 0) return "";
@@ -107,8 +121,43 @@ internal sealed partial class AssemblyPage
         if (message.StartsWith("Зеркальное ",StringComparison.Ordinal) || message.StartsWith("Зеркальные ",StringComparison.Ordinal))
             return "Зеркальная деталь";
         if (message.StartsWith("Совпадает геометрия",StringComparison.Ordinal)) return "Одинаковая геометрия";
-        if (message.StartsWith("Материал ") && message.Contains("модель")) return "Толщина";
+        if (SheetCause(message) is string reason) return reason;
         return message.Length <= 36 ? message : message.Substring(0, 34).TrimEnd() + "…";
+    }
+
+    private static string? ErrorStatus(ComponentRow item,ReviewIssue[] issues,Font font,int width)
+    {
+        bool Fits(string text) => TextRenderer.MeasureText(text,font,Size.Empty,
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width <= width;
+        string Short(string prefix,string text) => prefix + (Fits(prefix+text) ? text :
+            WorkshopGrid.ShortenCell(text,s=>Fits(prefix+s)));
+        if (issues[0].Level!=IssueLevel.Error) return null;
+        string caption=issues.Length>1 ? $"Ошибка  +{issues.Length-1}" : "Ошибка";
+        if (SheetCause(issues[0].Text) is string sheet)
+        {
+            // A shortened dimension can be mistaken for another thickness.
+            if (sheet.StartsWith("Лист ",StringComparison.Ordinal) && !Fits(sheet))
+            {
+                sheet=sheet.Replace("модель ","тело ").Replace(" мм","");
+                if (!Fits(sheet)) sheet="Разная толщина";
+            }
+            return caption+"\n"+sheet;
+        }
+        if (item.ModelHint is not { } hint || issues[0].Text!=item.Problem) return null;
+        if (hint.Source.Length==0)
+        {
+            if (ComponentRow.ErrorMeaning(item.ModelErrorCode) is { } cause && cause!=hint.Reason && Fits(caption+" · "+cause))
+                caption+=" · "+cause;
+            return caption+"\n"+Short("",hint.Reason);
+        }
+
+        // A bare designation after "Ошибка" looks like an error number.
+        // Keep the operation next to the status and label the source separately.
+        string label=hint.Part ? "Деталь " : "Сборка ";
+        string source=hint.Source;
+        if (!Fits(label+source))
+            source=WorkshopGrid.ShortenCell(source,s=>Fits(label+s),suffixOnly:true);
+        return Short(caption+" · ",hint.Reason)+"\n"+label+source;
     }
 
     // Display values only. Sorting, searching, copying and exports continue
@@ -140,8 +189,12 @@ internal sealed partial class AssemblyPage
                 if (e.Value is string { Length: > 0 } text)
                 {
                     if (partIssues.TryGetValue(item,out var issues))
-                        e.Value = issues.Length == 1 || item.MissingLink ? issues[0].Caption+"\n"+SummaryOf(item,text) :
-                            string.Join("\n",issues.GroupBy(i=>i.Level).Select(g=>ReviewIssue.Counter(g.Key,g.Count())));
+                    {
+                        int width=table.Columns[e.ColumnIndex].Width-e.CellStyle.Padding.Horizontal-table.HeaderPixels(5);
+                        e.Value=ErrorStatus(item,issues,e.CellStyle.Font ?? table.Font,width) ??
+                            (issues.Length == 1 || item.MissingLink ? issues[0].Caption+"\n"+SummaryOf(item,text) :
+                            string.Join("\n",issues.GroupBy(i=>i.Level).Select(g=>ReviewIssue.Counter(g.Key,g.Count()))));
+                    }
                 }
                 else if (verified.Contains(item))
                 {

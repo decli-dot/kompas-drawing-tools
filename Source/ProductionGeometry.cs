@@ -133,6 +133,30 @@ internal static class FlatComparison
         return best!;
     }
 
+    // This proves equality of the cut and the bend instructions only. It
+    // cannot select another embodiment or establish the handedness of a solid.
+    internal static bool SymmetricBlank(CuttingDxf flat, IReadOnlyList<KompasAssembly.BendLocation> bends)
+    {
+        if (!flat.Closed || flat.HasChamferLines || bends.Count==0 ||
+            flat.Geometry.Any(c=>c.Style is not (CuttingDxf.Cut or CuttingDxf.Fold) ||
+                c.Kind is not ("LINE" or "CIRCLE" or "ARC") || c.Role!=CuttingDxf.Detail.None)) return false;
+        var edges=Edges(flat);
+        var axes=edges.Where(c=>c.Style==CuttingDxf.Fold).ToArray();
+        if (axes.Length!=bends.Count || axes.Length==edges.Length) return false;
+        var instructions=new Dictionary<CuttingDxf.Curve,string>();
+        for (int i=0; i<axes.Length; i++)
+        {
+            var b=bends[i];
+            if (!b.Axis.SequenceEqual(axes[i].Points) || !(b.Sweep>0 && b.Sweep<360) ||
+                b.InnerRadius is not double r || !(r>0 && r<double.PositiveInfinity)) return false;
+            instructions.Add(axes[i],FormattableString.Invariant(
+                $"/{b.Inward}/{Math.Round(b.Sweep,6)}/{Math.Round(r,6)}"));
+        }
+        var original=Signature(edges,1,1,true,instructions);
+        return original.SequenceEqual(Signature(edges,1,-1,true,instructions)) ||
+            original.SequenceEqual(Signature(edges,-1,1,true,instructions));
+    }
+
     internal static bool Mirrored(CuttingDxf? a, CuttingDxf? b)
     {
         if (a == null || b == null) return false;
@@ -148,7 +172,8 @@ internal static class FlatComparison
     private static CuttingDxf.Curve[] Edges(CuttingDxf flat) => flat.Geometry
         .Where(c => !c.Marking && c.Style is CuttingDxf.Cut or CuttingDxf.Fold).ToArray();
 
-    private static string[] Signature(CuttingDxf.Curve[] edges, int sx, int sy,bool precise=false)
+    private static string[] Signature(CuttingDxf.Curve[] edges, int sx, int sy,bool precise=false,
+        Dictionary<CuttingDxf.Curve,string>? instructions=null)
     {
         double Min(int i, int sign) => edges.Min(c => sign * (c.Kind != "LINE" ? c.Points[i] :
             sign > 0 ? Math.Min(c.Points[i], c.Points[i+2]) : Math.Max(c.Points[i], c.Points[i+2])));
@@ -166,7 +191,8 @@ internal static class FlatComparison
             {
                 var b = Point(p[2], p[3]);
                 if (a.CompareTo(b) > 0) (a,b) = (b,a);
-                return $"{curve.Style}/{a}/{b}";
+                string extra=instructions!=null && instructions.TryGetValue(curve,out var value) ? value : "";
+                return $"{curve.Style}/{a}/{b}"+extra;
             }
             if (curve.Kind == "SPLINE")
             {

@@ -165,8 +165,115 @@ internal static partial class Program
         Reject(()=>new CuttingDxf().EllipseArc(0,0,2,1,0,0,double.NaN,true));
     }
 
+    private static void CheckSymmetricBlank()
+    {
+        var row=new ComponentRow {
+            Kind=ComponentKind.Part, Marking="ОБР.203 МД", ModelNumber="ОБР.203",
+            Occurrence=new PartOccurrence("ОБР.203",true), Sheet=true, HasBends=true,
+            Material="Лист 3", ModelThickness=3, Embodiment=0
+        };
+        bool Eligible() => KompasAssembly.CanCheckReflectedBlank(new ExportChoice(row,false,true));
+        Check(Eligible(),"Only an exact coded sheet insertion can request a symmetry proof");
+        row.Embodiment=1;
+        Check(!Eligible(),"Never bypass an alternate embodiment");
+        row.Embodiment=0;
+        row.ModelNumber=null;
+        Check(!Eligible(),"A local number cannot stand in for a coded source");
+        row.ModelNumber="ОБР.203";
+        row.AssemblyMachining=true;
+        Check(!Eligible(),"Assembly processing excludes the symmetry exception");
+        row.AssemblyMachining=false;
+        row.ProfileKey="Flat";
+        Check(row.CanDxf && !Eligible(),"A fitted solid contour skips the unfold and cannot prove symmetry");
+        row.ProfileKey=null;
+        row.HasSheetChamfers=true;
+        Check(!Eligible(),"A chamfer can distinguish the two sides");
+
+        var flat=new CuttingDxf();
+        flat.Line(0,0,30,0);
+        flat.Line(30,0,30,20);
+        flat.Line(30,20,0,20);
+        flat.Line(0,20,0,0);
+        flat.Circle(7,10,1.5); // Symmetric only across the horizontal midline.
+        flat.Bend(0,5,30,5);
+        flat.Bend(30,15,0,15);
+        var axes=flat.Geometry.Where(c=>c.Style==CuttingDxf.Fold).ToArray();
+        KompasAssembly.BendLocation Bend(int index,bool inward=true,double sweep=60,double? radius=3) =>
+            new(axes[index].Points,inward,sweep,radius,default,default);
+        bool Same(KompasAssembly.BendLocation other) => FlatComparison.SymmetricBlank(flat,new[] {Bend(0),other});
+        Check(Same(Bend(1)) && !Same(Bend(1,false)) && !Same(Bend(1,sweep:61)) &&
+            !Same(Bend(1,radius:4)) && !Same(Bend(1,radius:null)) && !Same(Bend(0)) &&
+            !FlatComparison.SymmetricBlank(flat,new[] {Bend(0)}),
+            "Match every bend with direction, angle, radius and axis");
+        flat.Circle(11,9.9,1);
+        Check(!Same(Bend(1)),"A shifted hole must prevent a symmetric sheet export");
+    }
+
+    private static void CheckSplitSheetEdges()
+    {
+        var w=new[] {1d,1d,1d};
+        var u=new[] {0d,0d,0d,1d,1d,1d};
+        var longEdge=new[] {0d,8d,3d,10d,6d,8d};
+        var shortEdge=new[] {6d,8d,9d,10d,12d,8d};
+        UnfoldBoundary Skin(double z,double shift=0,double area=104,bool reverse=false)
+        {
+            var skin=new UnfoldBoundary();
+            skin.BeginFace(area,z);
+            skin.Line((0,0),(12,0));
+            skin.Line((12,0),(12,8));
+            skin.Line((0,8),(0,0));
+            void Curve(double[] edge,double by)
+            {
+                var p=(double[])edge.Clone();
+                p[3]+=by;
+                if (reverse) (p[0],p[1],p[4],p[5])=(p[4],p[5],p[0],p[1]);
+                skin.Profile.Flat.Spline(p,w,u);
+            }
+            Curve(longEdge,shift);
+            Curve(shortEdge,-shift);
+            return skin;
+        }
+        CuttingDxf View(bool rotate=false)
+        {
+            var d=new CuttingDxf();
+            void Line(double x,double y,double a,double b)
+            {
+                if (rotate) d.Line(27-x,35-y,27-a,35-b);
+                else d.Line(x,y,a,b);
+            }
+            Line(0,0,12,0);
+            Line(12,0,12,8);
+            Line(0,8,0,0);
+            if (rotate) d.Bend(27,31,15,31);
+            else d.Bend(0,4,12,4);
+            return d;
+        }
+        var hint=new CuttingDxf.Curve("SPLINE",CuttingDxf.Cut,longEdge,w,u);
+        foreach (bool rotate in new[] {false,true})
+        {
+            var view=View(rotate);
+            var pending=rotate ? new[] {hint.Transform(180,27,35)} : Array.Empty<CuttingDxf.Curve>();
+            UnfoldBoundary.RestoreChains(view,Skin(0),Skin(-2,reverse:true),2,pending,rotate,default);
+            Check(view.Closed && view.Geometry.Count(c=>c.Kind=="SPLINE")==2 &&
+                view.Geometry.Count(c=>c.Style==CuttingDxf.Fold)==1 &&
+                FlatArea.Measure(view) is double area && Math.Abs(area*1e6-104)<.001,
+                "Restore two connected native splines, including a saved rotated view");
+        }
+        void Fails(UnfoldBoundary other,CuttingDxf view,params CuttingDxf.Curve[] pending) =>
+            Reject(()=>UnfoldBoundary.RestoreChains(view,Skin(0),other,2,pending,false,default));
+        Fails(Skin(2.01),View());
+        Fails(Skin(2,area:105),View());
+        Fails(Skin(2,shift:.25),View()); // Same area and endpoints, different path.
+        Fails(Skin(2),View(),hint.Transform(0,.01,0));
+        var extra=View();
+        extra.Circle(6,3,.5);
+        Fails(Skin(2),extra);
+    }
+
     private static void CheckUnfoldBoundary()
     {
+        CheckSplitSheetEdges();
+        CheckSymmetricBlank();
         var skin=new UnfoldBoundary();
         skin.BeginFace(100,2);
         skin.Line((0,0),(10,0));

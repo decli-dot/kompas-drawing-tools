@@ -46,6 +46,9 @@ internal readonly struct MaterialAmount
     internal bool SameDensity(MaterialAmount other) => DensityKgM3==other.DensityKgM3 ||
         DensityKgM3 is double a && other.DensityKgM3 is double b && Math.Abs(a-b)<.000001;
 
+    internal bool SameVolume(MaterialAmount other) => M3 is double a && other.M3 is double b &&
+        Math.Abs(a-b) <= Math.Max(1e-13, Math.Max(a,b)*1e-9);
+
     internal double? Value(MaterialUnit unit) => unit switch
     {
         MaterialUnit.Metres => Metres,
@@ -196,7 +199,8 @@ internal sealed class ComponentRow
         ? "Нет наименования, показано имя файла. Уточните стандарт и типоразмер"
         : Purchased && Kind == ComponentKind.Body && Spec.Pipe ? "Профиль в разделе «" + SectionTitle + "». Уточните способ поставки" : "";
     internal bool MissingLink, PartiallyLoaded;
-    internal bool ReportProblem => Problem.Length!=0 && (MissingLink || !Purchased && Section!=SpecificationSection.Materials);
+    internal bool ReportProblem => Problem.Length!=0 && (MissingLink ||
+        !ChildModelProblem && !Purchased && Section!=SpecificationSection.Materials);
     internal string Dimensions = "";
     internal ReviewIssue PreviewIssue = new("",IssueLevel.Error);
     internal string PreviewProblem
@@ -207,6 +211,7 @@ internal sealed class ComponentRow
     internal ReviewIssue[] SheetIssues = Array.Empty<ReviewIssue>();
     internal double? TubeLengthMm;
     internal double? MeasuredLengthMm, DeclaredLengthMm;
+    internal (int Index,double Length)? TubeBlank;
     internal double? TubeAreaMm2;
     internal bool SweptTube;
     internal string LengthIssue = "", LengthSource = "";
@@ -339,7 +344,51 @@ internal sealed class ComponentRow
     internal string TubeVolumeIssue = "";
     internal bool AssemblyMachining;
     internal string StockIssue = "";
+    internal const string InvalidModel = "Ошибка в модели";
     internal string InvalidOperation = "";
+    internal int ModelErrorCode;
+    internal bool CheckedAssemblyBody, ChildModelProblem;
+    internal bool HasBodyEvidence => CheckedAssemblyBody && Kind==ComponentKind.Body && IsItem &&
+        !MissingLink && !PartiallyLoaded && BodyId>0 && Amount.M3.HasValue &&
+        FileName.EndsWith(".a3d",StringComparison.OrdinalIgnoreCase);
+    internal bool UsesCheckedBody => HasBodyEvidence && Problem=="";
+    // Display only. A fault in a descendant cannot enable a rebuild on
+    // this row or change the source used for export.
+    internal (string Source,string Reason,bool Part)? ModelHint;
+
+    // IFeature7.ObjectError follows ErrorType3d. Do not infer a cause from
+    // the name of an operation, its position or a session-wide COM error.
+    internal static string? ErrorMeaning(int code) => code switch
+    {
+        123 => "Пересечение объектов",
+        130 => "Неверная топология",
+        134 => "Сегмент нулевой длины",
+        135 => "Нет исходной операции",
+        145 => "Потеряна опора",
+        146 => "Не все сгибы обработаны",
+        185 => "Объект не найден",
+        189 => "Неверное значение переменной",
+        190 => "Фаска не построена",
+        192 => "Конфликт сопряжений",
+        202 => "Скругление грани не построено",
+        304 => "Разрыв контура",
+        305 => "Наложение сегментов",
+        307 => "Листовое тело не построено",
+        308 => "Недопустимое ребро сгиба",
+        309 => "Неверное положение инструмента",
+        505 => "Совпали точки",
+        _ => null
+    };
+
+    internal static string OperationProblem(string name,int code,bool part)
+    {
+        string action=part ? "Перестройте деталь в КОМПАСе" : "Перестройте сборку в КОМПАСе";
+        string reason=code==0 ? "" : ErrorMeaning(code) is { } text ? $"{text} (код КОМПАСа {code})" : $"Код ошибки КОМПАСа {code}";
+        if (name.Length!=0)
+            return (code==0 ? "" : reason+". ")+"Проверьте операцию «"+name+"» в КОМПАСе";
+        return (code!=0 ? reason : "КОМПАС не указал операцию")+". "+action;
+    }
+
     internal bool CanRebuild => Kind is ComponentKind.Assembly or ComponentKind.Product &&
         InvalidOperation.Length!=0 && !MissingLink && FileName.EndsWith(".a3d",StringComparison.OrdinalIgnoreCase);
     internal void UseConfirmedProfile(ComponentRow body)
@@ -419,6 +468,9 @@ internal sealed class ComponentRow
     internal bool IsItem => !Purchased && Section != SpecificationSection.Materials &&
         (Kind == ComponentKind.Part && !HasBodies || Kind == ComponentKind.Body);
     internal bool CanIges => Problem.Length == 0 && IsItem && Spec.Pipe;
+    // A bent sheet can represent a tube with coincident faces along its seam.
+    internal bool NeedsIgesTopology => Kind == ComponentKind.Part && Sheet && HasBends && Spec.Pipe;
+    internal bool CheckTubeBlank => NeedsIgesTopology && Spec.ProfileSection.HasValue;
     internal bool BaseDxf => Problem.Length == 0 && IsItem && Spec.Sheet && ThicknessIssue.Length==0 &&
         (Sheet && !FlangePart || Rectangle || ProfileKey!=null || Blank!=null);
     internal bool CanDxf => BaseDxf && (!NeedsPreparation || PrepareBlank);
@@ -562,7 +614,18 @@ internal sealed partial class AssemblyComposition
         if (byKey.TryGetValue(row.Key, out var existing))
         {
             existing.Quantity += instances;
-            if (row.Problem.Length > 0) existing.Problem = row.Problem;
+            if (row.Problem.Length>0 && (row.Problem!=ComponentRow.InvalidModel || existing.ModelHint==null))
+            {
+                existing.Problem=row.Problem;
+                existing.ModelHint=row.ModelHint;
+            }
+            if (row.Problem==ComponentRow.InvalidModel && existing.InvalidOperation.Length==0)
+            {
+                existing.InvalidOperation=row.InvalidOperation;
+                if (row.ModelErrorCode!=0) existing.ModelErrorCode=row.ModelErrorCode;
+            }
+            if (existing.CheckedAssemblyBody)
+                existing.CheckedAssemblyBody=row.CheckedAssemblyBody && existing.Amount.SameVolume(row.Amount);
             existing.MissingLink |= row.MissingLink;
             existing.AssemblyMachining |= row.AssemblyMachining;
             if (existing.StockIssue.Length==0) existing.StockIssue=row.StockIssue;
@@ -612,39 +675,87 @@ internal sealed partial class AssemblyComposition
         !Complete.FromDisk && (node.Item.CanRebuild || node==Root && !StandalonePart &&
         Product.SourceChanged && Product.FileName.EndsWith(".a3d",StringComparison.OrdinalIgnoreCase));
 
+    // Visit reads bodies before child components. Only the complete tree
+    // can distinguish an unrelated child error from an unverified owner.
     internal void ExplainMissingLinks()
     {
-        foreach (var owner in Rows.Where(r=>r.CanRebuild))
-            owner.Problem="Ошибка в модели · "+owner.InvalidOperation+". Проверить → Перестроить сборку";
-        foreach (var node in UniqueComponents)
-        {
-            if (node.Parent?.Item is { CanRebuild: true } owner &&
-                node.Item.Kind==ComponentKind.Body && node.Item.Problem=="Ошибка в модели")
-                node.Item.Problem="Ошибка родительской сборки "+owner.ExportMarking+" · "+owner.InvalidOperation+
-                    ". Выгрузка приостановлена до перестроения";
-        }
-        // Visit propagates the owner's error to its embedded bodies. Distinguish
-        // this from a failed tube measurement without claiming the link is the only cause.
+        var invalid=new HashSet<ComponentRow>(Rows.Where(r=>r.Problem==ComponentRow.InvalidModel));
         var missing=Rows.Where(r=>r.MissingLink).ToArray();
-        if (missing.Length==0) return;
+        if (invalid.Count==0 && missing.Length==0) return;
         foreach (var item in missing)
         {
             string name=item.FileName.Split('\\','/').Last();
             item.Problem=name.Length==0 ? "Нет файла модели" : "Потеряна связь с "+name;
         }
-        string[] Explain(ComponentNode node)
+
+        static string Title(ComponentRow row) => row.Marking.Length!=0 ? row.Marking :
+            row.ExportMarking.Length!=0 ? row.ExportMarking : row.DisplayName.Length!=0 ? row.DisplayName : row.TypeName;
+
+        var checkedBodies=new HashSet<ComponentRow>();
+        (string[] Links,ComponentRow? Fault,bool Incomplete) Explain(ComponentNode node)
         {
-            if (node.Item.MissingLink) return new[]{node.Item.ExportMarking=="" ? node.Item.Description : node.Item.ExportMarking};
-            var links=node.Children.SelectMany(Explain).Distinct().ToArray();
-            if (links.Length==0) return links;
-            string hint=". Проверьте связи · "+string.Join(", ",links.Take(3));
-            if (node.Item.Problem=="Ошибка в модели" || node.Item.CanRebuild) node.Item.Problem+=hint;
+            var item=node.Item;
+            if (item.MissingLink) return (new[]{Title(item)},null,true);
+            var children=node.Children.Where(c=>c.Item.Kind!=ComponentKind.Body).Select(Explain).ToArray();
+            bool incomplete=item.PartiallyLoaded || children.Any(c=>c.Incomplete);
+            var links=children.SelectMany(c=>c.Links).Distinct().ToArray();
+            string linkHint=links.Length==0 ? "" : "Проверьте связи · "+string.Join(", ",links.Take(3));
+            ComponentRow? source=null;
+            string reason="";
+            if (invalid.Contains(item))
+            {
+                // Prefer a named operation in the current document. Otherwise
+                // follow only failed components of this branch, never a sibling
+                // or an otherwise valid assembly with a warning.
+                source=item.InvalidOperation.Length!=0 || item.ModelErrorCode!=0 ? item :
+                    children.Select(c=>c.Fault).FirstOrDefault(r=>r!=null && r.InvalidOperation.Length!=0) ??
+                    children.Select(c=>c.Fault).FirstOrDefault(r=>r!=null) ?? item;
+                bool part=source.Kind==ComponentKind.Part;
+                reason=source.InvalidOperation.Length!=0 ? source.InvalidOperation :
+                    source.ModelErrorCode!=0 ? ComponentRow.ErrorMeaning(source.ModelErrorCode) ?? $"Код КОМПАСа {source.ModelErrorCode}" :
+                    links.Length!=0 ? "Проверьте связи" : part ? "Перестройте деталь" : "Перестройте сборку";
+                string problem=ComponentRow.OperationProblem(source.InvalidOperation,source.ModelErrorCode,part);
+                if (item.CanRebuild && !FromDisk)
+                    problem=(source.ModelErrorCode==0 ? source.InvalidOperation : problem)+". Проверить → Перестроить сборку";
+                if (source!=item) problem=(part ? "Деталь " : "Сборка ")+Title(source)+" · "+problem;
+                if (linkHint.Length!=0) problem=source.InvalidOperation.Length==0 && source.ModelErrorCode==0 ?
+                    linkHint : problem+". "+linkHint;
+                item.Problem=problem;
+                item.ModelHint=(source==item ? "" : Title(source),reason,part);
+            }
+            bool separate=!incomplete && source!=null && source!=item &&
+                item.Kind is ComponentKind.Product or ComponentKind.Assembly &&
+                (source.InvalidOperation.Length!=0 || source.ModelErrorCode!=0) &&
+                source.FileName.Length!=0 && !string.Equals(source.FileName,item.FileName,StringComparison.OrdinalIgnoreCase);
+            bool blocked=false;
             foreach (var child in node.Children)
-                if (child.Item.Kind==ComponentKind.Body && child.Item.Problem=="Ошибка в модели")
-                    child.Item.Problem="Ошибка родительской сборки или детали"+hint;
-            return links;
+            {
+                var body=child.Item;
+                if (body.Kind!=ComponentKind.Body || !invalid.Contains(body) || body.MissingLink) continue;
+                if (separate && body.HasBodyEvidence &&
+                    body.FileName.Equals(item.FileName,StringComparison.OrdinalIgnoreCase))
+                {
+                    checkedBodies.Add(body);
+                    continue;
+                }
+                body.CheckedAssemblyBody=false;
+                blocked=true;
+                if (source!=null)
+                {
+                    string kind=item.Kind==ComponentKind.Part ? "детали" : "сборки";
+                    body.Problem=$"Ошибка родительской {kind} {Title(item)}. "+item.Problem;
+                    body.ModelHint=(Title(source),reason,source.Kind==ComponentKind.Part);
+                }
+                else if (linkHint.Length!=0)
+                    body.Problem="Ошибка родительской сборки или детали. "+linkHint;
+            }
+            // Do not count the child's own error again on every ancestor.
+            if (separate && !blocked) item.ChildModelProblem=true;
+            return (links,source,incomplete);
         }
         Explain(Root);
+        foreach (var body in checkedBodies)
+            if (body.CheckedAssemblyBody) body.Problem="";
     }
 
     internal void CheckCurrent(AssemblyComposition current)
@@ -662,7 +773,9 @@ internal sealed partial class AssemblyComposition
             !Rows.All(row => current.byKey.TryGetValue(row.Key, out var other) &&
                 row.Quantity == other.Quantity && row.Stamp == other.Stamp && row.FileTime == other.FileTime &&
                 (row.SourceDigest == null || other.SourceDigest == null || row.SourceDigest == other.SourceDigest) &&
-                row.BodyId == other.BodyId && row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
+                row.BodyId == other.BodyId && row.UsesCheckedBody == other.UsesCheckedBody &&
+                (!row.UsesCheckedBody || row.Amount.SameVolume(other.Amount)) &&
+                row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
                 row.ConfirmedProfile == other.ConfirmedProfile && row.CaptionIssue == other.CaptionIssue &&
                 row.ObliqueTubeCut == other.ObliqueTubeCut && row.LengthIssue == other.LengthIssue && row.LengthSource==other.LengthSource &&
@@ -677,7 +790,8 @@ internal sealed partial class AssemblyComposition
                 row.HasBends == other.HasBends && row.ProfileKey == other.ProfileKey && row.FlatIssue == other.FlatIssue &&
                 row.GaugeIssue==other.GaugeIssue && row.DensityIssue==other.DensityIssue &&
                 row.BaseDxf == other.BaseDxf && row.Blank?.Key == other.Blank?.Key && row.Unfold == other.Unfold &&
-                row.TubeLengthMm == other.TubeLengthMm && row.BarLengthMm == other.BarLengthMm &&
+                row.TubeLengthMm == other.TubeLengthMm && row.TubeBlank == other.TubeBlank &&
+                row.BarLengthMm == other.BarLengthMm &&
                 row.SweptTube==other.SweptTube && row.TubeAreaMm2==other.TubeAreaMm2 &&
                 (!row.Spec.Billet || row.Amount.Kg == other.Amount.Kg) &&
                 row.Amount.SameDensity(other.Amount)))
@@ -812,14 +926,15 @@ internal static class ExportFiles
 
     // Never hand a user file to a converter. Publish only a completed file,
     // with an atomic no-replace move even if another export won the race.
-    internal static void Write(ExportResult result, string path, Action<string> convert, Action? beforePublish = null)
+    internal static void Write(ExportResult result, string path, Action<string> convert, Action? beforePublish = null,
+        bool requireSolid = false)
     {
         string ext = Path.GetExtension(path);
         string temp = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N") + ext);
         try
         {
             convert(temp);
-            if (ext == ".igs") IgesFile.Prepare(temp);
+            if (ext == ".igs") IgesFile.Prepare(temp, requireSolid);
             if (new FileInfo(temp).Length == 0) throw new InvalidDataException("Получен пустой файл.");
             beforePublish?.Invoke();
             File.Move(temp, path);

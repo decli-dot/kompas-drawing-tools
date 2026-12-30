@@ -72,27 +72,31 @@ internal static class StockChecks
     internal const string ObliqueCut = "Труба БЧ · косой рез. Требуется чертёж. Снимите признак БЧ";
     internal const string UnverifiedLength = "Не удалось проверить длину по геометрии";
 
-    // The finished part can be shorter than its blank. Keep the measured
-    // length separate and show any allowance instead of losing it in a parent.
+    // A face edit can change the finished tube without updating its length
+    // property. Keep both values for diagnostics. Saw kerf belongs to nesting.
     internal static void TubeLength(ComponentRow row,double? declared,double? measured,double? caption=null)
     {
-        static double? Valid(double? value) => value is >0 and <double.PositiveInfinity ? Math.Round(value.Value,6) : null;
+        static double? Valid(double? value)
+        {
+            if (value is not (>0 and <double.PositiveInfinity)) return null;
+            double mm=Math.Round(value.Value,6);
+            return mm>0 ? mm : null;
+        }
         row.DeclaredLengthMm=declared=Valid(declared);
         row.MeasuredLengthMm=measured=Valid(measured);
-        bool useField=declared.HasValue && (!measured.HasValue || declared.Value>=measured.Value);
-        row.TubeLengthMm=useField ? declared : measured ?? Valid(caption);
+        row.TubeLengthMm=measured ?? declared ?? Valid(caption);
         row.LengthIssue="";
-        row.LengthSource=useField ? "по свойству «Длина профиля»" :
-            measured.HasValue && row.SweptTube ? "по оси кинематической операции" : measured.HasValue ? "по геометрии" :
-            row.TubeLengthMm.HasValue ? "по названию" : "";
+        row.LengthSource=measured.HasValue
+            ? row.SweptTube ? "по оси кинематической операции" : "по геометрии"
+            : declared.HasValue ? "по свойству «Длина профиля»" : row.TubeLengthMm.HasValue ? "по названию" : "";
         row.Dimensions=row.TubeLengthMm is double length ? ProductMaterial.Dimension(length) : "";
-        if (declared is double d && measured is double m && Math.Abs(d-m)>=.05)
-            row.LengthIssue=$"Длина профиля {ProductMaterial.Mm(d)} мм, по геометрии {ProductMaterial.Mm(m)} мм. "+
-                $"В раскрое {ProductMaterial.Mm(row.TubeLengthMm!.Value)} мм. Проверьте длину и припуск по КД";
+        if (declared is double d && measured is double m && Math.Round(Math.Abs(d-m),6)>=.05)
+            row.LengthIssue=$"Длина профиля по свойству {ProductMaterial.Mm(d)} мм, по геометрии {ProductMaterial.Mm(m)} мм. "+
+                "Для раскроя взята длина по геометрии. Проверьте свойство «Длина профиля» в модели";
     }
 
-    // Cutting and drilling only remove material. Use the actual span of
-    // the model here, even when a longer blank is specified for the saw.
+    // Cutting and drilling only remove material. A fallback property or
+    // caption cannot establish the actual span for the volume check.
     internal static void CheckTubeVolume(ComponentRow row, Func<bool>? confirmStraight = null)
     {
         if (!row.Spec.Pipe || row.MissingTubeStock!="" ||

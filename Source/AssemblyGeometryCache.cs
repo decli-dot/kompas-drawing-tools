@@ -20,6 +20,17 @@ internal sealed partial class AssemblyComposition
         live.FileTime == row.FileTime && live.Stamp == row.Stamp && live.BodyId == row.BodyId &&
         live.PartReference == row.PartReference && live.PartPath.SequenceEqual(row.PartPath);
 
+    internal (int Index,double Length)? PreviousTubeBlank(ComponentRow row, AssemblyComposition? previous)
+    {
+        var tree=previous?.Complete;
+        if (tree==null || !tree.byKey.TryGetValue(row.Key,out var prior) ||
+            !prior.CheckTubeBlank || prior.TubeBlank==null || !tree.VerifiedSource(prior,this) ||
+            prior.Embodiment!=row.Embodiment || prior.Occurrence?.LeftHanded!=row.Occurrence?.LeftHanded ||
+            prior.ModelThickness!=row.ModelThickness || prior.Spec.StockKey!=row.Spec.StockKey ||
+            prior.AssemblyMachining!=row.AssemblyMachining) return null;
+        return prior.TubeBlank;
+    }
+
     internal void ForgetGeometry()
     {
         Flats.Forget();
@@ -42,7 +53,7 @@ internal sealed class AssemblyGeometryCache
 
     internal static string Key(ComponentRow row) => string.Join("\0",row.Key,row.ExportMarking,
         row.PartReference,string.Join(".",row.PartPath),row.Stamp,row.FileTime.Ticks,row.SourceDigest,
-        row.BodyId,row.ModelThickness,row.ConfirmedProfile,row.TubeLengthMm);
+        row.BodyId,row.ModelThickness,row.ConfirmedProfile,row.TubeLengthMm,row.NeedsIgesTopology,row.TubeBlank?.Index);
 
     internal string? Signature(ComponentRow row)
     {
@@ -67,12 +78,14 @@ internal sealed class AssemblyGeometryCache
         private readonly byte[] data;
         private readonly string[] warnings, notes;
         private readonly string comparison, dimensions;
+        private readonly bool requireSolid;
         internal readonly string Key;
         internal int Size => data.Length;
 
         internal IgesFile(ComponentRow row, ExportResult result, byte[] content)
         {
             Key = AssemblyGeometryCache.Key(row);
+            requireSolid = row.NeedsIgesTopology;
             data = content;
             warnings = result.Warnings.ToArray();
             notes = result.Notes.ToArray();
@@ -86,7 +99,7 @@ internal sealed class AssemblyGeometryCache
             result.Notes.AddRange(notes);
             result.TubeComparison = comparison;
             result.Dimensions = dimensions;
-            ExportFiles.Write(result,stage + ".igs",path => File.WriteAllBytes(path,data));
+            ExportFiles.Write(result,stage + ".igs",path => File.WriteAllBytes(path,data),requireSolid:requireSolid);
         }
     }
 

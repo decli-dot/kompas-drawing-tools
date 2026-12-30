@@ -419,14 +419,37 @@ internal static partial class Program
             "Filtering stock cannot hide missing models from the source tree");
         var tube=new ComponentRow { Kind=ComponentKind.Body,Material="Труба 47х4;Ст20" };
         StockChecks.TubeLength(tube,900,832);
-        Check(tube.TubeLengthMm==900 && tube.LengthIssue!="" && tube.LengthSource.Contains("свойству"),
-            "Keep a declared allowance visible");
+        Check(tube.DeclaredLengthMm==900 && tube.MeasuredLengthMm==832 && tube.TubeLengthMm==832 &&
+            tube.LengthIssue.Contains("900") && tube.LengthIssue.Contains("832") && tube.LengthSource.Contains("геометрии"),
+            "A stale longer property cannot lengthen the measured tube");
         StockChecks.TubeLength(tube,830,832);
         Check(tube.TubeLengthMm==832 && tube.LengthIssue!="" && tube.LengthSource.Contains("геометрии"),
             "Do not reduce the blank to a short property");
         StockChecks.TubeLength(tube,double.NaN,832);
         Check(tube.DeclaredLengthMm==null && tube.TubeLengthMm==832 && tube.LengthIssue=="",
             "Ignore non-finite properties and expire old warnings");
+        StockChecks.TubeLength(tube,900,double.PositiveInfinity,800);
+        Check(tube.MeasuredLengthMm==null && tube.TubeLengthMm==900 && tube.LengthSource.Contains("свойству") &&
+            tube.LengthIssue=="","A missing measurement still permits a finite property");
+        StockChecks.TubeLength(tube,0,1e-12,800);
+        Check(tube.TubeLengthMm==800 && tube.LengthSource.Contains("названию"),"A rounded zero is not a measurement");
+        StockChecks.TubeLength(tube,-1,null,double.NaN);
+        Check(tube.TubeLengthMm==null && tube.Dimensions=="" && tube.LengthSource=="","No usable tube length");
+        StockChecks.TubeLength(tube,800.05,800);
+        Check(tube.LengthIssue!="","Warn at the exact length tolerance");
+        StockChecks.TubeLength(tube,800.049,800);
+        Check(tube.TubeLengthMm==800 && tube.LengthIssue=="","Sub-tolerance differences keep the geometry");
+        var profile=new ComponentRow { Kind=ComponentKind.Part, Material="Труба 60х40х3;Ст20", Quantity=2 };
+        StockChecks.TubeLength(profile,836.5,831.5);
+        var piece=new ProductionItem(profile);
+        var stock=TestPlacement(piece);
+        var cuts=stock.Groups.Single().Bars.Single().Cuts;
+        Check(profile.CanIges && profile.Spec.ProfileSection.HasValue && profile.DeclaredLengthMm==836.5 &&
+            profile.MeasuredLengthMm==831.5 && profile.Dimensions==ProductMaterial.Dimension(831.5) &&
+            piece.Millimeters==831.5 && new BlankReportRow(piece).LengthMm==831.5 &&
+            stock.Missed==0 && cuts.Count==2 && cuts.All(x=>x.Millimeters==831.5) &&
+            stock.Notes.Any(x=>!x.Omitted && x.Note==profile.LengthIssue),
+            "Order, report and both bar cuts use the edited length while keeping the mismatch visible");
         Check(new BlockedPassageException(ExportOptions.RemoveThreads).Message.Contains("резьбу") &&
             new TubePreparationException("Зависимая операция",ExportOptions.RemoveChamfers).Message.Contains("фаски"),
             "The remediation must correspond to the requested operation");

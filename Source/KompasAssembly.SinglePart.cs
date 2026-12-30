@@ -36,9 +36,13 @@ internal sealed partial class KompasAssembly
         using var part = As(top, "IPart7");
         using var feature = As(part, "IFeature7");
         using var versions = As(part, "IEmbodimentsManager");
-        if (!part.GetBool("Detail") || part.GetInt("LoadState") != 0 ||
-            !feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
+        if (!part.GetBool("Detail") || part.GetInt("LoadState") != 0)
             throw new UserInputException("Загрузите деталь полностью и проверьте операции и внешние ссылки.");
+        if (!feature.GetBool("Valid") || feature.GetInt("ObjectError") != 0)
+        {
+            var fault=InvalidOperation(feature,token);
+            throw new UserInputException(ComponentRow.OperationProblem(fault.Name,fault.Code,true));
+        }
         var amount=ReadAmount(part);
         var row = new ComponentRow
         {

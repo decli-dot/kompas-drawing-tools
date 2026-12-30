@@ -199,23 +199,7 @@ internal sealed class NetworkLinksDialog : Form
         string name = path.Substring(slash + 1);
         if (slash >= 0 && Fits(@"…\" + name)) return @"…\" + name;
 
-        // Keep the beginning of the file name and its extension even in a narrow column.
-        string Trim(int keep)
-        {
-            int end = Math.Min(keep, Math.Max(4, keep / 3));
-            int first = keep - end, last = name.Length - end;
-            if (first > 0 && char.IsHighSurrogate(name[first - 1])) first--;
-            if (last < name.Length && char.IsLowSurrogate(name[last])) last++;
-            return name.Substring(0, first) + "…" + name.Substring(last);
-        }
-        int lo = 0, hi = name.Length;
-        while (lo + 1 < hi)
-        {
-            int mid = lo + (hi - lo) / 2;
-            if (Fits(Trim(mid))) lo = mid;
-            else hi = mid;
-        }
-        return Trim(lo);
+        return WorkshopGrid.ShortenCell(name,Fits);
     }
 
     private void Filter()

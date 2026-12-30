@@ -9,7 +9,8 @@ namespace KompasDrawingTools;
 internal sealed partial class KompasAssembly
 {
     private CuttingDxf BuildUnfold(ComDispatch docs, ComDispatch doc, ComDispatch part, string source, ComDispatch? body,
-        ExportOptions options, ExportResult result, ComponentRow row, bool details, CancellationToken token)
+        ExportOptions options, ExportResult result, ComponentRow row, bool details, CancellationToken token,
+        bool proveSymmetry)
     {
         using var feature = As(part, "IFeature7");
         int? bodyId = body?.GetInt("BodyId");
@@ -63,7 +64,7 @@ internal sealed partial class KompasAssembly
         using var versions = As(part, "IEmbodimentsManager");
         int index = versions.GetInt("CurrentEmbodimentIndex");
         var bends = result.Bends;
-        var splines = new List<double[]>();
+        var splines = new List<CuttingDxf.Curve>();
         var dxf=Project();
         // A saved view tilted to the sheet can project both skins, omit the
         // bend axes and turn round holes into ellipses. Reorient only the copy.
@@ -83,19 +84,27 @@ internal sealed partial class KompasAssembly
         if (splines.Count > 0 || missingBendEdge)
         {
             using var embodiment = versions.RequireObject("CurrentEmbodiment");
-            if (embodiment.GetBool("LeftHandedCS")) MirrorViewY(matrix);
+            bool mirrored=embodiment.GetBool("LeftHandedCS");
+            if (mirrored) MirrorViewY(matrix);
             bool verifyFace=missingBendEdge && gaps>2*bends.Count;
             // After the projection closes there is no face picking. Count
             // openings on the folded solid before rebuilding the copy. Never
             // guess which of the recovered edges belongs to a closed forming.
             bool forming=ClosedFormingFaces(sheet)!=null;
             int? openings=forming ? (result.Solid ?? SolidMesh(part,row,token)).ThroughOpenings() : null;
-            dxf=ReadFlatEdges(doc, parameters, matrix, dxf, splines, bodyId, verifyFace);
+            dxf=ReadFlatEdges(doc, parameters, matrix, dxf, splines, bodyId, verifyFace,
+                mirrored, row.ModelThickness, result, token);
             if (forming) dxf=CheckFormingContours(dxf,openings,(_,_,_,_)=>false);
             if (verifyFace) result.Notes.Add("Контур подтверждён по рёбрам и площади лицевой стороны развёрнутого тела.");
             else if (missingBendEdge) result.Notes.Add(gaps == 1
                 ? "Кромка у оси гиба подтверждена по развёрнутому телу."
                 : $"Кромки у осей гибов подтверждены по развёрнутому телу ({gaps}).");
+        }
+        if (proveSymmetry)
+        {
+            if (!FlatComparison.SymmetricBlank(dxf,bends))
+                throw new UnresolvedMirrorException("Зеркальная вставка без отдельного исполнения. Проверьте контур и гибы в M3D.");
+            result.Notes.Add("Зеркальная вставка · симметрия контура, осей, радиусов и направлений гибов подтверждена.");
         }
         dxf = PreferInward(dxf,result);
         if (angles)
@@ -257,7 +266,7 @@ internal sealed partial class KompasAssembly
         finally { fixedFace?.Dispose(); }
     }
 
-    private CuttingDxf ReadCurves(ComDispatch geometry, List<double[]>? deferred = null, CancellationToken token = default)
+    private CuttingDxf ReadCurves(ComDispatch geometry, List<CuttingDxf.Curve>? deferred = null, CancellationToken token = default)
     {
         var dxf = new CuttingDxf();
         foreach (string collection in new[] { "Beziers", "NurbsesByPoints",
@@ -305,7 +314,7 @@ internal sealed partial class KompasAssembly
                         knots.Variant is not double[] u || curve.GetBool("Periodic"))
                         throw new UserInputException("КОМПАС не вернул параметры открытого сплайна.");
                     if (deferred == null) dxf.Spline(xy, w, u);
-                    else deferred.Add(xy);
+                    else deferred.Add(new CuttingDxf.Curve("SPLINE",CuttingDxf.Cut,xy,w,u));
                 }
                 else
                     // ICircle and IEllipseArc use a Cyrillic 'с' in Xc in the v23 dispatch table.
@@ -390,7 +399,8 @@ internal sealed partial class KompasAssembly
     // only real edges on the front plane of the unfolded solid, never bridge
     // a gap with a straight segment. This operates on the private M3D copy.
     private CuttingDxf ReadFlatEdges(ComDispatch doc, ComDispatch parameters, double[] matrix, CuttingDxf dxf,
-        List<double[]> deferred, int? bodyId, bool verifyFace)
+        List<CuttingDxf.Curve> deferred, int? bodyId, bool verifyFace, bool mirrored, double? thickness,
+        ExportResult result, CancellationToken token)
     {
         using var model = As(doc, "IKompasDocument3D");
         parameters.Set("Unfold", true);
@@ -440,9 +450,16 @@ internal sealed partial class KompasAssembly
                 else
                 {
                     dxf.Spline(xy, w, u);
-                    deferred.RemoveAll(other => SharedEnd(xy, other));
+                    deferred.RemoveAll(other => SharedEnd(xy, other.Points));
                 }
             }
+        }
+        if (boundary==null && candidates.Count==0 && !dxf.HasFreeformSplines &&
+            dxf.GapCount>0 && thickness is >0)
+        {
+            RestoreSplitEdges(feature,bodyId,view,dxf,deferred,thickness.Value,mirrored,token);
+            result.Notes.Add("Составные кромки проверены по обеим сторонам развёрнутого листа.");
+            return dxf;
         }
         if (boundary!=null) dxf=boundary.Outline(dxf);
         if (missing) dxf.RestoreBendEdges(candidates);
@@ -450,6 +467,43 @@ internal sealed partial class KompasAssembly
             throw new UserInputException("Не удалось сопоставить сплайны с рёбрами развёртки.");
         boundary?.Verify(dxf);
         return dxf;
+    }
+
+    private void RestoreSplitEdges(ComDispatch feature,int? bodyId,PlateBlank.Plane view,
+        CuttingDxf dxf,List<CuttingDxf.Curve> deferred,double thickness,bool mirrored,CancellationToken token)
+    {
+        // Face orientation flags can differ across adjacent bends. Group by
+        // signed plane offset instead, and require the measured sheet thickness.
+        var sides=new[] { new UnfoldBoundary(),new UnfoldBoundary() };
+        double? first=null;
+        foreach (var obj in Objects(feature.Get<object>("ModelObjects",6)))
+        {
+            token.ThrowIfCancellationRequested();
+            using var face=As(obj,"IFace");
+            if (!face.GetBool("IsPlanar") || !MatchesBody(face,bodyId)) continue;
+            using var surface=face.RequireObject("MathSurface");
+            var plane=new PlateBlank.Plane(0,Matrix(surface));
+            if (view.Alignment(plane)<1-1e-9) continue;
+            double z=view.Offset(plane);
+            first ??= z;
+            var side=sides[Math.Abs(z-first.Value)<1e-5 ? 0 : 1];
+            side.BeginFace(Convert.ToDouble(face.Call("GetArea",1)),z);
+            foreach (var item in Objects(face.Get<object>("LimitingEdges")))
+            {
+                token.ThrowIfCancellationRequested();
+                using var edge=As(item,"IEdge");
+                if (edge.GetBool("IsStraight") || edge.GetBool("IsArc") || edge.GetBool("IsCircle"))
+                    ReadBoundaryEdge(edge,view,side);
+                else
+                {
+                    using var curve=edge.RequireObject("MathCurve");
+                    if (!ReadNurbs(curve,view,out _,out var xy,out var w,out var u))
+                        throw new UserInputException("Не удалось проверить кривую на грани развёртки.");
+                    side.Profile.Flat.Spline(xy,w,u);
+                }
+            }
+        }
+        UnfoldBoundary.RestoreChains(dxf,sides[0],sides[1],thickness,deferred,mirrored,token);
     }
 
     private static bool ReadNurbs(ComDispatch curve, PlateBlank.Plane view,

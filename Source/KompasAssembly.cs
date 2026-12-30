@@ -179,6 +179,7 @@ internal sealed partial class KompasAssembly : IDisposable
             Visit(top, null, composition, new[] { material, section, format }, optional, Array.Empty<int>(), token,
                 reuse, forPackage, new HashSet<string>(StringComparer.Ordinal), standalone ? doc.Get<string>("PathName") : null);
         }
+        if (!forPackage) ReadTubeBlanks(composition,previous,docs,doc,token);
         SessionDiagnostics.Note($"Обход дерева · {timer.ElapsedMilliseconds} мс · позиций {composition.Rows.Count} · исключено {composition.Excluded} · повторное использование {composition.Inspections.Hits}");
         if (!doc.GetBool("Active") || !composition.MatchesDocument(doc))
             throw new AssemblyUnavailableException("Активный документ сменился. Обновите состав.");
@@ -452,6 +453,7 @@ internal sealed partial class KompasAssembly : IDisposable
         // model opened for local machining has its own load state.
         bool? loaded = null;
         bool IsLoaded() => loaded ??= part.GetInt("LoadState") == 0;
+        bool inspectLocalBodies=false;
         if (standalonePath != null && !modified.HasValue) row.Problem = "Сохраните деталь в КОМПАСе и обновите состав";
         else if (local) row.Problem = "Локальный компонент";
         else if (parent != null && !modified.HasValue)
@@ -466,12 +468,11 @@ internal sealed partial class KompasAssembly : IDisposable
         }
         else if (!feature.GetBool("Valid") || standalonePath != null && feature.GetInt("ObjectError") != 0)
         {
-            row.Problem="Ошибка в модели";
-            if (!detail)
-            {
-                using var operations=checking ? As(part,"IFeature7","ModelObjects") : null;
-                row.InvalidOperation=InvalidOperation(operations ?? feature,token);
-            }
+            row.Problem=ComponentRow.InvalidModel;
+            // The fast reader has only the occurrence state. Inspect the full
+            // feature of this execution, never the M3D's default execution.
+            using var operations=checking ? As(part,"IFeature7") : null;
+            (row.InvalidOperation,row.ModelErrorCode,inspectLocalBodies)=InvalidOperation(operations ?? feature,token);
         }
         else if (parent != null && !string.Equals(Path.GetExtension(source), detail ? ".m3d" : ".a3d",
                      StringComparison.OrdinalIgnoreCase)) row.Problem = "Нужна модель КОМПАСа";
@@ -555,7 +556,8 @@ internal sealed partial class KompasAssembly : IDisposable
         else
         {
             using var full=checking ? As(part,"IFeature7") : null;
-            ReadStockGeometry(part,full ?? feature,row,bodies,detail,fields,optional,token,initial,loaded);
+            ReadStockGeometry(part,full ?? feature,row,bodies,detail,fields,optional,token,initial,loaded,
+                inspectLocalBodies && !detail);
         }
 
         if (detail && !row.AssemblyMachining && row.Occurrence.HasValue && row.Problem=="" &&
@@ -585,7 +587,12 @@ internal sealed partial class KompasAssembly : IDisposable
                 foreach (var body in bodies)
                     body.SourceDigest = composition.Inspections.Digest(row.FileName, row.FileTime);
             foreach (var body in bodies)
+            {
+                // Keep the block until the complete tree confirms a separate
+                // failing component and all occurrences have been inspected.
+                if (body.CheckedAssemblyBody && body.Problem=="") body.Problem=ComponentRow.InvalidModel;
                 if (!StockChecks.Placeholder(body)) composition.Add(body, node);
+            }
         }
         if (detail || !IsLoaded()) return;
 
@@ -599,24 +606,84 @@ internal sealed partial class KompasAssembly : IDisposable
         }
     }
 
-    private string InvalidOperation(ComDispatch owner,CancellationToken token)
+    private static string OperationName(ComDispatch operation)
     {
+        var name=operation.GetOptional("Name") as string;
+        if (string.IsNullOrWhiteSpace(name)) name=operation.GetOptional("Label") as string;
+        return (name ?? "").Replace('\r',' ').Replace('\n',' ').Trim();
+    }
+
+    private (string Name,int Code,bool CheckBodies) InvalidOperation(ComDispatch owner,CancellationToken token)
+    {
+        static bool Unavailable(Exception ex) =>
+            ex is InvalidCastException || ex is COMException && !AssemblyUnavailableException.Shared(ex);
+        static int ErrorCode(ComDispatch obj)
+        {
+            try { return obj.GetInt("ObjectError"); }
+            catch (Exception ex) when (Unavailable(ex)) { return 0; }
+        }
+
+        token.ThrowIfCancellationRequested();
+        int code=0;
+        bool inspected=false, clean=true;
+        try { code=owner.GetInt("ObjectError"); }
+        catch (Exception ex) when (Unavailable(ex)) { clean=false; }
         try
         {
-            foreach (var obj in Objects(owner.GetOptional("ModelObjects",0)))
+            foreach (var obj in owner.GetOptionalObjects("ModelObjects",0))
             {
                 token.ThrowIfCancellationRequested();
+                bool isFeature=false;
                 try
                 {
                     using var operation=As(obj,"IFeature7");
-                    if (!operation.GetBool("Valid") && !operation.GetBool("Excluded") && !operation.GetBool("IsRollBacked"))
-                        return operation.Get<string>("Name").Trim();
+                    isFeature=inspected=true;
+                    if (operation.GetBool("Valid") || operation.GetBool("Excluded") ||
+                        operation.GetBool("IsRollBacked")) continue;
+                    clean=false;
+                    int error=ErrorCode(operation);
+                    if (code==0) code=error;
+                    string name=OperationName(operation);
+                    if (name.Length!=0) return (name,error,false);
                 }
-                catch (Exception ex) when (ex is COMException or InvalidCastException) { }
+                // A model object need not implement IFeature7. Keep looking
+                // without swallowing cancellation or a lost KOMPAS session.
+                catch (Exception ex) when (Unavailable(ex)) { if (isFeature) clean=false; }
             }
         }
-        catch (COMException) { }
-        return "";
+        catch (Exception ex) when (Unavailable(ex)) { clean=false; }
+        return ("",code,inspected && clean && code==0);
+    }
+
+    // A solid can still be marked Valid after one of its operations failed.
+    // Only trust a complete, current history for this specific A3D body.
+    private string? BodyHistoryProblem(ComDispatch body,CancellationToken token)
+    {
+        const int stale = 0x2 | 0x100000 | 0x200000; // ksFSRebuild, ksFSUpdateNeeded, ksFSBrokenLink
+        static bool Current(ComDispatch feature) => feature.GetBool("Valid") &&
+            feature.GetInt("ObjectError")==0 && (feature.GetInt("State") & stale)==0;
+        try
+        {
+            using var feature=As(body,"IFeature7");
+            if (!Current(feature) || feature.GetBool("Excluded") || feature.GetBool("IsRollBacked"))
+                return "Перестройте тело";
+            bool active=false;
+            foreach (var obj in feature.GetOptionalObjects("SubFeatures",1,true,false))
+            {
+                token.ThrowIfCancellationRequested();
+                using var operation=As(obj,"IFeature7");
+                if (operation.GetBool("Excluded") || operation.GetBool("IsRollBacked")) continue;
+                if (!Current(operation))
+                {
+                    string name=OperationName(operation);
+                    return name.Length>0 ? name : "Проверьте операции тела";
+                }
+                active=true;
+            }
+            return active ? null : "Нет истории тела";
+        }
+        catch (Exception ex) when (ex is InvalidCastException ||
+            ex is COMException && !AssemblyUnavailableException.Shared(ex)) { return "Не проверены операции тела"; }
     }
 
     private void WithStockPart(AssemblyComposition data,ComponentRow row,CancellationToken token,
@@ -629,7 +696,7 @@ internal sealed partial class KompasAssembly : IDisposable
 
     private void ReadStockGeometry(ComDispatch part,ComDispatch feature,ComponentRow row,List<ComponentRow> bodies,
         bool detail,ComDispatch[] fields,StockFields optional,CancellationToken token,MaterialAmount? singlePart=null,
-        bool? loaded=null)
+        bool? loaded=null,bool inspectLocalBodies=false)
     {
         ComDispatch? Length() => optional.Resolve().Length;
         if (detail)
@@ -678,14 +745,31 @@ internal sealed partial class KompasAssembly : IDisposable
                 // assemblies. Preserve this order even on a single bent sheet.
                 if (bodyRow.Spec.CheckBody || detail && row.Spec.CheckBody)
                     bodyRow.Amount = ReadAmount(body);
+                if (inspectLocalBodies && bodyRow.IsItem && bodyRow.Spec.CheckBody)
+                {
+                    string? issue=bodyRow.BodyId<=0 ? "Нет номера тела" :
+                        !bodyRow.Amount.M3.HasValue ? "Нет объёма тела" : BodyHistoryProblem(body,token);
+                    if (issue==null)
+                    {
+                        // Run the normal sheet/profile checks on this solid. Visit
+                        // restores the block before adding it to the shared table.
+                        bodyRow.CheckedAssemblyBody=true;
+                        bodyRow.Problem="";
+                    }
+                    else
+                    {
+                        bodyRow.Problem="Не подтверждена заготовка тела · "+issue;
+                        bodyRow.ModelHint=("",issue,false);
+                    }
+                }
                 var stockRow=detail && !multiple ? row : bodyRow;
-                if (row.Problem=="" && stockRow.Problem=="" && SealProfile.Matches(stockRow))
+                if (stockRow.Problem=="" && SealProfile.Matches(stockRow))
                 {
                     stockRow.Seal=ReadSeal(part,body,stockRow,optional,detail && !multiple,bodyRow.Amount.M3,token);
                     bodies.Add(bodyRow);
                     continue;
                 }
-                if (stockRow.IsItem && stockRow.BeamCandidate && !row.Sheet && row.Problem=="")
+                if (stockRow.IsItem && stockRow.BeamCandidate && !row.Sheet && stockRow.Problem=="")
                 {
                     string? key=!detail && bodyRow.CreatedByEasySteel
                         ? SteelBodyIdentity(part,body,bodyRow,optional,BodyBounds(body)).Key : null;

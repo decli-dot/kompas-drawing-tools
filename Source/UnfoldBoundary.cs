@@ -7,7 +7,7 @@ namespace KompasDrawingTools;
 // A projection can include a rear edge as well as the front one, or round
 // a trimmed arc to a semicircle. Use the analytic edges of ONE planar skin.
 // A shared straight edge separates two coplanar faces and is not a cut.
-internal sealed class UnfoldBoundary
+internal sealed partial class UnfoldBoundary
 {
     internal readonly SolidProfile Profile=new();
     private readonly Dictionary<((long,long),(long,long)),(int Face,(double,double) A,(double,double) B)> lines=new();
@@ -41,11 +41,16 @@ internal sealed class UnfoldBoundary
     internal void RearLine((double X,double Y) a,(double X,double Y) b) =>
         rear.Add(new[]{a.X,a.Y,b.X,b.Y});
 
+    private void AddBoundaryLines()
+    {
+        foreach (var line in lines.Values)
+            if (line.Face!=0) Profile.Line(line.A,line.B);
+    }
+
     internal CuttingDxf Outline(CuttingDxf view)
     {
         if (view.HasChamferLines || view.HasBranches || view.HasFreeformSplines) throw Invalid();
-        foreach (var line in lines.Values)
-            if (line.Face!=0) Profile.Line(line.A,line.B);
+        AddBoundaryLines();
         var result=Profile.Flat;
         // Never discard a projected hole or slot. The only extra stroke we
         // accept is an isolated straight edge proven to be on the other skin.
@@ -78,9 +83,9 @@ internal sealed class UnfoldBoundary
         return kind=="CIRCLE" || kind=="ARC" && Angle(3) && Angle(4);
     }
 
-    internal void Verify(CuttingDxf flat)
+    internal void Verify(CuttingDxf flat, List<FlatArea.Loop>? loops=null)
     {
-        var loops=new List<FlatArea.Loop>();
+        loops ??= new List<FlatArea.Loop>();
         if (face==0 || FlatArea.Measure(flat,loops) is not double measured ||
             loops.Count(r=>!r.Hole)!=1 || !(Math.Abs(measured*1e6-area)<=Math.Max(.01,area*1e-6)))
             throw Invalid();

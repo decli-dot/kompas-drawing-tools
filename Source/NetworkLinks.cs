@@ -185,11 +185,20 @@ internal sealed class NetworkLinks
             pos += count;
             if (count == 4096 && page + 1 < pages) continue;
             int length = pos - start;
-            if (length > 6 && data[start] == 0x78 && (0x7800 + data[start + 1]) % 31 == 0)
+            bool Compressed(int at) => pos - at > 6 && data[at] == 0x78 && (0x7800 + data[at + 1]) % 31 == 0;
+            if (Compressed(start))
             {
-                var bytes = SupportModelArchive.Inflate(data, start, length, ref remaining, token, 32 * 1024 * 1024)
-                    ?? throw new InvalidDataException();
-                Find(bytes, 0, bytes.Length, targets, token);
+                // A full KF page can end a record as well as continue it. Only
+                // accept another complete zlib stream at the next page boundary.
+                while (start < pos)
+                {
+                    var bytes = SupportModelArchive.InflateFirst(data, start, pos - start, ref remaining,
+                        token, 32 * 1024 * 1024, out int consumed) ?? throw new InvalidDataException();
+                    start += consumed;
+                    if (start < pos && (consumed % 4096 != 0 || !Compressed(start)))
+                        throw new InvalidDataException();
+                    Find(bytes, 0, bytes.Length, targets, token);
+                }
             }
             else
             {
