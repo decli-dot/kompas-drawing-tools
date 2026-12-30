@@ -1,0 +1,216 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace KompasDrawingTools;
+
+internal static class IgesFile
+{
+    internal static void Check(string path)
+    {
+        using var file = File.OpenRead(path);
+        Validate(file, prepare: false);
+    }
+
+    // Only invoked on the newly generated staging file, before publication.
+    internal static void Prepare(string path)
+    {
+        FileStream? opened = null;
+        PreferencesStore.RetryReplacement(_ =>
+            opened = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read),
+            "Временный файл IGES занят. Повторите выгрузку.");
+        using var file = opened!;
+        var preferences = Validate(file, prepare: true);
+        file.Position = 0;
+        RemoveWorkingFolder(file);
+        // PREF=3 gives the importer the choice of the UV or 3D curve. Keep the
+        // original points, parameterization, references and model tolerance.
+        foreach (long offset in preferences)
+        {
+            file.Position = offset;
+            file.WriteByte((byte)'3');
+        }
+    }
+
+    private static void ReadRecord(FileStream file, byte[] row)
+    {
+        int n = 0;
+        while (n < row.Length)
+        {
+            int read = file.Read(row, n, row.Length - n);
+            if (read == 0) throw new InvalidDataException("Неполная запись IGES.");
+            n += read;
+        }
+        int end = file.ReadByte();
+        if (end == '\r') end = file.ReadByte();
+        if (end != '\n' && end >= 0)
+            throw new InvalidDataException("Неверная длина записи IGES.");
+    }
+
+    // KOMPAS writes the full temporary path into Global parameter 4.
+    private static void RemoveWorkingFolder(FileStream file)
+    {
+        var offsets = new List<long>();
+        var header = new List<byte>();
+        var row = new byte[80];
+        for (int i = 0; i < 1024; i++)
+        {
+            long offset = file.Position;
+            ReadRecord(file, row);
+            if (row[72] == 'D') break;
+            if (row[72] == 'G')
+            {
+                offsets.Add(offset);
+                for (int j = 0; j < 72; j++) header.Add(row[j]);
+            }
+            else if (row[72] != 'S' || offsets.Count != 0) throw Invalid();
+        }
+
+        // IGES 5.3, 2.2.2.3 and 2.2.4.3.4. The product ID can contain
+        // delimiters. Count bytes across physical records without transcoding.
+        byte[] bytes = header.ToArray();
+        string global = Encoding.ASCII.GetString(bytes);
+        int cursor = global.StartsWith("1H,,1H;,", StringComparison.Ordinal) ? 8 :
+            global.StartsWith(",,", StringComparison.Ordinal) ? 2 : throw Invalid();
+        ReadString(); // product ID
+        int start = ReadString();
+        int length = cursor - start - 1;
+        if (length == 0) throw Invalid();
+        int name = cursor - 1;
+        while (name > start && bytes[name - 1] != '\\' && bytes[name - 1] != '/') name--;
+        if (name == start) return;
+        int keep = cursor - 1 - name;
+        if (keep <= 0) throw Invalid();
+
+        // Preserve field length with blanks inside the string. No subsequent
+        // fields, record numbers, byte encodings or geometry need rewriting.
+        Buffer.BlockCopy(bytes, name, bytes, start, keep);
+        for (int i = keep; i < length; i++) bytes[start + i] = (byte)' ';
+        for (int i = start; i < start + length;)
+        {
+            int count = Math.Min(72 - i % 72, start + length - i);
+            file.Position = offsets[i / 72] + i % 72;
+            file.Write(bytes, i, count);
+            i += count;
+        }
+
+        int ReadString()
+        {
+            while (cursor < global.Length && global[cursor] == ' ') cursor++;
+            if (cursor < global.Length && global[cursor] == ',') return cursor++;
+            int h = global.IndexOf('H', cursor);
+            if (h <= cursor || !int.TryParse(global.Substring(cursor, h - cursor), NumberStyles.None,
+                CultureInfo.InvariantCulture, out int size) || size >= global.Length - h - 1) throw Invalid();
+            cursor = h + 1 + size;
+            if (global[cursor++] != ',') throw Invalid();
+            return h + 1;
+        }
+
+        static InvalidDataException Invalid() =>
+            new("Не удалось проверить имя файла в заголовке IGES. Проверьте формат конвертера КОМПАСа.");
+    }
+
+    // Verify the uncompressed, ordered records emitted by the KOMPAS solid
+    // converter. Every pair of directory records owns one range of parameters.
+    private static List<long> Validate(FileStream file, bool prepare)
+    {
+        const string sections = "SGDPT";
+        var counts = new int[sections.Length];
+        var entries = new List<(int Type, int End)>();
+        var preferences = new List<long>();
+        var line = new byte[80];
+        int index = -1, type = 0, owner = 0, last = 0;
+        bool surface = false;
+        long length = file.Length;
+        // Keep the 80-byte record in its original encoding. The hot path only
+        // needs fixed-position digits and one ASCII section letter.
+        for (long start = 0; start < length; start = file.Position)
+        {
+            ReadRecord(file, line);
+            char section = (char)line[72];
+            int next = sections.IndexOf(section);
+            if (next < 0 || next < index || next > index + 1) break;
+            index = next;
+            int number = ++counts[index];
+            if (Positive(line, 73, 7) != number) break;
+            if (section == 'D')
+            {
+                if ((number & 1) != 0)
+                {
+                    type = Positive(line, 0, 8);
+                    if (type == 0 || Positive(line, 8, 8) != last + 1) break;
+                    surface |= type is 108 or 114 or 118 or 120 or 122 or 128 or 140 or 143 or 144
+                        or 186 or 190 or 192 or 194 or 196 or 198 or 510;
+                }
+                else
+                {
+                    int count = Positive(line, 24, 8);
+                    if (Positive(line, 0, 8) != type || count == 0 || count > 9999999 - last) break;
+                    last += count;
+                    entries.Add((type, last));
+                }
+            }
+            else if (section == 'P')
+            {
+                if ((counts[2] & 1) != 0 || owner >= entries.Count ||
+                    Positive(line, 64, 8) != owner * 2 + 1) break;
+                if (number == entries[owner].End)
+                {
+                    int prior = owner == 0 ? 0 : entries[owner - 1].End;
+                    if (prepare && entries[owner].Type == 142 && number == prior + 1)
+                    {
+                        int offset = Preference(line);
+                        if (offset >= 0) preferences.Add(start + offset);
+                    }
+                    owner++;
+                }
+            }
+            else if (section == 'T')
+            {
+                if (!surface || number != 1 || file.Position != length || owner != entries.Count) break;
+                for (int i = 0; i < 4; i++)
+                    if (line[8 * i] != sections[i] || Positive(line, 8 * i + 1, 7) != counts[i])
+                        throw new InvalidDataException("В IGES расходятся размеры разделов.");
+                return preferences;
+            }
+        }
+        throw new InvalidDataException("Конвертер не сформировал полный файл IGES с поверхностями.");
+
+        // IGES 5.3, type 142. Match only the v23 single-record form with two
+        // distinct composite curves on a surface of revolution or a B-spline
+        // surface. Do not interpret continuation records as new entities.
+        int Preference(byte[] row)
+        {
+            string data = Encoding.ASCII.GetString(row, 0, 64).TrimEnd(' ');
+            if (!data.StartsWith("142,0,", StringComparison.Ordinal) ||
+                !data.EndsWith(",1;", StringComparison.Ordinal)) return -1;
+            string[] fields = data.Split(',');
+            if (fields.Length != 6) return -1;
+            int Entry(int col)
+            {
+                string value = fields[col];
+                if (value.Length > 7 || !int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int id)) return -1;
+                return (id & 1) == 1 && id / 2 < entries.Count ? id / 2 : -1;
+            }
+            int surfaceId = Entry(2), uv = Entry(3), space = Entry(4);
+            if (surfaceId < 0 || uv < 0 || space < 0 || uv == space) return -1;
+            return (entries[surfaceId].Type is 120 or 128) && entries[uv].Type == 102 &&
+                entries[space].Type == 102 ? data.Length - 2 : -1;
+        }
+
+        static int Positive(byte[] row, int start, int width)
+        {
+            int end = start + width, value = 0;
+            while (start < end && row[start] == ' ') start++;
+            for (; start < end; start++)
+            {
+                int digit = row[start] - '0';
+                if (digit < 0 || digit > 9) return 0;
+                value = value * 10 + digit;
+            }
+            return value;
+        }
+    }
+}

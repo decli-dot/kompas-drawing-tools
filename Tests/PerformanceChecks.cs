@@ -31,10 +31,10 @@ internal static partial class Program
             string suffix="0H,3H1.0,32,38,6,308,15,2Hмм;";
             byte[] expected=Sample(prefix+Field(file.PadRight(file.Length+folder.Length))+suffix,eol);
             File.WriteAllBytes(staged,Sample(prefix+Field(folder+file)+suffix,eol));
-            IgesHeader.RemoveWorkingFolder(staged);
+            IgesFile.Prepare(staged);
             ExportFiles.CheckIges(staged);
             Check(File.ReadAllBytes(staged).SequenceEqual(expected),"Only the temporary path changes in IGES");
-            IgesHeader.RemoveWorkingFolder(staged);
+            IgesFile.Prepare(staged);
             Check(File.ReadAllBytes(staged).SequenceEqual(expected),"IGES header already has a bare file name");
         }
 
@@ -42,7 +42,7 @@ internal static partial class Program
         using (var reader=new FileStream(staged,FileMode.Open,FileAccess.Read,FileShare.Read))
         {
             bool blocked=false;
-            try { IgesHeader.RemoveWorkingFolder(staged); }
+            try { IgesFile.Prepare(staged); }
             catch (IOException ex) { blocked=ex.Message.Contains("IGES"); }
             Check(blocked && File.ReadAllBytes(staged).SequenceEqual(held),"Busy IGES stays intact");
         }
@@ -53,10 +53,72 @@ internal static partial class Program
             byte[] before=Sample(bad,"\r\n");
             File.WriteAllBytes(staged,before);
             bool rejected=false;
-            try { IgesHeader.RemoveWorkingFolder(staged); }
+            try { IgesFile.Prepare(staged); }
             catch (InvalidDataException) { rejected=true; }
             Check(rejected && File.ReadAllBytes(staged).SequenceEqual(before),"Unrecognized IGES header stays untouched");
         }
+    }
+
+    private static void CheckIgesBoundaries(string staged)
+    {
+        string Field(int n) => n.ToString().PadLeft(8);
+        string Row(string s, char kind, int n) => s.PadRight(72)+kind+n.ToString().PadLeft(7);
+        string Sample(string entity, string eol, int surface=120, int owner=142, bool extra=false)
+        {
+            var types=new[] { surface,102,102,owner };
+            var rows=new System.Collections.Generic.List<string>
+            {
+                Row("",'S',1), Row(",,1Hp,8Htest.igs,1;",'G',1)
+            };
+            for (int i=0; i<types.Length; i++)
+            {
+                rows.Add(Row(Field(types[i])+Field(i+1),'D',i*2+1));
+                rows.Add(Row(Field(types[i])+Field(0)+Field(0)+Field(extra && i==3 ? 2 : 1),'D',i*2+2));
+            }
+            string Parameter(string value,int id,int n) => Row(value.PadRight(64)+Field(id),'P',n);
+            rows.Add(Parameter(surface+",1;",1,1));
+            rows.Add(Parameter("102,0;",3,2));
+            rows.Add(Parameter("102,0;",5,3));
+            if (extra) rows.Add(Parameter(owner+",0,",7,4));
+            rows.Add(Parameter(entity,7,extra ? 5 : 4));
+            rows.Add(Row("S      1G      1D      8P      "+(extra ? 5 : 4),'T',1));
+            return string.Join(eol,rows);
+        }
+        void Expect(string input, string expected)
+        {
+            var encoding=System.Text.Encoding.ASCII;
+            File.WriteAllText(staged,input,encoding);
+            ExportFiles.CheckIges(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(encoding.GetBytes(input)),"IGES inspection must be read-only");
+            IgesFile.Prepare(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(encoding.GetBytes(expected)),"Only the dual curve preference may change");
+            IgesFile.Prepare(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(encoding.GetBytes(expected)),"Cached IGES is stable");
+        }
+
+        const string dual="142,0,1,3,5,1;", neutral="142,0,1,3,5,3;";
+        foreach (string eol in new[] { "\n","\r\n" })
+        {
+            Expect(Sample(dual,eol),Sample(neutral,eol));
+            Expect(Sample(dual,eol,128)+eol,Sample(neutral,eol,128)+eol);
+            foreach (string item in new[] { "142,0,1,3,5,2;", "142,0,1,3,5,0;", "142,0,1,3,0,1;",
+                "142,0,1,0,5,1;", "142,0,1,3,3,1;", "142,0,1,3,03,1;", "142,0,1,3,9,1;",
+                "142,0,1,3,4,1;", "142,0,1,3,1,1;", "142,0,3,1,5,1;", "142,0,1,3,5,1,1;" })
+            {
+                string original=Sample(item,eol);
+                Expect(original,original);
+            }
+            foreach (string original in new[] { Sample(dual,eol,owner:102),Sample(dual,eol,extra:true),
+                Sample(dual,eol,owner:126,extra:true), Sample(dual,eol,surface:144) })
+                Expect(original,original);
+        }
+        string truncated=Sample(dual,"\n");
+        truncated=truncated.Substring(0,truncated.Length-1);
+        File.WriteAllText(staged,truncated,System.Text.Encoding.ASCII);
+        bool blocked=false;
+        try { IgesFile.Prepare(staged); }
+        catch (InvalidDataException) { blocked=true; }
+        Check(blocked && File.ReadAllText(staged)==truncated,"Validate the trailer before editing curve preferences");
     }
 
     private static void CheckAssemblyReuse(string dir,ComponentRow original)
@@ -120,7 +182,7 @@ internal static partial class Program
         string Record(string value, char kind, int seq=1) => value.PadRight(72)+kind+seq.ToString().PadLeft(7);
         string[] lines =
         {
-            Record("", 'S'), Record("", 'G'), Record("     144       1", 'D'),
+            Record("", 'S'), Record(",,1Hp,8Htest.igs,1;", 'G'), Record("     144       1", 'D'),
             Record("     144               0       1", 'D', 2),
             Record("144,1;".PadRight(64)+"       1", 'P'),
             Record("S      1G      1D      2P      1", 'T')
@@ -139,6 +201,7 @@ internal static partial class Program
             Reject(copyLines,"bad record "+(i+1));
         }
         CheckIgesHeader(staged,lines);
+        CheckIgesBoundaries(staged);
         Reject(lines.Take(5).ToArray(),"missing terminator");
         Reject(lines.Select(x=>x.Replace("144","110")).ToArray(),"curve only");
         Wrong(1,Record("",'G',2));

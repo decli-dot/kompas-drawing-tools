@@ -834,6 +834,5 @@ internal sealed partial class KompasAssembly
         foreach (int option in new[] { 2, 4, 6, 10, 14, 16 }) options.Call("SetObjectsOptions", option, false);
         if (!Convert.ToBoolean(model.Call("SaveAsToAdditionFormat", path, options)))
             throw new UserInputException("КОМПАС не подтвердил преобразование модели.");
-        if (!mesh) IgesHeader.RemoveWorkingFolder(path);
     }
 }

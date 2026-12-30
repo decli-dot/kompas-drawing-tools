@@ -819,7 +819,7 @@ internal static class ExportFiles
         try
         {
             convert(temp);
-            if (ext == ".igs") CheckIges(temp);
+            if (ext == ".igs") IgesFile.Prepare(temp);
             if (new FileInfo(temp).Length == 0) throw new InvalidDataException("Получен пустой файл.");
             beforePublish?.Invoke();
             File.Move(temp, path);
@@ -836,71 +836,5 @@ internal static class ExportFiles
         }
     }
 
-    // Verify the uncompressed, ordered records emitted by the KOMPAS solid
-    // converter. Every pair of directory records owns one range of parameters.
-    internal static void CheckIges(string path)
-    {
-        // Column offsets are bytes. Comments can use a different code page.
-        using var reader = new StreamReader(path, System.Text.Encoding.ASCII, false);
-        const string sections = "SGDPT";
-        var counts = new int[sections.Length];
-        var ends = new List<int>();
-        int index = -1, type = 0, owner = 0, last = 0;
-        bool surface = false;
-        string? line;
-        while ((line = reader.ReadLine()) != null)
-        {
-            if (line.Length != 80) break;
-            int next = sections.IndexOf(line[72]);
-            if (next < 0 || next < index || next > index + 1) break;
-            index = next;
-            int number = ++counts[index];
-            if (Positive(line, 73, 7) != number) break;
-            if (line[72] == 'D')
-            {
-                if ((number & 1) != 0)
-                {
-                    type = Positive(line, 0, 8);
-                    if (type == 0 || Positive(line, 8, 8) != last + 1) break;
-                    surface |= type is 108 or 114 or 118 or 120 or 122 or 128 or 140 or 143 or 144
-                        or 186 or 190 or 192 or 194 or 196 or 198 or 510;
-                }
-                else
-                {
-                    int count = Positive(line, 24, 8);
-                    if (Positive(line, 0, 8) != type || count == 0 || count > 9999999 - last) break;
-                    last += count;
-                    ends.Add(last);
-                }
-            }
-            else if (line[72] == 'P')
-            {
-                if ((counts[2] & 1) != 0 || owner >= ends.Count ||
-                    Positive(line, 64, 8) != owner * 2 + 1) break;
-                if (number == ends[owner]) owner++;
-            }
-            else if (line[72] == 'T')
-            {
-                if (!surface || number != 1 || !reader.EndOfStream || owner != ends.Count) break;
-                for (int i = 0; i < 4; i++)
-                    if (line[8 * i] != sections[i] || Positive(line, 8 * i + 1, 7) != counts[i])
-                        throw new InvalidDataException("В IGES расходятся размеры разделов.");
-                return;
-            }
-        }
-        throw new InvalidDataException("Конвертер не сформировал полный файл IGES с поверхностями.");
-
-        static int Positive(string row, int start, int width)
-        {
-            int end = start + width, value = 0;
-            while (start < end && row[start] == ' ') start++;
-            for (; start < end; start++)
-            {
-                int digit = row[start] - '0';
-                if (digit < 0 || digit > 9) return 0;
-                value = value * 10 + digit;
-            }
-            return value;
-        }
-    }
+    internal static void CheckIges(string path) => IgesFile.Check(path);
 }
