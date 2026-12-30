@@ -6,6 +6,59 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckIgesHeader(string staged,string[] body)
+    {
+        var ansi=System.Text.Encoding.GetEncoding(1251);
+        string Field(string text) => ansi.GetByteCount(text)+"H"+text+",";
+        string Line(string payload,char section,int number) => payload.PadRight(72)+section+number.ToString().PadLeft(7);
+        byte[] Sample(string global,string eol)
+        {
+            int rows=(global.Length+71)/72;
+            string chunks=global.PadRight(rows*72);
+            var records=new[] { Line("Проверка",'S',1) }
+                .Concat(Enumerable.Range(0,rows).Select(i=>Line(chunks.Substring(i*72,72),'G',i+1)))
+                .Concat(body.Skip(2).Take(3))
+                .Concat(new[] { Line("S      1G"+rows.ToString().PadLeft(7)+"D      2P      1",'T',1) });
+            return ansi.GetBytes(string.Join(eol,records)+eol);
+        }
+        for (int n=0;n<72;n++)
+        {
+            string file="stage.igs";
+            string folder=n%2==0 ? @"C:\Каталог, с пробелами;\Папка\" : @"\\server\share\folder\";
+            folder+=new string('x',n+70)+"/";
+            string eol=n%3==0 ? "\r\n" : "\n";
+            string prefix=(n%4==0 ? ",," : "1H,,1H;,")+Field("Деталь,;H"+new string('x',n));
+            string suffix="0H,3H1.0,32,38,6,308,15,2Hмм;";
+            byte[] expected=Sample(prefix+Field(file.PadRight(file.Length+folder.Length))+suffix,eol);
+            File.WriteAllBytes(staged,Sample(prefix+Field(folder+file)+suffix,eol));
+            IgesHeader.RemoveWorkingFolder(staged);
+            ExportFiles.CheckIges(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(expected),"Only the temporary path changes in IGES");
+            IgesHeader.RemoveWorkingFolder(staged);
+            Check(File.ReadAllBytes(staged).SequenceEqual(expected),"IGES header already has a bare file name");
+        }
+
+        byte[] held=File.ReadAllBytes(staged);
+        using (var reader=new FileStream(staged,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            bool blocked=false;
+            try { IgesHeader.RemoveWorkingFolder(staged); }
+            catch (IOException ex) { blocked=ex.Message.Contains("IGES"); }
+            Check(blocked && File.ReadAllBytes(staged).SequenceEqual(held),"Busy IGES stays intact");
+        }
+
+        foreach (string bad in new[] { "", "1H,,1H;,0H,0H,", "1H,,1H;,99999999999Hshort,",
+            "1H,,1H;,1Ha,7Hbad,", @"1H,,1H;,1Ha,3HC:\,", "1H,,1H;,1Ha,4Htest!" })
+        {
+            byte[] before=Sample(bad,"\r\n");
+            File.WriteAllBytes(staged,before);
+            bool rejected=false;
+            try { IgesHeader.RemoveWorkingFolder(staged); }
+            catch (InvalidDataException) { rejected=true; }
+            Check(rejected && File.ReadAllBytes(staged).SequenceEqual(before),"Unrecognized IGES header stays untouched");
+        }
+    }
+
     private static void CheckAssemblyReuse(string dir,ComponentRow original)
     {
         var row=original.ForBranch(1);
@@ -85,6 +138,7 @@ internal static partial class Program
             copyLines[i]=value;
             Reject(copyLines,"bad record "+(i+1));
         }
+        CheckIgesHeader(staged,lines);
         Reject(lines.Take(5).ToArray(),"missing terminator");
         Reject(lines.Select(x=>x.Replace("144","110")).ToArray(),"curve only");
         Wrong(1,Record("",'G',2));

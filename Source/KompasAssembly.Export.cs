@@ -81,7 +81,7 @@ internal sealed partial class KompasAssembly
                         AssemblyGeometryCache.IgesFile? converted = null;
                         destination.Publish(result, token, path =>
                         {
-                            ExportComponent(docs, original, choice, path, result, verifiedSource:verified, token:token);
+                            ExportComponent(docs, original, choice, path, result, verifiedSource:verified, token:token, tree:snapshot);
                             if (plain) converted = snapshot.Geometry.Capture(row,result,path + ".igs");
                         }, Verify);
                         if (converted != null && result.Errors.Count == 0 && result.Files.Count == 1)
@@ -220,7 +220,7 @@ internal sealed partial class KompasAssembly
         if (!interactive) currentModel = null;
         if (useCache && details) WithCurrentPart(original, snapshot, row, token, null);
         var result = new ExportResult();
-        ExportComponent(docs, original, new ExportChoice(row, false, true, options), null, result, details && currentModel == null, token:token);
+        ExportComponent(docs, original, new ExportChoice(row, false, true, options), null, result, details && currentModel == null, token:token, tree:snapshot);
         if (details && currentModel != null) result.Solid = currentModel;
         if (useCache) snapshot.Flats.Put(row, options, details, result);
         store?.Save(row, result);
@@ -268,11 +268,13 @@ internal sealed partial class KompasAssembly
     }
 
     private void ExportComponent(ComDispatch docs, ComDispatch original, ExportChoice choice, string? destination,
-        ExportResult result, bool details = false, bool verifiedSource = false, CancellationToken token = default)
+        ExportResult result, bool details = false, bool verifiedSource = false, CancellationToken token = default,
+        AssemblyComposition? tree = null)
     {
         token.ThrowIfCancellationRequested();
         var row = choice.Row;
         var options = choice.Options;
+        FlatParameters? inputs=null;
         // A plain IGES writes only the staged output. Never pass a live editor,
         // a different execution, an unfold or a simplification to this path.
         if (destination != null && !details && CanExportSavedIges(choice, verifiedSource))
@@ -293,6 +295,8 @@ internal sealed partial class KompasAssembly
                 }
             }
         }
+        inputs = choice.Dxf && !choice.Iges && tree != null && CanFitFlat(row) && CanReadSavedPart(row)
+            ? FlatInputs(original,tree,row,token) : null;
         WithComponentModel(docs,original,row,ExportSelected,result:result,token:token);
 
         void ExportSelected(ComDispatch doc,ComDispatch model,ComDispatch selected,ComDispatch feature,
@@ -343,24 +347,26 @@ internal sealed partial class KompasAssembly
                     var check = row.ForBranch(1);
                     CuttingDxf? verified = null;
                     if (body != null) verified = InspectFlatBody(selected, body, check, ReadAmount(body).M3);
-                    else
-                    {
-                        int count = 0;
-                        foreach (var obj in Objects(feature.GetById(2010, "ResultBodies")))
-                        {
-                            using var solid = As(obj, "IBody7");
-                            if (!solid.GetBool("IsSolid")) continue;
-                            count++;
-                            verified = InspectFlatBody(selected, solid, check, ReadAmount(solid).M3);
-                        }
-                        if (count != 1) throw new UserInputException("Изменилось число тел. Обновите состав.");
-                    }
+                    else verified = ReadSingleFlat(selected,feature,check,out _,token);
                     if (verified == null || row.Blank?.Key != check.Blank?.Key ||
                         check.Blank!=null && (!row.PrepareBlank || (options&check.Blank.Flag)==0) ||
                         row.Rectangle != check.Rectangle || row.ProfileKey != check.ProfileKey)
-                        throw new UserInputException("Контур тела не подтверждён. Обновите состав. " + check.FlatIssue);
-                    flat = check.Flange?.Build(options.HasFlag(ExportOptions.Allowance),result.Notes) ?? verified;
-                    if (details) result.Solid = SolidMesh(selected, row, token);
+                    {
+                        var fitted = privatePart && inputs!=null && body==null
+                            ? FitPrivateFlat(doc,model,selected,feature,source,inputs,row,result,details,token) : null;
+                        if (fitted==null)
+                            throw new UserInputException((inputs==null
+                                ? "Контур тела не подтверждён. Обновите состав. "
+                                : "Контур вставки не подтверждён. Проверьте внешние переменные и исполнение детали. ") + check.FlatIssue);
+                        flat=fitted;
+                        // The failed first pass describes the default M3D, not the rebuilt insertion.
+                        check=row;
+                    }
+                    else
+                    {
+                        flat = check.Flange?.Build(options.HasFlag(ExportOptions.Allowance),result.Notes) ?? verified;
+                        if (details) result.Solid = SolidMesh(selected, row, token);
+                    }
                     if (check.ProfileKey?.StartsWith("Chamfer/",StringComparison.Ordinal)==true)
                         result.Notes.Add("Односторонние фаски оставлены для обработки после резки. Контур по полной грани.");
                     else if (check.Flange==null) result.Notes.Add(check.Blank?.Description ?? (row.Plate != null ? "Пластина БЧ · " + row.Plate.Description :
@@ -828,5 +834,6 @@ internal sealed partial class KompasAssembly
         foreach (int option in new[] { 2, 4, 6, 10, 14, 16 }) options.Call("SetObjectsOptions", option, false);
         if (!Convert.ToBoolean(model.Call("SaveAsToAdditionFormat", path, options)))
             throw new UserInputException("КОМПАС не подтвердил преобразование модели.");
+        if (!mesh) IgesHeader.RemoveWorkingFolder(path);
     }
 }

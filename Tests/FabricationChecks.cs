@@ -210,12 +210,61 @@ internal static partial class Program
         Check(!KompasAssembly.CoversChamferedBody(cap,400-4*Math.PI,points),"Reject nested cuts in chamfer stock");
     }
 
+    private static void CheckFlatParameters()
+    {
+        var template=new FlatParameters();
+        Check(!template.Matches(new FlatParameters()) && !template.Add(" ",3,10) &&
+            !template.Add("width",3,double.NaN) && !template.Add("width",3,double.NegativeInfinity),
+            "Incomplete input sets cannot confirm an insertion");
+        Check(template.Add("width",3,22.75) && template.Add("count",2,3) &&
+            !template.Add("width",3,42) && template.Count==2,"Duplicate input names");
+        Check(template.TryValue("width",3,12,out var change) && change==22.75 &&
+            template.TryValue("width",3,22.75,out var same) && same==null &&
+            template.TryValue("count",2,3,out same) && same==null,
+            "Only direct numeric changes are needed");
+        Check(!template.TryValue("length",3,22.75,out _) && !template.TryValue("width",4,22.75,out _) &&
+            !template.TryValue("width",3,double.NaN,out _) && !template.TryValue("count",2,2,out _),
+            "Unexpected variable, type, value or discrete change");
+        var observed=new FlatParameters();
+        observed.Add("count",2,3);
+        Check(!template.Matches(observed),"Missing parameter");
+        observed.Add("width",3,22.75);
+        Check(template.Matches(observed),"Order-independent comparison after a rebuild");
+        observed.Add("extra",3,17);
+        Check(!template.Matches(observed),"Unrelated template parameters");
+        var changed=new FlatParameters();
+        changed.Add("count",2,3);
+        changed.Add("width",3,22.76);
+        Check(!template.Matches(changed),"Rebuild did not apply the requested value");
+        Check(FlatParameters.Literal("2,45") && FlatParameters.Literal("9.1E-3") &&
+            !FlatParameters.Literal(null) && !FlatParameters.Literal("12 + 6") &&
+            !FlatParameters.Literal("d1") && !FlatParameters.Literal("NaN"),"Leave formulas and links intact");
+        Check(FlatParameters.SameVolume(3.7e-6,3.70000001e-6) &&
+            !FlatParameters.SameVolume(3.7e-6,3.8e-6) && !FlatParameters.SameVolume(null,null) &&
+            !FlatParameters.SameVolume(0,0),"Both volumes must be available and agree");
+
+        var plate=new ComponentRow { Kind=ComponentKind.Part, Material="Сталь 10", ProfileKey="verified",
+            Amount=new MaterialAmount(0.03,3.7e-6), PartPath=new[] { 2, 0 }, Occurrence=new PartOccurrence("",false) };
+        plate.ConfirmFlatMaterial(2.5);
+        Check(KompasAssembly.CanFitFlat(plate),"Measured flat insertion");
+        foreach (var changeRow in new Action<ComponentRow>[] { r=>r.Occurrence=null, r=>r.Embodiment=1,
+            r=>r.AssemblyMachining=true, r=>r.HasBodies=true, r=>r.SourceChanged=true, r=>r.Sheet=true,
+            r=>r.PartiallyLoaded=true, r=>r.MissingLink=true, r=>r.Amount=default,
+            r=>r.PartPath=Array.Empty<int>(), r=>r.ProfileKey="Chamfer/test", r=>r.ProfileKey=null })
+        {
+            var alternate=plate.ForBranch(1);
+            changeRow(alternate);
+            Check(!KompasAssembly.CanFitFlat(alternate),"No fitting for an unverified or modified model");
+        }
+    }
+
     private static void CheckSolidProfiles()
     {
         CheckEllipseArcs();
         CheckChamferProjection();
         CheckBendEdges();
         CheckUnfoldBoundary();
+        CheckFlatParameters();
         // The back face traverses the same lines and semicircle backwards.
         SolidProfile Make(bool reverse, double holeX = 15)
         {
