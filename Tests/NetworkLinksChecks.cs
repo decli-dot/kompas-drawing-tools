@@ -20,6 +20,27 @@ internal static partial class Program
             const string layout = @"\\demo.invalid\Оформление\Пример.lyt";
             const string image = @"\\demo.invalid\Эскизы\Вид.png";
             const string model = @"\\demo.invalid\Архив\Пример.m3d";
+            byte[] Field(string value) => BitConverter.GetBytes(value.Length).Concat(Encoding.Unicode.GetBytes(value)).ToArray();
+            string following = new string('x', 76);
+            var packed = new byte[] { 0x7f }.Concat(Field(model)).Concat(Field(following))
+                .Concat(Field(layout)).Concat(Field(following)).Concat(Field(image)).ToArray();
+            var found = new HashSet<string>();
+            NetworkLinks.Find(packed, 1, packed.Length, found, default);
+            Check(found.SetEquals(new[] { model, layout, image }), "A following length that reads as a letter must not hide a KF path");
+            found.Clear();
+            string longer = layout.Insert(layout.LastIndexOf('.'), new string('x', 44));
+            byte[] adjacent = Field(model).Concat(Field(longer)).ToArray();
+            NetworkLinks.Find(adjacent, 0, adjacent.Length, found, default);
+            Check(found.SetEquals(new[] { model, longer }), "Read both consecutive UNC fields");
+            found.Clear();
+            byte[] malformed = BitConverter.GetBytes(int.MaxValue).Concat(Encoding.Unicode.GetBytes(layout + "\0"))
+                .Concat(Field(model + ".bak")).Concat(Field(image + "1")).ToArray();
+            NetworkLinks.Find(malformed, 0, malformed.Length, found, default);
+            Check(found.SetEquals(new[] { layout }), "Ignore invalid lengths without matching backup files or partial extensions");
+            found.Clear();
+            NetworkLinks.Find(packed, 5, 5 + 2 * model.Length + 4, found, default);
+            Check(found.Count == 0, "Never use a length before the start of a KF section");
+
             string path = Path.Combine(folder, "Пример.m3d");
             var missing = new HashSet<string>(StringComparer.Ordinal);
             Check(KompasAssembly.SourceStamp(path, missing) == null && missing.Contains(path), "Remember a failed lookup during one walk");

@@ -42,8 +42,10 @@ internal sealed class NetworkLinks
     private static readonly Regex Share = new(
         @"^\\\\[a-zA-Z0-9._\-\u0400-\u04ff]{1,128}\\[^\\/\x00-\x1f<>:""|?*]+\\",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-    private static readonly Regex Extension = new(
-        @"\.(lyt|m3d|a3d|cdw|spw|frw|lat|bmp|jpg|png|jpeg|tbl|xlsx?|csv)(?![a-z0-9._\\/\-])",
+    private const string FileType = @"\.(lyt|m3d|a3d|cdw|spw|frw|lat|bmp|jpg|png|jpeg|tbl|xlsx?|csv)";
+    private static readonly Regex FieldExtension = new(FileType + @"\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex Extension = new(FileType + @"(?![a-z0-9._\\/\-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
     private static bool Supported(string name) =>
@@ -244,7 +246,14 @@ internal sealed class NetworkLinks
             string text = Encoding.Unicode.GetString(data, i, right - i);
             var share = Share.Match(text);
             if (!share.Success) continue;
-            var match = Extension.Match(text, share.Length);
+            // A KF string can be immediately followed by the next string's length.
+            // Its low byte may look like a letter after the extension. Respect a
+            // valid UTF-16 character count, retaining the scan for unframed text.
+            int count = i - start >= sizeof(int) ? BitConverter.ToInt32(data, i - sizeof(int)) : 0;
+            var match = count > share.Length && count <= text.Length
+                ? FieldExtension.Match(text, share.Length, count - share.Length)
+                : Match.Empty;
+            if (!match.Success) match = Extension.Match(text, share.Length);
             if (!match.Success) continue;
             targets.Add(text.Substring(0, match.Index + match.Length));
             if (targets.Count > 1024) throw new UserInputException("Слишком много ссылок в документе");
