@@ -11,13 +11,16 @@ internal sealed class DrawingChanges
 
     internal void Add(string name, Action write, Action restore) => blocks.Add((name, write, restore));
 
-    internal void Apply(DrawingResult result, Action? verify = null)
+    internal void Apply(DrawingResult result, Action? verify = null, Action? beforeWrite = null)
     {
         for (int index = 0; index < blocks.Count; index++)
         {
             bool checking = false;
+            bool started = false;
             try
             {
+                beforeWrite?.Invoke();
+                started = true;
                 blocks[index].Write();
                 if (index + 1 == blocks.Count && verify != null)
                 {
@@ -32,7 +35,7 @@ internal sealed class DrawingChanges
                 result.Notes.Clear();
                 // An API call can fail after changing the current object.
                 // One failed restoration must not prevent all the others.
-                for (int i = index; i >= 0; i--)
+                for (int i = started ? index : index - 1; i >= 0; i--)
                 {
                     var block = blocks[i];
                     try

@@ -19,6 +19,8 @@ internal sealed class ProductMaterial
     private static readonly Regex Standard = new(@"\s*" + StandardName + @".*$", RegexOptions.IgnoreCase);
     private static readonly Regex StockFraction = new(
         @"(" + StandardName + @"\s+(?:Р\s+)?[\d.]+(?:[-–]\d+)+)\s*/\s*(?=[\p{L}\d])", RegexOptions.IgnoreCase);
+    private static readonly Regex PlainFraction = new(
+        @"\bГОСТ\s+(?:Р\s+)?[\d.]+[-–]\d+\s+(.+)$",RegexOptions.IgnoreCase);
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
     // A material like МБС-1 has no stock section. Its digits are part of
@@ -52,6 +54,8 @@ internal sealed class ProductMaterial
     internal double? Thickness { get; }
     internal (double Width, double Length)? SheetSize { get; }
     internal string StockKey { get; } = "";
+    internal string? LegacySheetKey { get; }
+    internal string? SheetMaterial { get; }
     internal string ShortName => (Stock + " " + Grade).Trim();
     internal static string Mm(double value) => value.ToString("0.###", Ru);
     // Keep displayed dimensions and pipe length checks consistent at decimal midpoints.
@@ -236,6 +240,7 @@ internal sealed class ProductMaterial
         var size = matches.FirstOrDefault(m => Regex.IsMatch(m.Value, "[хХxX×*]"))
             ?? (Sheet ? matches.FirstOrDefault() : null);
         Stock = Sheet ? "Лист" : "Труба";
+        string profile="";
         if (size != null)
         {
             var dimensions = Regex.Split(size.Value, @"\s*[хХxX×*]\s*")
@@ -286,19 +291,36 @@ internal sealed class ProductMaterial
             // Keep both standards, finish and grade in the key. Sheet format
             // is handled separately, so an unambiguous missing size can be
             // recovered without merging dissimilar stock.
-            string profile = string.Join("х", dimensions.Take(Sheet ? 1 : dimensions.Length)
+            profile = string.Join("х", dimensions.Take(Sheet ? 1 : dimensions.Length)
                 .Select(d => decimal.TryParse(d, NumberStyles.AllowDecimalPoint, Ru, out decimal n)
                     ? n.ToString("0.################",Ru) : d));
             body = body.Remove(size.Index,size.Length).Insert(size.Index,profile);
         }
         string grade = parts.Length > 1 ? Standard.Replace(parts[1], "") : first;
-        if (grade.Length == 0 && parts.Length == 1)
-        {
-            var plain = Regex.Match(raw,@"\bГОСТ\s+(?:Р\s+)?[\d.]+[-–]\d+\s+(.+)$",RegexOptions.IgnoreCase);
-            if (plain.Success) grade = Standard.Replace(plain.Groups[1].Value,"");
-        }
+        var plain=grade.Length==0 && parts.Length==1 ? PlainFraction.Match(body) : Match.Empty;
+        if (plain.Success) grade = Standard.Replace(plain.Groups[1].Value,"");
         grade = Regex.Replace(grade, @"^рифл[её]ный(?:-квинтет)?\s+", "", RegexOptions.IgnoreCase);
         Grade = Regex.Replace(grade, @"\s*\(", " (").Trim(' ', '_', '-', 'Ø', '⌀');
-        StockKey = prefix.Value.ToUpperInvariant()+"|"+Regex.Replace(body.ToUpperInvariant(),@"[\s;]+","");
+        if (Sheet)
+        {
+            // Only for resolving old .kdtcut entries against their original rows.
+            LegacySheetKey="ЛИСТ|"+Regex.Replace(body.ToUpperInvariant(),@"[\s;]+","");
+            SheetMaterial="Лист "+Regex.Replace(body.Replace(';',' '),@"\s+"," ").Trim();
+        }
+
+        // Keep the section, stock specification and material specification in
+        // separate fields. Even a literal separator in a grade cannot change
+        // their boundaries. A plain fraction and the CAD fraction are equivalent.
+        int split=plain.Success ? plain.Groups[1].Index : body.IndexOf(';');
+        string stock=split<0 ? "" : body.Substring(0,split);
+        string materialSpec=split<0 ? body : body.Substring(plain.Success ? split : split+1);
+        if (size!=null)
+        {
+            if (split<0) materialSpec=materialSpec.Remove(size.Index,profile.Length);
+            else stock=stock.Remove(size.Index,profile.Length);
+        }
+        static string Field(string value) => Regex.Replace(Regex.Replace(value.Trim(),@"\s+"," "),@"\s*\("," (")
+            .ToUpperInvariant().Replace(@"\",@"\\").Replace("|",@"\|");
+        StockKey=string.Join("|","V2",prefix.Value.ToUpperInvariant(),profile,Field(Grade),Field(stock),Field(materialSpec));
     }
 }

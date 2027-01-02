@@ -13,23 +13,21 @@ internal sealed partial class AssemblyPage
     private bool EditingParameters => parameterView != ParameterView.Off;
     private bool SpecificGroup => parameterView is ParameterView.Sheets or ParameterView.Tubes;
     private bool? preferredPreview;
-    private bool viewOptions, editFolder;
+    private bool viewOptions;
     private ComponentNode? returnPosition;
     private readonly CommandButton parameters = new("Параметры деталей", "\uE9E9");
-    private readonly CommandButton exportSettings = new("Настройки выгрузки…", style: CommandStyle.Quiet);
     private readonly LinkLabel destinationLink = new()
     {
         Font = Small, AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft,
         LinkColor = Blue, ActiveLinkColor = Blue, VisitedLinkColor = Blue, LinkBehavior = LinkBehavior.HoverUnderline
     };
-    private readonly CommandButton openFolder = new("Открыть") { Icon=Symbol.OpenFolder, AccessibleName="Открыть папку выгрузки в Проводнике" };
     private readonly Label sourceState = Caption("", Small);
     private readonly CommandButton sourceAction = new("", style: CommandStyle.Quiet);
     private readonly CommandButton markMenu = new("Отметить ▾", style: CommandStyle.Quiet)
-        { AccessibleName = "Действия с деревом" };
+        { AccessibleName = "Выбор заготовок" };
+    private readonly CommandButton treeButton = new("",style:CommandStyle.Quiet) { Icon=Symbol.Layers,IconColor=Blue };
+    private bool hasBranches;
     private readonly CommandButton viewMenu = new("Вид ▾", style: CommandStyle.Quiet);
-    private readonly CommandButton exportMenu = new("▾", style:CommandStyle.Accent)
-        { AccessibleName = "Варианты выгрузки и папки" };
     private readonly CommandButton openModel = new("Открыть в КОМПАСе", "\uE8A7");
     private readonly CommandButton sheets = new(AssemblyGrid.SheetTitle);
     private readonly CommandButton tubes = new(AssemblyGrid.TubeTitle);
@@ -90,8 +88,8 @@ internal sealed partial class AssemblyPage
         inspect.IconColor=Positive;
         reportsMenu.IconColor=Violet;
         productionMenu.IconColor=Blue;
-        var layout = Grid(1, 9);
-        Rows(layout, 46, 40, 45, 1, 1, 0, 1, 1, 46);
+        var layout = Grid(1, 8);
+        Rows(layout, 46, 40, 45, 1, 1, 0, 1, 46);
         Controls.Add(layout);
         var project = Bar(title, open, title, refresh, inspect, productionMenu, reportsMenu);
         project.BackColor=Surface;
@@ -104,10 +102,14 @@ internal sealed partial class AssemblyPage
         hints.SetToolTip(refresh, "Обновить состав. Удерживайте Shift для полного пересчёта без чтения кеша.");
         title.Cursor = Cursors.Hand;
         title.Click += (_,_) => { if (open.Enabled) ShowCommands(open); };
-        open.Click += (_,_) => ShowCommands(open);
+        foreach (var button in new[]{otherActions,open,inspect,productionMenu,markMenu})
+        {
+            button.MouseLeave+=(_,_)=>closingAction=null;
+            button.Click+=(_,_)=>ShowCommands(button);
+        }
         refresh.Click += (_, _) => RefreshComposition();
-        foreach (var button in new[] { inspect, productionMenu, reportsMenu, markMenu, exportMenu })
-            button.Click += (_,_) => ShowCommands(button);
+        reportsMenu.Click+=(_,_)=>ShowReportsWindow();
+        hints.SetToolTip(reportsMenu,"ПДО, ведомости, карты гибов и отчёт о проверке");
 
         var query = new InputField(search, "Поиск по дереву", "Найти деталь") { Dock = DockStyle.None };
         var searchLabel = Caption("Поиск", Small, Muted);
@@ -143,8 +145,6 @@ internal sealed partial class AssemblyPage
         }
         parameters.Click += (_,_) => ChangeParameters(EditingParameters ? ParameterView.Off : InitialGroup());
         hints.SetToolTip(parameters, "Параметры DXF и IGES для отдельных деталей сохраняются при возврате к составу");
-        exportSettings.Click += (_, _) => ConfigureProduction();
-        hints.SetToolTip(exportSettings, "Папки, имена файлов, отчёты и раскрой для всей выгрузки");
         var chooser = new InputField(view, "Вид таблицы") { Margin = new Padding(8,4,8,5) };
         var measure = new InputField(units, "Единицы раздела Материалы") { Margin = new Padding(4,4,8,5) };
         const string unitsHint="Для рукавов и шлангов всегда используются метры, для утеплителя — м³. Здесь выбираются единицы остальных материалов.";
@@ -197,6 +197,7 @@ internal sealed partial class AssemblyPage
         Rows(reading,27,0,36);
         positionInfo.Font = Small;
         positionInfo.AccessibleName = "Сведения о позиции";
+        positionInfo.AccessibleDescription = "Выберите строку и нажмите Ctrl+I.";
         openModel.Click += (_,_) =>
         {
             if (table.CurrentRow?.Tag is not ComponentNode node) return;
@@ -215,6 +216,7 @@ internal sealed partial class AssemblyPage
         side.Controls.Add(reading,0,1);
         center.Controls.Add(side,0,0);
         preview.SheetClosed += AfterDocumentsClosed;
+        preview.SheetLayersReady += UpdateChamferLines;
         preview.SheetStatus += (item, issue) =>
         {
             if (item.PreviewIssue.Equals(issue)) return;
@@ -234,55 +236,14 @@ internal sealed partial class AssemblyPage
         sourcePicker.Browse.Click += (_, _) => ChooseDocument();
         layout.Controls.Add(workspace,0,5);
 
-        var closePath = new CommandButton("Готово",style:CommandStyle.Quiet);
-        var destination = new InputField(folder, "Папка выгрузки");
-        var path = Bar(destination, Caption("Папка",Small),destination,browse,openFolder,closePath);
-        path.ColumnStyles[0].SizeType=SizeType.Absolute;
-        path.ColumnStyles[0].Width=60;
-        hints.SetToolTip(browse, "Выбрать папку выгрузки");
-        browse.Click += (_,_) => ChooseFolder();
-        openFolder.Click += (_,_) => OpenOutputFolder();
-        destinationLink.LinkClicked += (_, _) => EditDestination();
-        void UpdatePathLabel()
-        {
-            string pathText = folder.TextLength == 0 ? "Выбрать папку…" : folder.Text;
-            int width = destinationLink.ClientSize.Width;
-            bool Fits(string text) => TextRenderer.MeasureText(text, destinationLink.Font).Width <= width;
-            if (!Fits(pathText))
-            {
-                // Retain the destination folder even when its parent directories do not fit.
-                var name = pathText.TrimEnd('\\', '/');
-                int slash = Math.Max(name.LastIndexOf('\\'), name.LastIndexOf('/'));
-                if (slash > 0) pathText = "…" + name.Substring(slash);
-                if (!Fits(pathText) && pathText.Length > 4)
-                {
-                    int lo = 0, hi = pathText.Length;
-                    while (lo + 1 < hi)
-                    {
-                        int mid = lo + (hi-lo)/2;
-                        if (Fits(pathText.Substring(0,mid) + "…")) lo = mid;
-                        else hi = mid;
-                    }
-                    pathText = pathText.Substring(0,lo) + "…";
-                }
-            }
-            if (destinationLink.Text != pathText) destinationLink.Text = pathText;
-        }
-        destinationLink.SizeChanged += (_, _) => UpdatePathLabel();
-        folder.TextChanged += (_,_) =>
-        {
-            UpdateOpenFolder();
-            UpdatePathLabel();
-            destinationLink.AccessibleName = "Изменить папку выгрузки · " + folder.Text;
-            hints.SetToolTip(destinationLink, destinationLink.AccessibleName);
-        };
-        hints.SetToolTip(openFolder,"Открыть существующую папку выгрузки в Проводнике");
-        closePath.Click += (_,_) => { editFolder=false; resizeTools(); };
-        layout.Controls.Add(path,0,6);
+        destinationLink.LinkClicked += (_,_) => ChooseFolder();
+        destinationLink.SizeChanged += (_,_) => ShowDestination();
         var sourceBar = new Panel { Dock = DockStyle.Fill, BackColor = Surface, Margin = Padding.Empty };
         sourceState.Dock = DockStyle.None;
-        sourceBar.Controls.AddRange(new Control[] { sourceState, sourceAction, destinationLink, exportSettings });
-        bool SplitDestination(int width) => sourceAction.Text.Length > 0 && width < this.Dp(720);
+        var destinationCaption=Caption("Папка выгрузки",Small,Muted);
+        destinationCaption.Dock=DockStyle.None;
+        sourceBar.Controls.AddRange(new Control[] { sourceState, sourceAction, destinationCaption, destinationLink });
+        bool SplitDestination(int width) => width < this.Dp(sourceAction.Text.Length>0 ? 760 : 520);
         sourceBar.Layout += (_, _) =>
         {
             int d(int n) => this.Dp(n);
@@ -294,67 +255,52 @@ internal sealed partial class AssemblyPage
             sourceState.SetBounds(d(8), 0, state, line);
             sourceAction.SetBounds(split ? width - action : sourceState.Right, d(1), action, d(34));
             int right = width - d(8), top = split ? line : 0;
-            if (exportSettings.Visible)
-            {
-                right = width - exportSettings.GetPreferredSize(Size.Empty).Width;
-                exportSettings.SetBounds(right, top + d(1), width - right, d(34));
-            }
-            int left = split ? d(8) : sourceState.Right + action + d(6);
-            destinationLink.SetBounds(left, top, Math.Max(1, right - left - d(4)), line);
+            int left = split ? d(8) : sourceState.Right + action + d(20);
+            int label=TextRenderer.MeasureText(destinationCaption.Text,destinationCaption.Font).Width+d(4);
+            destinationCaption.SetBounds(left,top,label,line);
+            destinationLink.SetBounds(left+label,top,Math.Max(1,right-left-label),line);
         };
         sourceAction.Click += (_, _) =>
         {
             if (composition?.Complete is not { } source || Busy) return;
             if (source.CanIgnoreAssemblyChanges) ChooseAssemblySource(source);
-            else ContentDialog.Inform(this, "Почему остановлена выгрузка", source.SourceDetails);
+            else ShowBlockedSource(this,source);
         };
-        layout.Controls.Add(sourceBar, 0, 7);
+        layout.Controls.Add(sourceBar, 0, 6);
         var messages=BuildFeedback();
         var feedback = new Panel { Margin = Padding.Empty };
         feedback.Controls.Add(activity);
         feedback.Controls.Add(messages);
         var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-        footer.Controls.AddRange(new Control[] { markMenu, feedback, report, export, exportAll, exportMenu });
-        layout.Controls.Add(footer, 0, 8);
+        treeButton.Click+=(_,_)=>ToggleAll();
+        footer.Controls.AddRange(new Control[] { markMenu, treeButton, feedback, export });
+        layout.Controls.Add(footer, 0, 7);
         bool wrap = false;
         footer.Layout += (_, _) =>
         {
-            // Size the split action as one group from the right edge. The message never spans button columns.
             int top = wrap ? this.Dp(splitCounts ? 52 : 28) : 0;
             int y = top + (footer.Height - top - this.Dp(34)) / 2;
             int right = footer.ClientSize.Width;
-            void PlaceRight(CommandButton button)
+            if (export.Visible)
             {
-                if (!button.Visible) return;
-                right -= button.Width;
-                button.Location = new Point(right, y);
-                right -= this.Dp(1);
+                right -= export.Width;
+                export.Location = new Point(right, y);
             }
-            PlaceRight(exportMenu);
-            PlaceRight(exportAll);
-            PlaceRight(export);
-            PlaceRight(report);
             markMenu.Location = new Point(0, y);
             int left = markMenu.Visible ? markMenu.Right : 0;
+            if (treeButton.Visible)
+            {
+                treeButton.Location=new Point(left+this.Dp(4),y);
+                left=treeButton.Right;
+            }
             feedback.SetBounds(wrap ? 0 : left, 0, wrap ? footer.Width : Math.Max(0, right - left),
                 wrap ? top : footer.Height);
         };
-        export.Click += (_,_) => Export(false);
-        exportAll.Click += (_,_) => { if (Busy) StopOperation(); else Export(true); };
-        report.Click += (_,_) => ShowExportReport();
+        export.Click += (_,_) => { if (Busy) StopOperation(); else ShowExportWindow(); };
         status.Cursor = Cursors.Hand;
-        hints.SetToolTip(status, "Нажмите, чтобы прочитать сообщение полностью.");
-        status.Click += (_,_) =>
-        {
-            if (status.Text.Length == 0) return;
-            var source = composition?.Complete;
-            if (source is { CanIgnoreAssemblyChanges: true, IgnoringAssemblyChanges: false } &&
-                (status.Text == source.SourceNotice || status.Text == SourceChoiceReminder))
-                ChooseAssemblySource(source);
-            else if (source != null && status.Text == source.SourceNotice)
-                ContentDialog.Inform(this, "Почему остановлена выгрузка", source.SourceDetails);
-            else ContentDialog.Inform(this, Text, status.Text);
-        };
+        status.AccessibleDescription = "Открыть сообщение полностью. Ctrl+Shift+D";
+        hints.SetToolTip(status,status.AccessibleDescription);
+        status.Click += (_,_) => ShowStatus();
         int? previewWidth = savedWidth is >= 148 and <= 10000 ? savedWidth : null;
         void ResizeReading()
         {
@@ -402,11 +348,10 @@ internal sealed partial class AssemblyPage
                 title.Margin=new Padding(this.Dp(10),0,0,0);
                 bool loaded = composition != null;
                 bool details = loaded && !InReports;
-                Strip(project,0,46);
+                Strip(project,0,loaded ? 46 : 0);
                 Strip(tabs,1,loaded ? 40 : 0);
                 Strip(options,3,details && viewOptions ? 44 : 0);
                 Strip(groupBar,4,details && EditingParameters ? 44 : 0);
-                Strip(path,6,loaded && editFolder ? 44 : 0);
                 center.Visible=details;
                 reportHost.Visible=loaded && InReports;
                 sourcePicker.Visible=!loaded;
@@ -416,26 +361,18 @@ internal sealed partial class AssemblyPage
                 messages.Visible=!Busy;
                 wrap = loaded && !Busy && (width < this.Dp(940) || showCounts || inspectingModel);
                 splitCounts = wrap && showCounts && small;
-                exportSettings.Visible = details && !ReviewOnly;
-                destinationLink.Visible = !editFolder;
-                exportSettings.Enabled = destinationLink.Enabled = !Busy;
-                Strip(sourceBar, 7, loaded ? (SplitDestination(width) ? 72 : 36) : 0);
+                destinationLink.Enabled = !Busy;
+                Strip(sourceBar, 6, loaded ? (SplitDestination(width) ? 72 : 36) : 0);
                 sourceBar.PerformLayout();
-                Strip(footer,8,Busy ? 54 : splitCounts ? 97 : wrap ? 73 : 46);
-                CaptionButton(open,FromDisk ? "С диска ▾" : composition==null ? "Модель ▾" :
-                    composition.StandalonePart ? "Деталь ▾" : "Сборка ▾");
+                Strip(footer,7,Busy ? 54 : splitCounts ? 97 : wrap ? 73 : 46);
+                if (composition != null)
+                    CaptionButton(open,FromDisk ? "С диска ▾" : composition.StandalonePart ? "Деталь ▾" : "Сборка ▾");
                 CaptionButton(refresh,"");
-                foreach (var button in new[] {inspect,productionMenu,reportsMenu,markMenu,exportMenu,report,both,browse,openFolder,closePath})
+                foreach (var button in new[] {inspect,productionMenu,reportsMenu,markMenu,both})
                     CaptionButton(button,button.Text);
                 chooser.Margin = new Padding(this.Dp(8),this.Dp(4),this.Dp(8),this.Dp(5));
                 measure.Margin = new Padding(this.Dp(4),this.Dp(4),this.Dp(8),this.Dp(5));
                 options.ColumnStyles[1].Width=this.Dp(80);
-                path.ColumnStyles[0].Width=tiny ? 0 : this.Dp(60);
-                browse.Icon = tiny ? Symbol.Folder : Symbol.None;
-                browse.AccessibleName = "Выбрать папку выгрузки";
-                CaptionButton(browse, tiny ? "" : "Выбрать…");
-                CaptionButton(openFolder, tiny ? "" : "Открыть");
-                destination.Margin = new Padding(0,this.Dp(4),this.Dp(6),this.Dp(5));
                 parameters.AccessibleName = EditingParameters ? "К составу" : "Параметры деталей";
                 CaptionButton(parameters, EditingParameters ? "К составу" : tiny ? "Для деталей" : "Параметры деталей");
                 CaptionButton(sheets,small?"Листовые":AssemblyGrid.SheetTitle);

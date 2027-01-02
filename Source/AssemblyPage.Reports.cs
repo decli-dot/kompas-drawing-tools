@@ -79,7 +79,6 @@ internal sealed partial class AssemblyPage
         if (Busy || next!=ReportTab.Details && (composition==null || inspectingModel)) return;
         table.EndEdit();
         reportTab=next;
-        editFolder=false;
         SetBusyState();
         if (!InReports)
         {
@@ -171,7 +170,8 @@ internal sealed partial class AssemblyPage
     {
         var data=composition;
         var value=reports;
-        if (Busy || !InReports || data==null || value==null || Target(data) is not string folderName) return;
+        if (Busy || !InReports || data==null || value==null ||
+            Target(data,directory:reportDestinations.For(data.Product).Current(ExportFolder)) is not string folderName) return;
         bool pdo=reportTab==ReportTab.Pdo;
         var sections=production.Sections;
         Run("Сверка состава перед выгрузкой Excel…",token=>

@@ -55,7 +55,7 @@ internal sealed class CutReview
 
     // Move the complete glyph, including islands. Moving only its nested
     // rings would leave the outside of a letter on the cutting layer.
-    private static FlatArea.Loop Root(FlatArea.Loop path)
+    internal static FlatArea.Loop Root(FlatArea.Loop path)
     {
         while (path.Parent is { Depth: >0 } parent) path=parent;
         return path;

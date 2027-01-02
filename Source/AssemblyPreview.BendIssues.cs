@@ -38,12 +38,17 @@ internal sealed partial class AssemblyPreview
     {
         if (noticeHeight == 0 || sheet?.CurrentIssue is not { } issue) return;
         noticeTitle.Text = issue.Title;
+        if (bendNotice.AccessibleDescription!=issue.Message)
+        {
+            fitHint.SetToolTip(noticeTitle,issue.Message);
+            fitHint.SetToolTip(noticeText,issue.Message);
+        }
         SetLiveText(noticeText, issue.Description);
         noticeCount.Text = $"{sheet.IssueIndex + 1} из {sheet.Issues.Length}";
         bendNotice.AccessibleDescription = issue.Message;
     }
 
-    private void LocateBendNotice()
+    private void LocateBendNotice(int bottom,int maxHeight)
     {
         noticeHeight = 0;
         if (!Flat || sheet?.CurrentIssue == null || Width < Px(80))
@@ -52,21 +57,24 @@ internal sealed partial class AssemblyPreview
             bendNotice.AccessibleDescription = "";
             return;
         }
+        noticeText.Font=noticeCount.Font=this.UiFont(Small);
+        previousIssue.Font=nextIssue.Font=this.UiFont(Icons);
         int width = Math.Min(Width - Px(12), Px(510));
         int pad = Px(7), textWidth = width - 2 * pad;
-        int button = Px(width < Px(210) ? 25 : 28), top = Px(4), body = button + 2 * top;
+        bool compact=maxHeight<Px(80);
+        int button = Px(compact || width < Px(210) ? 24 : 28), top = Px(compact ? 2 : 4), body = button + 2 * top;
         // Reserve the tallest message once. Changing the active bend must
         // not move the drawing out from under the pointer.
         int height = sheet.Issues.Max(issue => TextRenderer.MeasureText(issue.Description, this.UiFont(Small),
-            new Size(textWidth, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height);
-        noticeHeight = Math.Min(body + height + pad, Height - PreviewHead - Px(82));
-        if (noticeHeight <= body)
+            new Size(Math.Max(1,textWidth-Px(8)), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height);
+        noticeHeight = Math.Min(body + height + pad, maxHeight);
+        if (noticeHeight < body+this.UiFont(Small).Height+Px(2))
         {
             noticeHeight = 0;
             bendNotice.Visible = false;
             return;
         }
-        bendNotice.SetBounds((Width - width) / 2, Height - Px(40) - noticeHeight, width, noticeHeight);
+        bendNotice.SetBounds((Width - width) / 2, bottom - noticeHeight, width, noticeHeight);
         bool many = sheet.Issues.Length > 1;
         previousIssue.Visible = nextIssue.Visible = many;
         int count = width >= Px(210) ? Px(62) : Px(4);

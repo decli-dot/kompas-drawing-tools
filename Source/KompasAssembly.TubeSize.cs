@@ -80,35 +80,42 @@ internal sealed partial class KompasAssembly
             {
                 using var feature = As(part, "IFeature7");
                 using var body = FindBody(doc, feature, row);
-                if (!row.Spec.RoundPipe)
-                {
-                    key=StraightProfileKey(body,row.Spec,token);
-                    return;
-                }
-                if (BodyBounds(body) is not { } b ||
-                    RoundSection(body, new[] { b.X, b.Y, b.Z }) is not { } size) return;
-                using var solid = As(body, "IFeature7");
-                var planes = new List<double>();
-                var sides = new List<double>();
-                foreach (var item in solid.GetObjects("ModelObjects", 6))
-                {
-                    using var face = As(item, "IFace");
-                    if (face.GetBool("IsPlanar")) planes.Add(Convert.ToDouble(face.Call("GetArea", 1)));
-                    else if (face.GetBool("IsCylinder")) sides.Add(Convert.ToDouble(face.Call("GetArea", 1)));
-                    else return;
-                }
-                double outer = size.Diameter, inner = outer - 2 * size.Wall;
-                double end = Math.PI * (outer * outer - inner * inner) / 4;
-                bool Near(double x, double y) => Math.Abs(x-y) < y * 1e-8;
-                if (planes.Count == 2 && sides.Count == 2 && planes.All(a => Near(a, end)) &&
-                    Near(sides.Max(), Math.PI * outer * size.Length) &&
-                    Near(sides.Min(), Math.PI * inner * size.Length) &&
-                    ReadAmount(body).M3 is double m3 && Near(m3 * 1e9, end * size.Length))
-                    key = FormattableString.Invariant($"tube/{outer:F5}/{inner:F5}/{size.Length:F5}");
+                key=StraightTubeKey(body,row,token);
             });
         }
         catch (Exception ex) when (ex is COMException or UserInputException or InvalidCastException) { }
         return key;
+    }
+
+    // Analytic geometry distinguishes a plain extrusion from a machined tube.
+    // A tessellated cylinder may have an arbitrary seam and starting angle.
+    private string? StraightTubeKey(ComDispatch body,ComponentRow row,System.Threading.CancellationToken token)
+    {
+        if (!row.Spec.RoundPipe)
+            return row.Spec.ProfileSection!=null && !row.ObliqueTubeCut && !row.AssemblyMachining
+                ? StraightProfileKey(body,row.Spec,token) : null;
+        if (BodyBounds(body) is not { } b ||
+            RoundSection(body, new[] { b.X, b.Y, b.Z }) is not { } size) return null;
+        using var solid = As(body, "IFeature7");
+        var planes = new List<double>();
+        var sides = new List<double>();
+        foreach (var item in solid.GetObjects("ModelObjects", 6))
+        {
+            token.ThrowIfCancellationRequested();
+            using var face = As(item, "IFace");
+            if (face.GetBool("IsPlanar")) planes.Add(Convert.ToDouble(face.Call("GetArea", 1)));
+            else if (face.GetBool("IsCylinder")) sides.Add(Convert.ToDouble(face.Call("GetArea", 1)));
+            else return null;
+        }
+        double outer = size.Diameter, inner = outer - 2 * size.Wall;
+        double end = Math.PI * (outer * outer - inner * inner) / 4;
+        bool Near(double x, double y) => Math.Abs(x-y) < y * 1e-8;
+        if (planes.Count == 2 && sides.Count == 2 && planes.All(a => Near(a, end)) &&
+            Near(sides.Max(), Math.PI * outer * size.Length) &&
+            Near(sides.Min(), Math.PI * inner * size.Length) &&
+            ReadAmount(body).M3 is double m3 && Near(m3 * 1e9, end * size.Length))
+            return FormattableString.Invariant($"tube/{outer:F5}/{inner:F5}/{size.Length:F5}");
+        return null;
     }
 
     // A box alone cannot establish the wall thickness. Measure long, coaxial

@@ -17,8 +17,26 @@ internal sealed partial class AssemblyComposition
         row.PartReference != 0 && row.SourceDigest != null &&
         current.byKey.TryGetValue(row.Key, out var live) && !live.SourceChanged && !live.MissingLink &&
         live.Problem == "" && live.IsItem && live.SourceDigest == row.SourceDigest &&
-        live.FileTime == row.FileTime && live.Stamp == row.Stamp && live.BodyId == row.BodyId &&
+        live.FileTime == row.FileTime && live.Stamp == row.Stamp && live.BodyId == row.BodyId && row.SameSheetVolume(live) &&
         live.PartReference == row.PartReference && live.PartPath.SequenceEqual(row.PartPath);
+
+    // A checked rectangular body has the same four lines in the report as
+    // in InspectFlatBody. Never infer a rectangle from the caption alone.
+    internal ExportResult? ReportRectangle(ComponentRow row,AssemblyComposition current,ExportOptions options)
+    {
+        if(row.Kind!=ComponentKind.Body || !row.Rectangle || row.Plate is not { } plate ||
+            row.CutChoice!=null || SheetGeometryCache.Flags(options)!=ExportOptions.None ||
+            row.AssemblyMachining || row.UsesCheckedBody || row.PartiallyLoaded || row.BodyId<=0 ||
+            !VerifiedSource(row,current)) return null;
+        var live=current.byKey[row.Key];
+        if(!live.Rectangle || live.PartiallyLoaded || live.AssemblyMachining || live.UsesCheckedBody ||
+            live.Plate is not { } measured || row.ModelThickness!=live.ModelThickness ||
+            measured.Length!=plate.Length || measured.Width!=plate.Width || measured.Thickness!=plate.Thickness ||
+            !row.Amount.SameVolume(live.Amount)) return null;
+        var flat=measured.Outline();
+        if(StockChecks.PlateIssue(row,new SheetLayout(flat))!="") return null;
+        return new ExportResult { Preview=flat,Dimensions=measured.Size };
+    }
 
     internal (int Index,double Length)? PreviousTubeBlank(ComponentRow row, AssemblyComposition? previous)
     {
@@ -53,7 +71,8 @@ internal sealed class AssemblyGeometryCache
 
     internal static string Key(ComponentRow row) => string.Join("\0",row.Key,row.ExportMarking,
         row.PartReference,string.Join(".",row.PartPath),row.Stamp,row.FileTime.Ticks,row.SourceDigest,
-        row.BodyId,row.ModelThickness,row.ConfirmedProfile,row.TubeLengthMm,row.NeedsIgesTopology,row.TubeBlank?.Index);
+        row.BodyId,row.ModelThickness,row.ConfirmedProfile,row.TubeLengthMm,row.NeedsIgesTopology,row.TubeBlank?.Index,
+        row.Sheet ? row.Amount.M3 : null);
 
     internal string? Signature(ComponentRow row)
     {

@@ -39,7 +39,7 @@ internal sealed partial class KompasAssembly
             else switch (c.Kind)
             {
                 case "LINE": reverse.Line(-p[0],p[1],-p[2],p[3],c.Chamfer); break;
-                case "CIRCLE": reverse.Circle(-p[0],p[1],p[2]); break;
+                case "CIRCLE": reverse.Circle(-p[0],p[1],p[2],c.Chamfer); break;
                 case "ARC":
                     // Reflection reverses traversal, including arcs crossing 0°.
                     double Angle(double a) => ((180-a)%360+360)%360;

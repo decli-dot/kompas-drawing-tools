@@ -59,7 +59,7 @@ internal sealed partial class AssemblyPage
             {
                 Display(result.Data,offerSetup:true);
                 Message(result.Message, result.Error);
-                if (result.Error && !closeAfter) ContentDialog.Inform(this, "Проверьте сборку", result.Message);
+                if (result.Error && !closeAfter) ContentDialog.Warn(this, "Проверьте сборку", result.Message);
             }, "Восстановление отменено до изменения связей.");
         });
     }

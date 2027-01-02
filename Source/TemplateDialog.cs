@@ -67,7 +67,7 @@ internal sealed class TemplateDialog : Form
         toolbar.Controls.Add(delete, 2, 0);
         table.Controls.Add(toolbar, 0, 4);
 
-        items = new DataGridView
+        items = new WorkshopGrid
         {
             Dock = DockStyle.Fill, Margin = new Padding(0), AutoGenerateColumns = false,
             BackgroundColor = InterfaceStyle.Surface, BorderStyle = BorderStyle.None,
@@ -91,14 +91,14 @@ internal sealed class TemplateDialog : Form
         items.DefaultCellStyle.Padding = new Padding(5, 4, 5, 4);
         items.Columns.Add(new DataGridViewTextBoxColumn
         {
-            HeaderText = "Текст пункта", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+            HeaderText = "Текст пункта",
             SortMode = DataGridViewColumnSortMode.NotSortable,
             DefaultCellStyle = new DataGridViewCellStyle { WrapMode = DataGridViewTriState.True }
         });
 
-        kind = new DataGridViewComboBoxColumn
+        kind = new WorkshopChoiceColumn
         {
-            HeaderText = "Нумерация", Width = 172, FlatStyle = FlatStyle.Flat,
+            HeaderText = "Нумерация", FlatStyle = FlatStyle.Flat,
             DisplayStyleForCurrentCellOnly = true,
             SortMode = DataGridViewColumnSortMode.NotSortable
         };
@@ -108,16 +108,55 @@ internal sealed class TemplateDialog : Form
             kind.Items.Add($"Подпункт · уровень {level}");
 
         items.Columns.Add(kind);
-        void ConditionColumn(string label, string[] values, int width)
+        void ConditionColumn(string label, string[] values)
         {
-            var column = new DataGridViewComboBoxColumn { HeaderText = label, Width = width, FlatStyle = FlatStyle.Flat,
+            var column = new WorkshopChoiceColumn { HeaderText = label, FlatStyle = FlatStyle.Flat,
                 DisplayStyleForCurrentCellOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable };
             column.Items.Add("Все"); column.Items.AddRange(values);
             column.DefaultCellStyle.NullValue = "Все";
             items.Columns.Add(column);
         }
-        ConditionColumn("Материал", ProductFilter.SelectableSteels, 154);
-        ConditionColumn("Категория", ProductFilter.Categories.Concat(new[] { ProductFilter.OtherCategories }).ToArray(), 93);
+        ConditionColumn("Материал", ProductFilter.SelectableSteels);
+        ConditionColumn("Категория", ProductFilter.Categories.Concat(new[] { ProductFilter.OtherCategories }).ToArray());
+        var vertical=items.Controls.OfType<VScrollBar>().Single();
+        bool fitting=false;
+        void FitColumns(object? sender,EventArgs args)
+        {
+            if (fitting || !items.IsHandleCreated || items.IsDisposed || items.Disposing) return;
+            fitting=true;
+            try
+            {
+                int D(int value)=>items.Dp(value);
+                var header=items.UiFont(Strong);
+                items.ColumnHeadersDefaultCellStyle.Font=header;
+                items.ColumnHeadersDefaultCellStyle.Padding=new Padding(D(5),0,0,0);
+                items.DefaultCellStyle.Padding=new Padding(D(5),D(4),D(5),D(4));
+                items.ColumnHeadersHeight=Math.Max(D(32),header.Height+D(8));
+                items.RowHeadersWidth=D(28);
+                int Minimum(int index,int logical) => Math.Max(D(logical),
+                    TextRenderer.MeasureText(items.Columns[index].HeaderText,header,Size.Empty,
+                        TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine).Width+D(16));
+                int available=items.ClientSize.Width-items.RowHeadersWidth-(vertical.Visible ? vertical.Width : 0);
+                int text=Minimum(0,180),category=Minimum(3,93);
+                // At minimum width share the reduction between the two long choices.
+                // Their drop-downs still display every value in full.
+                int reduction=Math.Max(0,text+D(172)+D(154)+category-available);
+                int numbering=Math.Max(Minimum(1,118),D(172)-reduction/2);
+                int material=Math.Max(Minimum(2,106),D(154)-(reduction+1)/2);
+                items.Columns[1].Width=numbering;
+                items.Columns[2].Width=material;
+                items.Columns[3].Width=category;
+                items.Columns[0].Width=Math.Max(text,available-numbering-material-category);
+                foreach (var choice in items.Columns.OfType<DataGridViewComboBoxColumn>())
+                    choice.DropDownWidth=Math.Max(choice.Width,choice.Items.Cast<string>().Max(value=>
+                        TextRenderer.MeasureText(value,items.UiFont(Body)).Width)+D(26));
+            }
+            finally { fitting=false; }
+        }
+        Load+=FitColumns;
+        items.SizeChanged+=FitColumns;
+        items.DpiChangedAfterParent+=FitColumns;
+        vertical.VisibleChanged+=FitColumns;
         items.DefaultValuesNeeded += (_, args) => args.Row.Cells[1].Value = kind.Items[1];
         items.KeyDown += PasteParagraphs;
 

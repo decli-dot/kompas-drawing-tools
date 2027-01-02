@@ -104,6 +104,8 @@ internal sealed class RuleEditor : Form
         var text = new TextBox { Text = TemplateFields.ForEditor(book, rule.Text), Multiline = true, AcceptsReturn = true, Dock = DockStyle.Fill, Margin = Padding.Empty,
             ScrollBars = ScrollBars.Vertical, ForeColor = Ink, BackColor = Input, BorderStyle = BorderStyle.FixedSingle,
             AccessibleName = "Содержание правила" };
+        ThemeScrollBar(terms);
+        ThemeScrollBar(text);
         var textTools = Grid(2, 1);
         Rows(textTools, 0);
         textTools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -149,7 +151,7 @@ internal sealed class RuleEditor : Form
         {
             if (select.SelectedItem != null)
             {
-                ContentDialog.Inform(this, "Условие ещё не добавлено", "Нажмите «Добавить» или «Исключить» для выбранного значения.");
+                ContentDialog.Warn(this, "Условие ещё не добавлено", "Нажмите «Добавить» или «Исключить» для выбранного значения.");
                 return;
             }
             rule.Name = name.Text.Trim();
@@ -164,7 +166,7 @@ internal sealed class RuleEditor : Form
                 book.Validate();
                 DialogResult = DialogResult.OK;
             }
-            catch (UserInputException ex) { ContentDialog.Inform(this, "Проверьте правило", ex.Message); }
+            catch (UserInputException ex) { ContentDialog.Fail(this, "Проверьте правило", ex); }
         };
     }
 }

@@ -18,7 +18,8 @@ internal sealed partial class MainForm
         Value = autoRough.Checked ? manualValue : value.Text,
         Sign = autoRough.Checked ? manualSign : sign.SelectedIndex,
         Brackets = brackets.Checked,
-        SelectedTemplate = builderSelection == null ? SelectedTemplate?.Name : null
+        SelectedTemplate = builderSelection == null ? SelectedTemplate?.Name ?? active.Variant : null,
+        VariantFingerprint = builderSelection == null ? CurrentFilter().VariantFingerprint : null
     };
 
     private void RestoreDrawingOptions(DrawingPreferences? setup)
@@ -40,7 +41,11 @@ internal sealed partial class MainForm
     private void RestoreVariant()
     {
         if (preferences.LastBuilder != null) SetBuilder(preferences.LastBuilder);
-        else SetFilter(preferences.LastPreset ?? new FilterPreset { Variant = preferences.Drawing?.SelectedTemplate });
+        else SetFilter(preferences.LastPreset ?? new FilterPreset
+        {
+            Variant = preferences.Drawing?.SelectedTemplate,
+            VariantFingerprint = preferences.Drawing?.VariantFingerprint
+        });
         RestoreDrawingOptions(preferences.Drawing);
     }
 
@@ -49,14 +54,15 @@ internal sealed partial class MainForm
         Company = company.Text.Trim(), Developers = new List<string>(catalog.Developers)
     };
 
+    private AssemblyPage ProductionPage => tabs.TabPages.OfType<AssemblyPage>().Single();
+
     internal TransferSettings CurrentSettings() => new TransferSettings
     {
         Templates = catalog.Templates, Rules = catalog.Rules, BuilderPresets = preferences.BuilderPresets,
         Presets = preferences.Presets, LastBuilder = builderSelection?.Copy(),
-        LastPreset = builderSelection == null && active.Filter.Complete ?
-            new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = SelectedTemplate?.Name } : null,
+        LastPreset = builderSelection == null && active.Filter.Complete ? CurrentFilter() : null,
         Drawing = DrawingSetup()
-    };
+    }.WithProduction(ProductionPage.ProductionSettings);
 
     private void ShowProfile()
     {
@@ -78,10 +84,15 @@ internal sealed partial class MainForm
         bool shared = latest != null;
         bool changeCatalog = shared && (!catalog.Developers.SequenceEqual(profile.Developers) ||
             settings?.ChangesCatalog(catalog) == true);
-        if (settings != null && !ContentDialog.Ask(owner, "Заменить настройки?",
-            settings.Summary + Environment.NewLine + Environment.NewLine +
-            "Текущие наборы, шаблоны, фильтры и правила будут заменены. Программа сохранит резервную копию." +
-            (changeCatalog ? " Изменения коснутся общего каталога." : ""), "Импортировать")) return false;
+        if (settings != null)
+        {
+            string changes = settings.Production?.ChangesFrom(ProductionPage.ProductionSettings) ??
+                "Параметры производства останутся прежними.";
+            if (!ContentDialog.Ask(owner, "Заменить настройки?",
+                settings.Summary + "\r\nБудут заменены параметры заполнения, наборы, шаблоны, фильтры и правила. " +
+                "Программа сохранит резервную копию." + (changeCatalog ? " Изменения коснутся общего каталога." : "") +
+                "\r\n\r\n" + changes, "Импортировать")) return false;
+        }
 
         CatalogStore.Session? session = null;
         if (changeCatalog)
@@ -94,7 +105,7 @@ internal sealed partial class MainForm
         string? backup = null;
         using (session)
         {
-            backup = ProfileBackups.Create(store, latest, profile, settings != null);
+            backup = ProfileBackups.Create(store, latest, profile, settings != null, settings?.Production != null);
             CommitProfile(profile, settings, session);
         }
         if (backup != null && !ProfileBackups.Prune(store, backup))
@@ -119,6 +130,8 @@ internal sealed partial class MainForm
         bool useAuthor = fillAuthor.Checked;
         var next = preferences.Copy();
         next.Company = profile.Company;
+        next.FillCompany = profile.Company.Length != 0 &&
+            (fillCompany.Checked || company.TextLength == 0 && !preferences.FillCompany.HasValue);
         if (!managed) next.Developers = new List<string>(profile.Developers);
         if (!profile.Developers.Contains(next.Author)) next.Author = "";
         if (next.RememberedDeveloper != null && !profile.Developers.Contains(next.RememberedDeveloper))
@@ -136,13 +149,15 @@ internal sealed partial class MainForm
             revision => session.Import(catalog.Revision, profile.Developers, settings, revision));
         preferences = next;
         catalog = session?.Data ?? (managed ? catalog : CatalogData.FromLegacy(next));
+        updateSession.SetCatalog(managed ? catalog : null);
         LoadPeople(selected);
         fillAuthor.Checked = useAuthor && author.SelectedIndex >= 0;
         loadingPeople = true;
         try { rememberAuthor.Checked = next.RememberAuthor && author.SelectedIndex >= 0; }
         finally { loadingPeople = false; }
-        if (company.Text != profile.Company) fillCompany.Checked = profile.Company.Length > 0;
+        fillCompany.Checked = next.FillCompany.Value;
         company.Text = profile.Company;
+        if (settings?.Production is { } production) ProductionPage.RestoreProduction(production);
         if (settings != null) RestoreVariant();
     }
 }

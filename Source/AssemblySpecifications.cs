@@ -130,6 +130,8 @@ internal sealed class SpecificationDrawings
     private readonly HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
     internal int Inaccessible { get; private set; }
     internal readonly List<(string Path,bool Archive)> Drawings=new();
+    internal static bool ArchiveFolder(string name) =>
+        Regex.IsMatch(name, @"^(?:архив|archive|backup|backups|old|старые)(?:$|[\s_.-])", RegexOptions.IgnoreCase);
     internal void Scan(string root, CancellationToken token, bool recursive = true,bool includeArchive=false)
     {
         var folders = new Stack<(string Path,bool Archive)>();
@@ -147,7 +149,7 @@ internal sealed class SpecificationDrawings
                     if ((folder.Attributes & FileAttributes.ReparsePoint) != 0 || folder.Name.StartsWith("~")) continue;
                     if ((folder.Attributes & FileAttributes.Directory) != 0)
                     {
-                        bool old=archive || Regex.IsMatch(folder.Name, @"^(?:архив|archive|backup|backups|old|старые)(?:$|[\s_.-])", RegexOptions.IgnoreCase);
+                        bool old=archive || ArchiveFolder(folder.Name);
                         if (recursive && (includeArchive || !old)) folders.Push((folder.FullName,old));
                         continue;
                     }

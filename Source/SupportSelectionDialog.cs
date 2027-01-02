@@ -25,7 +25,7 @@ internal sealed class SupportSelectionDialog : Form
     {
         View = View.Details, FullRowSelect = true, MultiSelect = false, Dock = DockStyle.Fill, HideSelection = false,
         BackColor = Input, ForeColor = Ink, ShowItemToolTips = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,
-        AccessibleName = "Позиции сборки", Margin = Padding.Empty
+        AccessibleName = "Позиции сборки", Margin = Padding.Empty, CanCheck=item=>item.Tag is ComponentNode
     };
     private readonly TableLayoutPanel body = Grid(1, 6);
     private CancellationTokenSource? pending;

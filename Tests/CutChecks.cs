@@ -46,11 +46,14 @@ internal static partial class Program
             using (var dialog = new BuilderDialog(book, CutPreset(parameter, first)) { Opacity = 0, ShowInTaskbar = false })
             {
                 dialog.Show();
-                var inputs = Descendants(dialog).OfType<InputField>().ToArray();
-                InputField Find(string caption) => inputs.Single(f => Descendants(f).Any(c => c.AccessibleName == caption));
-                var left = Find("Параметр шероховатости БЧ");
-                var right = Find("Значение " + parameter + ", мкм · ГОСТ 2789-73");
-                Check(left.Parent is TableLayoutPanel row && right.Parent == row &&
+                PressBuilder(dialog, "edit:bch:0", "open:bch-cut");
+                var left = Descendants(dialog).OfType<TableLayoutPanel>().Single(f =>
+                    f.AccessibleName == "Параметр шероховатости БЧ");
+                var choices = left.Controls.OfType<CommandButton>().ToArray();
+                var right = Descendants(dialog).OfType<InputField>().Single(f =>
+                    Descendants(f).Any(c => c.AccessibleName == "Значение " + parameter + ", мкм · ГОСТ 2789-73"));
+                Check(choices.Length == 2 && choices.All(b => b.AccessibleRole == AccessibleRole.RadioButton) &&
+                    choices.Single(b => b.CurrentTab).Text == parameter && left.Parent is TableLayoutPanel row && right.Parent == row &&
                     row.GetControlFromPosition(0, 0)?.Text == "Параметр" &&
                     row.GetControlFromPosition(1, 0)?.Text == "Значение, мкм" &&
                     left.Top == right.Top && right.Left - left.Right == dialog.Dp(10) &&

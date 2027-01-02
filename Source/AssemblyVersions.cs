@@ -19,6 +19,10 @@ internal sealed class AssemblyVersion
         [DataMember] internal bool Cutting;
         [DataMember(EmitDefaultValue=false)] internal string? CutSelectionKey;
         [DataMember(EmitDefaultValue=false)] internal string? ManualStock;
+        // Absent on old snapshots. Never infer the cutting shape from the folded one.
+        [DataMember(EmitDefaultValue=false)] internal int? BlankIndex;
+        [DataMember(EmitDefaultValue=false)] internal double? BlankLength;
+        [DataMember(EmitDefaultValue=false)] internal string? BlankGeometry;
         internal ComponentRow? Current;
     }
 
@@ -42,7 +46,7 @@ internal sealed class AssemblyVersion
     [DataMember] internal List<Entry> Items = new();
 
     internal static AssemblyVersion Capture(AssemblyComposition tree, Func<ComponentRow,string> geometry,
-        IReadOnlyDictionary<ComponentRow,ExportOptions> options)
+        IReadOnlyDictionary<ComponentRow,ExportOptions> options,Func<ComponentRow,string>? blankGeometry=null)
     {
         var snapshot = new AssemblyVersion { Product = ExportFiles.Stem(tree.Product), Created = DateTime.Now.ToString("dd.MM.yyyy HH:mm:ss") };
         foreach (var row in tree.Positions)
@@ -60,7 +64,17 @@ internal sealed class AssemblyVersion
                 Quantity = row.Quantity, Current = row, Options = (int)flags, Cutting = row.CanDxf || row.CanIges,
                 CutSelectionKey = row.CutChoice?.Key, ManualStock = row.Manual?.Description
             };
-            if (row.IsItem) e.Geometry = geometry(row);
+            if (row.IsItem)
+            {
+                e.Geometry=geometry(row);
+                if (row.TubeBlank is { } blank)
+                {
+                    e.BlankIndex=blank.Index;
+                    e.BlankLength=blank.Length;
+                    e.BlankGeometry=row.CanIges ? blankGeometry?.Invoke(row) : null;
+                }
+                else if (row.CheckTubeBlank && row.CanIges) e.BlankGeometry="direct";
+            }
             snapshot.Items.Add(e);
         }
         return snapshot;
@@ -116,7 +130,8 @@ internal sealed class AssemblyVersion
             }
         }
 
-        Match(e => (e.Id, e.Code, e.Name, e.Material, e.Quantity, e.Geometry, e.Options, e.Cutting, e.CutSelectionKey, e.ManualStock), identical: true);
+        Match(e => (e.Id, e.Code, e.Name, e.Material, e.Quantity, e.Geometry, e.Options, e.Cutting, e.CutSelectionKey, e.ManualStock,
+            e.BlankIndex, e.BlankLength, e.BlankGeometry), identical: true);
         Match(e => (e.Id, e.Code, e.Name));
         Match(e => (e.Id, e.Code));
         Match(e => (e.Id, e.Name));
@@ -151,6 +166,31 @@ internal sealed class AssemblyVersion
             {
                 notes.Add("Изменена форма детали");
                 type = Kind.Geometry;
+            }
+            // Older versions made no distinction between a directly exported
+            // tube and an uninspected straight execution.
+            static bool HasBlankData(Entry e) => e.BlankIndex!=null || e.BlankLength!=null || e.BlankGeometry!=null;
+            if (HasBlankData(item) || HasBlankData(old))
+            {
+                if (!HasBlankData(item) || !HasBlankData(old))
+                {
+                    notes.Add("В одной из версий нет данных о развёртке трубы");
+                    if (type!=Kind.Geometry) type=Kind.Unknown;
+                }
+                else if (item.BlankLength!=old.BlankLength || item.BlankIndex!=old.BlankIndex ||
+                    !string.IsNullOrEmpty(item.BlankGeometry) && !string.IsNullOrEmpty(old.BlankGeometry) &&
+                    item.BlankGeometry!=old.BlankGeometry)
+                {
+                    string length=old.BlankLength is double was && item.BlankLength is double now && now!=was
+                        ? $" · {ProductMaterial.Mm(was)} → {ProductMaterial.Mm(now)} мм" : "";
+                    notes.Add("Изменена развёртка трубы"+length);
+                    type=Kind.Geometry;
+                }
+                else if (string.IsNullOrEmpty(item.BlankGeometry) || string.IsNullOrEmpty(old.BlankGeometry))
+                {
+                    notes.Add("Геометрия развёртки трубы не проверена");
+                    if (type!=Kind.Geometry) type=Kind.Unknown;
+                }
             }
             if (notes.Count > 0) changes.Add(new Change(type, item, string.Join(" · ", notes)));
         }
@@ -206,6 +246,22 @@ internal sealed partial class KompasAssembly
         return signature;
     }
 
+    private string BlankSignature(AssemblyComposition tree, ComponentRow row, CancellationToken token)
+    {
+        using var original=ActiveAssembly(token,tree);
+        using var docs=application.RequireObject("Documents");
+        var flat=new PreviewMesh();
+        WithComponentModel(docs,original,row,(doc,model,part,_,path,owned)=>
+        {
+            var blank=SelectTubeBlank(doc,model,part,path,owned,row,token,body=>
+                ReadBodyFacets(body,token,(_,xyz,indices,normals)=>
+                    flat.Append(xyz,indices,normals,System.Numerics.Matrix4x4.Identity)));
+            if (row.TubeBlank!=blank)
+                throw new AssemblySourceException("Изменилась развёртка трубы. Обновите состав.");
+        },token:token);
+        return flat.Signature();
+    }
+
     internal AssemblyVersion Snapshot(AssemblyComposition tree, Dictionary<ComponentRow,ExportOptions> options,
         CancellationToken token, Action<string> status)
     {
@@ -228,7 +284,13 @@ internal sealed partial class KompasAssembly
                 readGeometry = true;
                 return "";
             }
-        }, options);
+        }, options, row =>
+        {
+            token.ThrowIfCancellationRequested();
+            readGeometry=true;
+            status("Сравнение развёртки трубы · "+row.Description);
+            return BlankSignature(tree,row,token);
+        });
         // A cache-only capture used the walk above and made no further CAD calls.
         if (readGeometry) tree.CheckCurrent(Read(token, tree));
         token.ThrowIfCancellationRequested();

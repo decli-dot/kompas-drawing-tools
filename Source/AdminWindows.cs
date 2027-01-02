@@ -37,7 +37,7 @@ internal static class AdminWindows
             using var idle = new AdminIdleLock(editor, session);
             editor.ShowDialog(owner);
         }
-        catch (Exception ex) { ContentDialog.Inform(owner, "Каталог администратора", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(owner, "Каталог администратора", ex); }
     }
 }
 
@@ -111,7 +111,7 @@ internal sealed class PasswordDialog : Form
             }
             catch (Exception ex)
             {
-                ContentDialog.Inform(this, title, ex.Message);
+                ContentDialog.Fail(this, title, ex);
                 Clear();
                 (change == null ? password : current).Focus();
             }
@@ -220,7 +220,9 @@ internal sealed class CatalogEditor : Form
         var grid = Grid(2, 7); grid.Padding = new Padding(20, 8, 20, 10);
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65)); grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
         Rows(grid, 52, 30, 0, 51, 26, 42, 46); Controls.Add(grid);
-        var title = Caption("Каталог технических требований", Title);
+        ThemeScrollBar(templates);
+        ThemeScrollBar(people);
+        var title = DialogLayout.Heading("Каталог технических требований", Symbol.Requirements, Blue);
         grid.Controls.Add(title, 0, 0);
         var builder = new CommandButton("Фильтры и правила…", style: CommandStyle.Accent) { Anchor = AnchorStyles.Right };
         builder.Click += (_, _) =>
@@ -248,7 +250,9 @@ internal sealed class CatalogEditor : Form
         templates.DoubleClick += (_, _) => edit.PerformClick();
         remove.Click += (_, _) =>
         {
-            if (templates.SelectedItem is DemandTemplate t && ContentDialog.Ask(this, "Удалить шаблон?", t.Name, "Удалить"))
+            if (templates.SelectedItem is DemandTemplate t && ContentDialog.Ask(this,"Удалить шаблон?",
+                "Шаблон будет удалён из каталога технических требований.","Удалить",
+                new DialogSubject(t.Name,"Каталог ТТ",Symbol.Requirements)))
                 Commit(session.Data.Templates.Where(i => i != t).ToList(), null, false);
         };
         save.Click += (_, _) =>
@@ -278,7 +282,7 @@ internal sealed class CatalogEditor : Form
                 folder.Text = session.Data.UpdateFolder ?? "";
                 saveFolder.Enabled = folderConflict = false;
             }
-            catch (Exception ex) { ContentDialog.Inform(this, "Источник обновлений", ex.Message); }
+            catch (Exception ex) { ContentDialog.Fail(this, "Источник обновлений", ex); }
         };
         people.TextChanged += (_, _) => save.Enabled = !people.Lines.SequenceEqual(session.Data.Developers);
         save.Enabled = false;
@@ -345,7 +349,7 @@ internal sealed class CatalogEditor : Form
             if (savePeople) people.Lines = names.ToArray();
             Reload(selection);
         }
-        catch (Exception ex) { ContentDialog.Inform(this, "Сохранение каталога", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this, "Сохранение каталога", ex); }
     }
 
     private void Reload(DemandTemplate? selection)

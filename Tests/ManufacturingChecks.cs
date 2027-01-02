@@ -249,7 +249,11 @@ internal static partial class Program
         Check(RejectPart(1),"No DXF for an individual pipe");
         CheckSavedSources();
         string scratch = Directory.CreateDirectory(Path.Combine(folder,"Повторная выгрузка")).FullName;
-        try { CheckFileCollisions(scratch); }
+        try
+        {
+            CheckFileCollisions(scratch);
+            CheckExportRecovery(scratch);
+        }
         finally
         {
             foreach (string file in Directory.GetFiles(scratch)) File.Delete(file);
@@ -338,6 +342,34 @@ internal static partial class Program
         }
         Check(filtered.SavedVersionNotice().Contains("inner.a3d") && RejectDisk(dirty) && RejectDisk(branchDirty) &&
             RejectDisk(clean),"Saved session refuses changes and unavailable files, including hidden branches");
+        const string inside=sub+"|>Вставка.m3d";
+        AssemblyComposition Embedded(string key=inside,string section="Материалы",bool incomplete=false)
+        {
+            var tree=Read(false,false,true);
+            foreach(var row in tree.Rows) row.FileTime=DateTime.UtcNow;
+            var branch=tree.Root.Children.Single();
+            ComponentRow Insert() => new() { Kind=ComponentKind.Part, FileName=key, SectionName=section };
+            tree.Add(Insert(),branch);
+            var repeated=Insert();
+            repeated.PartiallyLoaded=incomplete;
+            tree.Add(repeated,branch);
+            tree.RecordSources(Files(),false,false,true,true);
+            return tree;
+        }
+        var embedded=Embedded();
+        embedded.ConfirmDiskRead();
+        Check(embedded.FromDisk && embedded.Rows.Last().Quantity==2 && embedded.Rows.Last().FileTime==default &&
+            Blocked(embedded,false,sub).Contains("inner.a3d") &&
+            Blocked(embedded.ExceptBranches(new[]{embedded.Rows[1].Key}),false,sub).Contains("inner.a3d"),
+            "Local material uses its actual A3D owner, even if the branch is hidden");
+        var unstamped=Embedded();
+        unstamped.Rows[1].FileTime=default;
+        var missing=Embedded();
+        missing.Rows.Last().MissingLink=true;
+        Check(RejectDisk(unstamped) && RejectDisk(missing) && RejectDisk(Embedded(incomplete:true)) &&
+            RejectDisk(Embedded(part)) && RejectDisk(Embedded(root+"|>Вставка.m3d")) &&
+            RejectDisk(Embedded(section:"Детали")),
+            "Only fully loaded embedded material in its own stamped assembly may omit a file stamp");
         foreach(var item in clean.Rows) item.FileTime=DateTime.UtcNow;
         clean.ConfirmDiskRead();
         Check(clean.FromDisk && Blocked(clean,true).Contains("main.a3d") && Blocked(clean,false,part).Contains("part.m3d"),
@@ -406,7 +438,8 @@ internal static partial class Program
         var part=new ComponentRow { Kind=ComponentKind.Part, Material="Лист 2;Ст3", Sheet=true, Marking="А.007", Name="Полка" };
         ExportChoice Choice()=>new(part,false,true,ExportOptions.DebugFragment);
         var a=Choice();var b=Choice();
-        ExportTargets Targets(bool copy)=>new(new[]{a,b},dir,null,copy);
+        var job=new ProductionOptions();
+        ExportTargets Targets(bool copy)=>new(new[]{a,b},dir,job,copy);
         var naming=new ProductionOptions {Levels=new[]{1,2,4},Naming=new ExportNaming("{обозначение} - {наименование} - {количество} шт",0)};
         var tube=new ComponentRow {Kind=ComponentKind.Part,Material="Труба 30х30х2,5;Ст3"};
         Check(naming.Folder(dir,tube)==Path.Combine(dir,"IGES","Ст3","2,5 мм") &&
@@ -426,23 +459,33 @@ internal static partial class Program
         Check(Path.GetFileName(shortNames[a].Stem).Length==16 && Path.GetFileName(shortNames[b].Stem).Length==16 &&
             shortNames[b].Stem.EndsWith(" (1)") && shortNames[a].Stem!=shortNames[b].Stem,"Reserve names after shortening");
         part.Name="Полка";
-        var stem=Targets(false)[a].Stem;
-        File.WriteAllText(stem+".dxf","first"); File.WriteAllText(stem+".frw","second");
+        var initial=Targets(false)[a];
+        var stem=initial.Stem;
+        var seeded=new ExportResult();
+        initial.Publish(seeded,default,path=>
+        {
+            ExportFiles.Write(seeded,path+".dxf",temp=>File.WriteAllText(temp,"first"));
+            ExportFiles.Write(seeded,path+".frw",temp=>File.WriteAllText(temp,"second"));
+        });
         var overwrite=Targets(false);
-        var copies=Targets(true);
+        // A copy made in a different session must not change the receipt under test.
+        var copies=new ExportTargets(new[]{a,b},dir,new ProductionOptions(),true);
         using (var dialog=ProductionDialog.ExistingFiles(dir,overwrite.Existing))
         {
-            var buttons=dialog.Controls.OfType<CommandButton>().ToArray();
-            Check(buttons.Length==3 && buttons.All(b=>b.Width>=b.GetPreferredSize(System.Drawing.Size.Empty).Width) &&
+            dialog.Opacity=0;
+            dialog.Show();
+            var buttons=Descendants(dialog).OfType<CommandButton>().Where(b=>b.DialogResult!=System.Windows.Forms.DialogResult.None).ToArray();
+            Check(buttons.Length==3 && buttons.All(b=>b.Visible && b.Parent!.ClientRectangle.Contains(b.Bounds)) && buttons.All(b=>b.Width>=b.GetPreferredSize(System.Drawing.Size.Empty).Width) &&
                 buttons.Select(b=>b.DialogResult).Distinct().Count()==3, "All conflict choices fit at current DPI");
             Check(dialog.CancelButton != null && dialog.CancelButton == dialog.AcceptButton &&
                 dialog.CancelButton.DialogResult == System.Windows.Forms.DialogResult.Cancel, "Safe default on conflict");
         }
         Check(overwrite.Existing.Count==2 && copies.Existing.Count==0 && copies[a].Stem==stem+" (1)" &&
             copies[b].Stem==stem+" (2)" && overwrite[b].Stem==stem+" (1)","Conflicts and same-batch reservations");
+        ExportResult? last=null;
         ExportResult Write(ExportTargets.Target target,bool fail=false,Action? verify=null)
         {
-            var result=new ExportResult();
+            var result=last=new ExportResult();
             target.Publish(result,default,p=>{
                 ExportFiles.Write(result,p+".dxf",temp=>File.WriteAllText(temp,"new dxf"));
                 ExportFiles.Write(result,p+".frw",temp=>{
@@ -491,10 +534,17 @@ internal static partial class Program
             File.ReadAllText(stem+".frw")=="second","Keep previous versions after conversion failure");
         Check(Write(copies[a]).Files.Count==2 && File.ReadAllText(stem+".dxf")=="first","Save both");
         File.WriteAllText(stem+".frw","changed by someone else");
-        bool stopped=false;
-        try { Write(overwrite[a]); } catch (IOException) { stopped=true; }
-        Check(stopped && File.ReadAllText(stem+".dxf")=="first" &&
-            File.ReadAllText(stem+".frw")=="changed by someone else","Rollback after conflict in second file");
+        IOException? conflict=null;
+        try { Write(overwrite[a]); } catch (IOException ex) { conflict=ex; }
+        string detail=last?.Details+" "+conflict;
+        Check(conflict!=null && conflict.Message.Contains(stem+".frw"),"Expected FRW conflict after conversion. "+detail);
+        Check(File.ReadAllText(stem+".dxf")=="first","DXF changed despite FRW conflict. "+detail);
+        Check(File.ReadAllText(stem+".frw")=="changed by someone else","Concurrent FRW edit lost. "+detail);
+        Check(Directory.GetFiles(dir).Length==4 && last!.Files.Count==0 && last.Errors.Count==0,
+            "Failed preflight left staging, a backup or a reported output. "+detail);
+        try { Targets(false); throw new Exception("A changed receipt must block replacement"); }
+        catch (IOException) { }
+        File.WriteAllText(stem+".frw","second");
         Check(Write(Targets(false)[a]).Files.Count==2 && File.ReadAllText(stem+".frw")=="new frw" &&
             File.ReadAllText(stem+".dxf")=="new dxf" && Directory.GetFiles(dir).Length==4,"Atomic replacement and cleanup");
         var cancel=Targets(false);

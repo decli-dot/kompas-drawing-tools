@@ -15,35 +15,47 @@ internal sealed class SupportRecoveryDialog : Form
     private readonly TextBox key = new() { ReadOnly = true };
     private readonly TextBox map = new() { ReadOnly = true };
     private readonly TextBox password = new() { UseSystemPasswordChar = true };
+    private readonly Label passwordLabel = Caption("",Strong);
+    private readonly CommandButton current = new("Текущий ключ") { Icon=Symbol.Back };
     private readonly Label status = Caption("", Body, Muted);
     private readonly OperationMeter meter = new();
     private readonly CommandButton restore = new("Восстановить копии", style: CommandStyle.Accent) { Icon = Symbol.Layers };
     private readonly CommandButton backup = new("Экспорт ключа…") { Icon = Symbol.Download };
     private readonly CommandButton close = new("Закрыть");
-    private readonly TableLayoutPanel fields = Grid(1, 8);
-    private readonly bool local = File.Exists(SupportOwner.LocalKey);
+    private readonly TableLayoutPanel fields = Grid(1, 9);
+    private readonly bool local;
     private CancellationTokenSource? pending;
 
-    internal SupportRecoveryDialog()
+    internal SupportRecoveryDialog() : this(File.Exists(SupportOwner.LocalKey)) { }
+
+    internal SupportRecoveryDialog(bool local)
     {
-        Configure(this, "Восстановить имена моделей", new Size(714, 480), new Size(650, 488));
+        this.local=local;
+        Configure(this, "Восстановить имена моделей", new Size(714, 506), new Size(650, 508));
         StartPosition = FormStartPosition.CenterScreen;
         var root = Grid(1, 2);
         Rows(root, 0, 64);
         Controls.Add(root);
         fields.Padding = new Padding(20, 8, 20, 0);
-        Rows(fields, 56, 28, 42, 28, 42, 42, 0, 46);
+        Rows(fields, 56, 28, 42, 28, 42, 32, 40, 0, 46);
         root.Controls.Add(fields, 0, 0);
         fields.Controls.Add(Caption("Распакуйте комплект в отдельную папку. Выберите файл .kdtmap рядом с моделями. Программа сверит файлы и создаст копии в новой папке.", Body), 0, 0);
         void FileRow(int row, TextBox input, string label, string filter, string placeholder)
         {
             fields.Controls.Add(Caption(label, Strong), 0, row);
-            var bar = Grid(2, 1);
+            var bar = Grid(3, 1);
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var select = new CommandButton("Выбрать…") { Icon = Symbol.Folder, Margin = new Padding(10, 0, 0, 0) };
             bar.Controls.Add(new InputField(input, label, placeholder) { Margin = new Padding(0, 3, 0, 3) }, 0, 0);
             bar.Controls.Add(select, 1, 0);
+            if (input==key && local)
+            {
+                current.Margin=new Padding(8,0,0,0);
+                bar.Controls.Add(current,2,0);
+                current.Click+=(_,_)=>key.Clear();
+            }
             fields.Controls.Add(bar, 0, row + 1);
             select.Click += (_, _) =>
             {
@@ -54,14 +66,28 @@ internal sealed class SupportRecoveryDialog : Form
         }
         FileRow(1, map, "Зашифрованная таблица имён", "Таблица имён|*.kdtmap", "Из полученного комплекта");
         FileRow(3, key, "Закрытый ключ", "Закрытый ключ|*.kdtkey", local ? "Ключ текущего пользователя Windows" : "Выберите файл .kdtkey");
-        fields.Controls.Add(new InputField(password, "Пароль ключа", "Пароль для файла ключа или экспорта")
-            { Margin = new Padding(0, 6, 0, 0) }, 0, 5);
-        fields.Controls.Add(status, 0, 6);
-        fields.Controls.Add(meter, 0, 7);
+        fields.Controls.Add(passwordLabel,0,5);
+        fields.Controls.Add(new InputField(password, "Пароль ключа") { Margin = new Padding(0, 2, 0, 2) }, 0, 6);
+        fields.Controls.Add(status, 0, 7);
+        fields.Controls.Add(meter, 0, 8);
         root.Controls.Add(AboutDialog.Actions(restore, backup, close), 0, 1);
-        backup.Visible = local;
-        status.Text = local ? "Для другого ПК задайте пароль от 14 символов и нажмите «Экспорт ключа…». Храните файл отдельно от пароля и моделей." :
-            "Введите пароль от файла ключа. Программа не сохраняет пароль и ключ на этом ПК.";
+        void KeyMode()
+        {
+            bool useCurrent=local && key.TextLength==0;
+            password.Clear();
+            current.Visible=local && !useCurrent;
+            backup.Visible=useCurrent;
+            passwordLabel.Text=password.AccessibleName=useCurrent
+                ? "Пароль только для экспорта ключа · от 14 символов"
+                : "Пароль файла .kdtkey · обязателен для восстановления";
+            status.ForeColor=Muted;
+            SetLiveText(status,useCurrent
+                ? "Для восстановления на этом ПК пароль не нужен. Задайте пароль для переноса ключа на другой компьютер."
+                : "Выберите файл ключа и введите его пароль. Программа не сохраняет их на этом компьютере.");
+            RefreshButtons();
+        }
+        key.TextChanged+=(_,_)=>KeyMode();
+        KeyMode();
         password.TextChanged += (_, _) => RefreshButtons();
         restore.Click += async (_, _) => await Execute(false);
         backup.Click += async (_, _) => await Execute(true);

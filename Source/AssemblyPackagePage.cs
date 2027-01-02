@@ -32,7 +32,7 @@ internal sealed class AssemblyPackagePage : TabPage
     private readonly Label status = Caption("", Small, Muted);
     private readonly Label hint = Caption("", Body, Muted);
     private readonly InputField modeField, templateField, baseField, outputField;
-    private readonly ContextMenuStrip menu = new() { Renderer = new ChoiceMenuRenderer() };
+    private readonly ContextMenuStrip menu = new WorkshopMenu();
     private readonly ToolTip tips = new();
     private readonly DesignationTree tree = new();
     private readonly Label emptyDocuments = Caption("", Body, Muted);
@@ -43,16 +43,26 @@ internal sealed class AssemblyPackagePage : TabPage
     private List<DesignationTemplate> templates;
     private CancellationTokenSource? operation;
     private string parent = "", sourceFolder = "";
-    private bool loading;
+    private bool loading,linksEdited;
     private DesignationPlan? copy, replace;
     private PackageMode Mode { get; set; } = PackageMode.Copy;
-    private bool EmptyPdf => Mode == PackageMode.Pdf && !documents.Any(d => PackageDocument.IsDrawing(d.Path));
+    private bool EmptyDocuments => !ModelMode && !PackageDocument.HasInput(Mode,Plan,documents);
+    private int PendingLinks => Mode==PackageMode.Replace ? 0 : documents.Count(d=>d.Pending && PackageDocument.Included(Mode,d.Path));
     private bool CopyMode => Mode == PackageMode.Copy;
     private bool ModelMode => CopyMode || Mode == PackageMode.Replace;
     private DesignationPlan? Plan => Mode == PackageMode.Replace ? replace : copy;
     internal bool Busy => operation != null;
+    internal void ShowStatus() => ContentDialog.Inform(this, "Сборка и КД",
+        status.Text.Length>0 ? status.Text : "Сообщений о текущей операции нет.");
     internal AssemblyAnalysis Analyze() => new(Plan?.Data, worker);
-    internal void Cancel() => operation?.Cancel();
+    internal void Cancel()
+    {
+        if (operation==null) return;
+        operation.Cancel();
+        if (IsDisposed || Disposing) return;
+        run.Enabled=false;
+        run.Text="Остановка…";
+    }
     private string Leaf => Mode switch
     {
         PackageMode.Copy => copy?.Root.Stem ?? "",
@@ -86,6 +96,9 @@ internal sealed class AssemblyPackagePage : TabPage
         Controls.AddRange(new Control[] { modeField, source, docs, caption, baseField, label, templateField, settings,
             scope, borrowed, excluded, folder, directory, run, picker, tree, status, hint, files, emptyDocuments, outputField });
         Controls.AddRange(scopes);
+        status.Cursor=Cursors.Hand;
+        status.AccessibleDescription="Открыть сообщение полностью. Ctrl+Shift+D";
+        status.Click+=(_,_)=>ShowStatus();
         foreach (Control c in Controls) c.Dock = DockStyle.None;
         docs.CompactGlyph = settings.CompactGlyph = "";
         tips.SetToolTip(docs, "Связи с КД");
@@ -220,14 +233,16 @@ internal sealed class AssemblyPackagePage : TabPage
         Place(directory, x+foot, bottom, w-foot-primary-pad);
         if (Mode == PackageMode.Replace || Busy) Place(status, x, bottom, w-primary-pad);
         else Place(status, x, bottom-d(29), w, d(27));
-        int height = bottom-y-d(12) - (CopyMode && status.Text.Length != 0 && !Busy ? d(28) : 0);
+        int height = bottom-y-d(12) - (Mode!=PackageMode.Replace && status.Text.Length != 0 && !Busy ? d(28) : 0);
         Place(tree, x, y, w, height);
         Place(files, x, y, w, height);
         Place(emptyDocuments, x, y, w, height);
         Place(picker, x, y, w, height);
     }
 
-    private void ShowMode()
+    private void ShowMode() => RefreshMode(keepRows:false);
+
+    private void RefreshMode(bool keepRows)
     {
         SuspendLayout();
         loading = true;
@@ -236,9 +251,11 @@ internal sealed class AssemblyPackagePage : TabPage
         source.AccessibleName = data ? source.Text : "Выбрать источник";
         tips.SetToolTip(source, data ? source.Text : "Прочитать активную сборку или открыть файл");
         tree.Visible = ModelMode && model;
-        files.Visible = !ModelMode && data && !EmptyPdf;
-        emptyDocuments.Visible = data && EmptyPdf;
-        emptyDocuments.Text = model ? "Для PDF нет чертежей или спецификаций.\nДобавьте их через «Связи с КД»." :
+        files.Visible = !ModelMode && data && !EmptyDocuments;
+        emptyDocuments.Visible = data && EmptyDocuments;
+        emptyDocuments.Text = Mode==PackageMode.Previous ?
+            "Нет моделей, чертежей или спецификаций.\nВыберите другую папку с документами." :
+            model ? "Для PDF нет чертежей или спецификаций.\nДобавьте их через «Связи с КД»." :
             "В папке нет чертежей или спецификаций.\nВыберите другую папку с документами.";
         picker.Visible = !data;
         picker.OfferFolder(!ModelMode);
@@ -258,20 +275,18 @@ internal sealed class AssemblyPackagePage : TabPage
                 new[] { "КОМПАС-3D v22", "КОМПАС-3D v21", "КОМПАС-3D v20", "КОМПАС-3D v19" });
             output.SelectedIndex = 0;
         }
-        tree.ShowPlan(ModelMode ? Plan : null);
+        if (!keepRows) tree.ShowPlan(ModelMode ? Plan : null,tree.CurrentNode);
         files.Items.Clear();
         if (Mode == PackageMode.Previous && model)
             foreach (var i in copy!.Items.Where(i => !i.Library && !i.Local)) files.Items.Add(i.Source.FileName);
-        if (!ModelMode) foreach (var item in documents.Where(d => Mode == PackageMode.Previous || PackageDocument.IsDrawing(d.Path)))
-            files.Items.Add(item.Path);
-        if (Mode == PackageMode.Previous && data && files.Items.Count == 0) files.Items.Add("Нет подходящих документов. Выберите другой источник или добавьте файлы КД.");
-        run.Enabled = data && !EmptyPdf;
+        if (!ModelMode) foreach (var item in documents.Where(d=>PackageDocument.Included(Mode,d.Path)))
+            files.Items.Add(item.Pending ? item.ReviewReason+" · "+item.Path : item.Path);
         folder.Text = CopyMode ? "Папка копии" : "Сохранить в";
         run.Icon = CopyMode ? Symbol.Copy : ModelMode ? Symbol.Pen : Symbol.Download;
         run.Text = Mode switch { PackageMode.Copy => "Создать копию…", PackageMode.Replace => "Заменить…",
             PackageMode.Pdf => "Выгрузить PDF…", _ => "Сохранить…"};
         loading = false;
-        UpdatePlan();
+        if (keepRows) UpdateFooter(); else UpdatePlan();
         ResumeLayout(true);
     }
 
@@ -305,7 +320,11 @@ internal sealed class AssemblyPackagePage : TabPage
         directory.Visible = folder.Visible = Mode != PackageMode.Replace;
         directory.Text = Destination.Length > 0 ? Destination : "Выбрать папку…";
         tips.SetToolTip(directory, Destination.Length == 0 ? "Выбрать родительскую папку" : Destination);
-        var error = ModelMode ? Plan?.Error ?? "" : "";
+        int pending=PendingLinks;
+        var error = pending!=0 ? $"Проверьте «Связи с КД» · документов без подтверждения {pending}" :
+            ModelMode ? Plan?.Error ?? "" : "";
+        run.Enabled=(Plan!=null || !ModelMode && sourceFolder.Length>0) && !EmptyDocuments && pending==0;
+        tips.SetToolTip(run,pending!=0 ? error : EmptyDocuments ? emptyDocuments.Text : run.Text);
         status.ForeColor = error.Length != 0 ? Warning : Muted;
         status.Text = error.Length != 0 ? error : CopyMode && select ?
             "Выбрано · " + count + "     Щёлкните по наименованию для выбора" :
@@ -358,7 +377,7 @@ internal sealed class AssemblyPackagePage : TabPage
             if (path != null) parent = path;
             UpdateFooter();
         }
-        catch (Exception ex) { ContentDialog.Inform(this, "Папка результата", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this, "Папка результата", ex); }
     }
 
     private void Browse()
@@ -367,9 +386,9 @@ internal sealed class AssemblyPackagePage : TabPage
         if (dialog.ShowDialog(this) == DialogResult.OK) LoadModel(dialog.FileName);
     }
 
-    private bool CanReload() => copy == null || !copy.Items.Concat(replace!.Items).Any(i =>
+    private bool CanReload() => copy == null || !linksEdited && !copy.Items.Concat(replace!.Items).Any(i =>
         i.Loan || i.Omit || i.Selected || i.Manual != null || i.Renamed != null) ||
-        ContentDialog.Ask(this, "Прочитать новый состав", "Правки строк, заимствования и исключения будут сброшены.", "Продолжить");
+        ContentDialog.Ask(this, "Прочитать новый состав", "После чтения нового состава правки строк, связи с КД, заимствования и исключения будут сброшены.", "Продолжить");
 
     private async void LoadModel(string? file)
     {
@@ -380,22 +399,41 @@ internal sealed class AssemblyPackagePage : TabPage
             var data = await worker.InvokeAsync(() => file == null ? worker.Connect(refresh:true).ReadPackage(token) :
                 worker.WithEditor(cad=>cad.OpenAssembly(file, token, readOnly, forPackage:true)));
             string path = Path.GetDirectoryName(data.Product.FileName) ?? "";
-            SetAssembly(data, path);
-            if (Directory.Exists(path))
-            {
-                var found = await Task.Run(() => PackageDocument.Find(path, copy, token));
-                documents.AddRange(found);
-            }
-        });
+            token.ThrowIfCancellationRequested();
+            SetLiveText(status,"Поиск документов…");
+            var template=(DesignationTemplate)patterns.SelectedItem;
+            var next=await Task.Run(()=>ReadAssembly(data,path,template,token),token);
+            token.ThrowIfCancellationRequested();
+            InstallAssembly(path,next.Copy,next.Replace,next.Documents);
+        },reading:true);
+    }
+
+    // No page state changes until the complete scan has succeeded.
+    internal static (DesignationPlan Copy,DesignationPlan Replace,List<PackageDocument> Documents) ReadAssembly(
+        AssemblyComposition data,string path,DesignationTemplate template,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var draft=new DesignationPlan(data,template);
+        var found=PackageDocument.Find(path,draft,token);
+        token.ThrowIfCancellationRequested();
+        return (draft,new DesignationPlan(data,template,true),found);
     }
 
     internal void SetAssembly(AssemblyComposition data, string path)
     {
+        var template=(DesignationTemplate)patterns.SelectedItem;
+        InstallAssembly(path,new DesignationPlan(data,template),new DesignationPlan(data,template,true),Array.Empty<PackageDocument>());
+    }
+
+    private void InstallAssembly(string path,DesignationPlan draft,DesignationPlan changes,IEnumerable<PackageDocument> found)
+    {
         documents.Clear();
+        documents.AddRange(found);
+        linksEdited=false;
         sourceFolder = "";
         parent = path;
-        copy = new DesignationPlan(data, (DesignationTemplate)patterns.SelectedItem);
-        replace = new DesignationPlan(data, copy.Template, true);
+        copy = draft;
+        replace = changes;
         basis.Text = copy.Prefix;
         if (!Busy) ShowMode();
     }
@@ -409,14 +447,28 @@ internal sealed class AssemblyPackagePage : TabPage
             if (folderPath == null) return;
             await Run("Поиск документов…", async token =>
             {
-                var result = await Task.Run(() => PackageDocument.Find(folderPath, null, token));
+                var result = await Task.Run(() => PackageDocument.Find(folderPath, null, token),token);
+                token.ThrowIfCancellationRequested();
+                var archived=result.Where(d=>d.Pending).ToArray();
+                if (archived.Length>0)
+                {
+                    using var review=new ContentDialog("Документы в архиве",
+                        $"Найдено архивных документов · {archived.Length}. Включить их в список для обработки?",
+                        "Включить","Пропустить",details:string.Join("\n",archived.Select(d=>d.Path)));
+                    var choice=review.ShowDialog(this);
+                    if (choice==DialogResult.No) result.RemoveAll(d=>d.Pending);
+                    else if (choice==DialogResult.OK) result=result.Select(d=>new PackageDocument(d.Path,null)).ToList();
+                    else return;
+                }
+                token.ThrowIfCancellationRequested();
                 copy = replace = null;
+                linksEdited=false;
                 parent = sourceFolder = folderPath;
                 documents.Clear();
                 documents.AddRange(result);
-            });
+            },reading:true);
         }
-        catch (Exception ex) { ContentDialog.Inform(this, "Папка КД", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this, "Папка КД", ex); }
     }
 
     private void EditDocuments()
@@ -424,6 +476,7 @@ internal sealed class AssemblyPackagePage : TabPage
         if (copy == null) return;
         using var dialog = new PackageDocumentsDialog(copy, documents);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        linksEdited|=!documents.Select(d=>(d.Path,d.Owner)).SequenceEqual(dialog.Documents.Select(d=>(d.Path,d.Owner)));
         documents.Clear();
         documents.AddRange(dialog.Documents);
         if (!ModelMode)
@@ -432,41 +485,79 @@ internal sealed class AssemblyPackagePage : TabPage
             ShowMode();
             output.SelectedIndex = option;
         }
+        else UpdateFooter();
     }
 
-    private async Task Run(string message, Func<CancellationToken, Task> action)
+    private async Task Run(string message, Func<CancellationToken, Task> action,bool reading=false,
+        Func<bool>? keepRows=null)
     {
         if (Busy) return;
         using var cancel = operation = new CancellationTokenSource();
+        var focus = keepRows==null ? null : FindForm()?.ActiveControl;
         int option = output.SelectedIndex;
         foreach (Control control in Controls) if (control != run && control != status) control.Enabled = false;
         run.Enabled = status.Visible = true;
         run.Text = "Остановить";
+        tips.SetToolTip(run,run.Text);
         run.Icon = Symbol.Stop;
         status.ForeColor = Blue;
-        status.Text = message;
+        SetLiveText(status,message);
         directory.Visible = folder.Visible = false;
         LayoutPage();
         var timer = System.Diagnostics.Stopwatch.StartNew();
+        using var pulse = new System.Windows.Forms.Timer { Interval = 250 };
+        pulse.Tick += (_, _) =>
+        {
+            if (IsDisposed || !Busy ||
+                worker.ClosingText(System.Diagnostics.Stopwatch.GetTimestamp()) is not string closing) return;
+            string text = cancel.IsCancellationRequested ? "Остановка · " + closing : closing;
+            if (status.Text != text) SetLiveText(status, text);
+        };
+        pulse.Start();
         SessionDiagnostics.Note("Сборка и КД · " + message);
-        try { await action(cancel.Token); SessionDiagnostics.Finish(message, timer.Elapsed); }
-        catch (OperationCanceledException ex) { SessionDiagnostics.Finish(message, timer.Elapsed, ex); }
-        catch (Exception ex) { SessionDiagnostics.Finish(message, timer.Elapsed, ex); ContentDialog.Inform(this, "Сборка и КД", ex.Message); }
+        bool completed=false, cancelled=false;
+        try { await action(cancel.Token); completed=true; SessionDiagnostics.Finish(message, timer.Elapsed); }
+        catch (OperationCanceledException ex)
+        {
+            cancelled=cancel.IsCancellationRequested;
+            SessionDiagnostics.Finish(message, timer.Elapsed, ex);
+        }
+        catch (Exception ex) { SessionDiagnostics.Finish(message, timer.Elapsed, ex); ContentDialog.Fail(this, "Сборка и КД", ex); }
         finally
         {
+            pulse.Stop();
             operation = null;
             if (!IsDisposed)
             {
                 foreach (Control control in Controls) control.Enabled = true;
-                ShowMode();
+                bool preserve=(completed || cancelled) && keepRows?.Invoke()==true;
+                RefreshMode(preserve);
+                if (preserve && focus?.CanFocus==true && Contains(focus) && FindForm()?.ContainsFocus==true)
+                    focus.Focus();
                 if (option >= 0 && option < output.Items.Count) output.SelectedIndex = option;
+                if (reading && !completed && (copy!=null || sourceFolder.Length>0))
+                {
+                    status.Visible=true;
+                    status.ForeColor=Warning;
+                    SetLiveText(status,copy!=null ? "Оставлены прежние состав и связи с КД." : "Оставлен прежний список файлов.",true);
+                    tips.SetToolTip(status,status.Text+" Повторите чтение через выбор источника.");
+                    LayoutPage();
+                }
+                if (worker.TakeShutdownWarning() is string warning)
+                {
+                    status.Visible = true;
+                    status.ForeColor = Warning;
+                    SetLiveText(status, status.Text.Length > 0 ? warning + " " + status.Text : warning, true);
+                    tips.SetToolTip(status, status.Text);
+                    LayoutPage();
+                }
             }
         }
     }
 
     private async void Execute()
     {
-        if (EmptyPdf) return;
+        if (Busy || EmptyDocuments || PendingLinks!=0) return;
         tree.EndEdit();
         try
         {
@@ -477,18 +568,34 @@ internal sealed class AssemblyPackagePage : TabPage
             }
             if (CopyMode && copy!.Needed.Count != 0)
             {
-                if (!ContentDialog.Ask(this, "Копировать родительские узлы", "Чтобы сохранить связи оригинала, нужно скопировать эти узлы.\n" +
-                    string.Join("\n", copy.Needed.Select(i => i.Name)), "Включить в копию")) return;
+                if (!ContentDialog.Ask(this, "Копировать родительские узлы", "Чтобы сохранить связи оригинала, включите родительские узлы в копию.",
+                    "Включить в копию",new DialogSubject("Родительские узлы",$"К копированию · {copy.Needed.Count}",Symbol.Assembly),
+                    string.Join("\n",copy.Needed.Select(i=>i.Name)))) return;
                 copy.IncludeParents();
                 UpdatePlan();
             }
             if (Mode != PackageMode.Replace && parent.Length == 0) PickDirectory();
             if (Mode != PackageMode.Replace && parent.Length == 0) return;
-            var job = new AssemblyPackage(Mode, Plan, documents, Destination, 22 - output.SelectedIndex, (PdfMode)output.SelectedIndex);
-            job.Check();
-            if (!ContentDialog.Ask(this, modes.Text, job.Review(), run.Text.TrimEnd('…'))) return;
-            await Run("Обработка файлов…", async token =>
+            var mode=Mode;
+            var plan=Plan;
+            // Preparing a detached draft leaves the original rows unchanged.
+            // A new source or an actual write still requires a full refresh.
+            bool started=false;
+            bool SameDraft() => !started && mode==Mode && ModelMode && plan!=null && plan==Plan;
+            string destination=Destination,title=modes.Text,action=run.Text.TrimEnd('…');
+            int option=output.SelectedIndex;
+            await Run("Подготовка и проверка комплекта…", async token =>
             {
+                var (job,review)=await Task.Run(()=>
+                {
+                    var draft=AssemblyPackage.Prepare(mode,plan,documents,destination,22-option,(PdfMode)option,token);
+                    return (draft,draft.Review(token));
+                },token);
+                token.ThrowIfCancellationRequested();
+                if (!ContentDialog.Ask(this,title,review,action)) return;
+                token.ThrowIfCancellationRequested();
+                started=true;
+                SetLiveText(status,mode==PackageMode.Replace ? "Замена · остановка между сборками" : "Обработка файлов…");
                 string summary = await worker.InvokeAsync(() => job.Plan == null
                     ? worker.WithEditor(cad=>cad.ProcessPackage(job, token))
                     : worker.Connect().ProcessPackage(job, token));
@@ -498,8 +605,8 @@ internal sealed class AssemblyPackagePage : TabPage
                     documents.Clear();
                     copy = replace = null;
                 }
-            });
+            },keepRows:SameDraft);
         }
-        catch (Exception ex) { ContentDialog.Inform(this, "Проверка комплекта", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this, "Проверка комплекта", ex); }
     }
 }

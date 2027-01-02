@@ -8,6 +8,8 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace KompasDrawingTools;
 
@@ -78,13 +80,29 @@ internal static class ShopPdf
         public void Dispose() { G.Dispose(); Bitmap.Dispose(); }
     }
 
-    internal static void Card(string path, ProductionItem item, ComponentRow product, bool large)
+    internal sealed class Pages : IReportDocument
+    {
+        internal readonly bool Large;
+        internal readonly int Count;
+        internal readonly Func<int,byte[]> Image;
+        internal Pages(bool large,int count,Func<int,byte[]> image) => (Large,Count,Image)=(large,count,image);
+        public void Save(string path,CancellationToken token) => Write(path,Large,Count,i=>
+        {
+            token.ThrowIfCancellationRequested();
+            return Image(i);
+        });
+    }
+
+    internal static void Card(string path, ProductionItem item, ComponentRow product, bool large) =>
+        CardPages(item,product,large).Save(path,default);
+
+    internal static Pages CardPages(ProductionItem item,ComponentRow product,bool large)
     {
         var result = item.Layout!;
         var row = item.Row;
         const int perPage = 8;
         int count = (result.Bends.Count+perPage-1)/perPage;
-        Write(path,large,count,index =>
+        return new Pages(large,count,index =>
         {
             using var p = new Page(large);
             string thickness = row.ModelThickness is double mm ? ProductMaterial.Mm(mm)+" мм" : "н/д";
@@ -127,15 +145,42 @@ internal static class ShopPdf
         });
     }
 
-    internal static void Report(string path, ProductionBatch batch)
+    internal static void Report(string path, ProductionBatch batch) => ReportPages(batch).Save(path,default);
+
+    // Only exception and warning messages need filtering. Preserve the part's
+    // designation, engineering fractions and the other fields of the finding.
+    private const string InspectionPath=@"(?:[a-z]:[\\/]|\\\\|(?<!\w)//(?=[^\s/]+/)|\bfile:[\\/]|/users/|/home/)";
+    private static readonly Regex InspectionReference=new(
+        @"(?<link>(?:\b(?:https?|ftp)://|\bmailto:)[^\s""<>«»]+)|"+
+        // IO errors often quote a path and give the reason after the closing quote.
+        @"(?<=[""'«])"+InspectionPath+@"[^\r\n]*?(?=[""'»](?:[\s.,:)]|$))|"+
+        // A middle dot can be part of a directory name as well as a field separator.
+        InspectionPath+@"(?: · (?=[^""<>·\r\n]*\\)|(?! · )[^""<>\r\n])*",
+        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+
+    private static string InspectionMessage(string message) => InspectionReference.Replace(message,
+        match=>match.Groups["link"].Success ? "[ссылка скрыта]" : AssemblyAnalysis.Clean(match.Value));
+
+    internal static (ComponentRow? Row,ReviewIssue Issue)[] InspectionRows(ProductionBatch batch)
     {
-        var lines = batch.Review().SelectMany(r=>r.Issues.Select(issue=>(r.Item.Row,Issue:issue)))
-            .OrderBy(t=>t.Issue.Level).ToList();
+        var general=batch.Output.Warnings.Where(w=>!string.IsNullOrWhiteSpace(w)).Distinct()
+            .Select(text=>(Row:(ComponentRow?)null,Issue:new ReviewIssue(InspectionMessage(text))));
+        var positions=batch.Review().SelectMany(r=>r.Issues.Select(issue=>(Row:(ComponentRow?)r.Item.Row,
+            Issue:new ReviewIssue(InspectionMessage(issue.Text),issue.Level))))
+            .OrderBy(t=>t.Issue.Level);
+        return general.Concat(positions).ToArray();
+    }
+
+    internal static Pages ReportPages(ProductionBatch batch)
+    {
+        var lines=InspectionRows(batch).ToList();
+        int affected=lines.Where(t=>t.Row!=null).Select(t=>t.Row).Distinct().Count();
+        bool limited=lines.Any(t=>t.Row==null);
         var counts = new ReviewCounts(lines.Select(t=>t.Issue));
         var plan = batch.Plan;
         int checks = Math.Max(1,(lines.Count+9)/10);
         int count = checks + ((plan?.Groups.Count ?? 0)+9)/10;
-        Write(path,false,count,index =>
+        return new Pages(false,count,index =>
         {
             using var p = new Page(false);
             if (plan != null && index>=checks)
@@ -150,7 +195,7 @@ internal static class ShopPdf
                 foreach (var group in plan.Groups.Skip(10*(index-checks)).Take(10))
                 {
                     if ((y-224)%110==0) p.Box(40,y,1160,55,Wash);
-                    p.Text(group.Name,52,y,650,54,15,Navy);
+                    p.Text(group.Material,52,y,650,54,15,Navy);
                     p.Text(group.Pieces+" шт.",718,y,115,54,15,Navy);
                     p.Text(group.Sheet ? $"{group.Count} × {group.Format} мм" : group.BarSizes,
                         850,y,336,54,16,Blue,true);
@@ -158,8 +203,8 @@ internal static class ShopPdf
                 }
                 return p.Encode();
             }
-            p.Head("Проверка изделия",ExportFiles.Stem(batch.Product)+(batch.Product.Variant=="" ? "" : " · "+batch.Product.Variant),
-                $"Проверено позиций {batch.Items.Count} · С замечаниями {lines.Select(t=>t.Row).Distinct().Count()}     |     "+counts.Summary+
+            p.Head(limited ? "Проверка изделия · есть ограничения" : "Проверка изделия",ExportFiles.Stem(batch.Product)+(batch.Product.Variant=="" ? "" : " · "+batch.Product.Variant),
+                $"Проверено позиций {batch.Items.Count} · С замечаниями {affected}     |     "+counts.Summary+
                     (plan==null ? "" : "\n"+plan.Summary),
                 batch.Product,index+1,count);
             p.Box(40,190,1160,34,Navy);
@@ -179,7 +224,7 @@ internal static class ShopPdf
                     _ => Blue
                 };
                 p.Text(entry.Issue.Caption,52,y,150,54,15,color,true);
-                p.Text(entry.Row.Description,214,y,310,54,15,Navy,true);
+                p.Text(entry.Row?.Description ?? "Всё изделие",214,y,310,54,15,Navy,true);
                 p.Text(entry.Issue.Text,540,y,646,54,15,Navy);
             }
             return p.Encode();

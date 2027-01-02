@@ -50,7 +50,7 @@ internal sealed partial class KompasAssembly
     // Always work in a private M3D. KOMPAS can return a previously cached
     // version of the stock immediately after SetCurrentEmbodiment.
     private (int Index,double Length)? SelectTubeBlank(ComDispatch doc,ComDispatch model,
-        ComDispatch part,string path,bool privatePart,ComponentRow row,CancellationToken token)
+        ComDispatch part,string path,bool privatePart,ComponentRow row,CancellationToken token,Action<ComDispatch>? inspectBlank=null)
     {
         if (!privatePart || doc.GetBool("ReadOnly") || doc.GetBool("Visible") ||
             !string.Equals(doc.Get<string>("PathName"),path,StringComparison.OrdinalIgnoreCase) ||
@@ -88,6 +88,7 @@ internal sealed partial class KompasAssembly
                 !(span>0 && span<double.PositiveInfinity))
                 throw new UserInputException("Вариант «Развёртка» должен содержать одну прямую трубу с сечением по материалу.");
             length=Math.Round(span,6);
+            inspectBlank?.Invoke(body);
         }
         if (length is not >0) throw InvalidTubeBlank();
         return (index,length.Value);

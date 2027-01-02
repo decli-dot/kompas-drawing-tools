@@ -33,6 +33,10 @@ internal sealed partial class SheetLayoutPreview : Form
     };
     private SheetNester.Board Board => edits.Current(sheets.SelectedIndex);
 
+    internal static string FormatText(StockGroup group,double gap,bool compact) =>
+        $"{group.Format} мм   ·   Зазор {ProductMaterial.Mm(gap)} мм"+
+        (compact ? "" : $"   ·   Отступ {StockPlan.Edge} мм");
+
     private void UpdateSheetNotes()
     {
         var notes=ActivePlan.Notes.Where(n=>n.Item.Row.Spec.Sheet).ToArray();
@@ -49,6 +53,7 @@ internal sealed partial class SheetLayoutPreview : Form
         IReadOnlyList<SheetEdits>? corrections=null)
     {
         if (plan.Sheets==0) throw new UserInputException("Нет размещённых листовых заготовок.");
+        ThemeScrollBar(parts);
         this.product=product;
         ActivePlan=plan;
         this.corrections=corrections ?? Array.Empty<SheetEdits>();
@@ -133,9 +138,9 @@ internal sealed partial class SheetLayoutPreview : Form
         selection.Controls.Add(designation,0,0);
         selection.Controls.Add(details,0,1);
         bottom.Controls.Add(selection,0,0);
-        sheetNotes.Click+=(_,_)=>ContentDialog.Inform(this,"Раскрой листов",string.Join("\r\n\r\n",
+        sheetNotes.Click+=(_,_)=>ContentDialog.SheetWarnings(this,"Раскрой листов",
             ActivePlan.Notes.Where(n=>n.Item.Row.Spec.Sheet).OrderByDescending(n=>n.FormatWarning)
-                .Select(n=>n.FormatWarning ? n.Note : n.Item.Row.Description+"  ·  "+n.Note)));
+                .Select(n=>n.FormatWarning ? n.Note : n.Item.Row.Description+"  ·  "+n.Note));
         bottom.Controls.Add(sheetNotes,1,0);
         UpdateSheetNotes();
         var close=new CommandButton("Закрыть") { DialogResult=DialogResult.Cancel,Anchor=AnchorStyles.Right };
@@ -153,9 +158,8 @@ internal sealed partial class SheetLayoutPreview : Form
         {
             if (sheets.SelectedIndex<0 || updating) return;
             var group=edits.Group(sheets.SelectedIndex);
-            format.Text=$"{ProductMaterial.Mm(group.Length)} × {ProductMaterial.Mm(group.Width)} мм   ·   " +
-                $"Зазор {ProductMaterial.Mm(ActivePlan.Gap)} мм" +
-                (body.Width<LayoutPixels(795) ? "" : $"   ·   Отступ {StockPlan.Edge} мм");
+            format.Text=FormatText(group,ActivePlan.Gap,body.Width<LayoutPixels(795));
+            format.AccessibleName="Ширина × длина · "+FormatText(group,ActivePlan.Gap,false);
         }
         body.SizeChanged+=(_,_)=>DescribeSheet();
         updateFormat=DescribeSheet;
@@ -177,7 +181,13 @@ internal sealed partial class SheetLayoutPreview : Form
         degrees.Value=edits.AngleStep;
         manual.Checked=edits.Manual;
         LoadSheet(edits.ActiveSheet,edits.ActiveParts,true);
-        FormClosed+=(_,_)=>RememberView();
+        cleanup.Tick+=CleanupTick;
+        Disposed+=(_,_)=>cleanup.Dispose();
+        FormClosed+=(_,_)=>{
+            cleanup.Stop();
+            if (edits.IsSaved) edits.RetryCleanup();
+            RememberView();
+        };
         Shown+=(_,_)=>viewer.Focus();
     }
 
@@ -208,7 +218,7 @@ internal sealed partial class SheetLayoutPreview : Form
             }
             sheets.SelectedIndex=sheet;
             var group=edits.Group(sheet);
-            material.Text=group.Name;
+            material.Text=group.Material;
             viewer.SetBoard(group,Board,fit);
             int first=parts.TopIndex;
             parts.Items.Clear();
@@ -243,7 +253,8 @@ internal sealed partial class SheetLayoutPreview : Form
             if (keyData==Keys.Escape) recalculating.Cancel();
             return true;
         }
-        if (viewer.Moving || Transferring)
+        if (Transferring) { TransferKey(keyData); return true; }
+        if (viewer.Moving)
         {
             if (keyData==Keys.Escape) viewer.CancelMove();
             return true;
@@ -277,8 +288,9 @@ internal sealed partial class SheetLayoutPreview : Form
         if (Transferring)
         {
             designation.ForeColor=Accent;
-            designation.Text=$"Перенос с листа № {sourceSheet+1}   ·   Выбрано {sourceParts.Length}";
-            details.Text="Укажите место левой кнопкой. Esc или ПКМ отменяет перенос.";
+            SetLiveText(designation,$"Лист {sourceSheet+1} → {sheets.SelectedIndex+1}   ·   Выбрано {sourceParts.Length}   ·   "+
+                "PgUp, PgDn — лист   ·   Стрелки — место   ·   Enter — разместить   ·   Esc — отмена");
+            details.Text="Укажите место стрелками или левой кнопкой. Esc или ПКМ отменяет перенос.";
             return;
         }
         if (selection.Length>1)

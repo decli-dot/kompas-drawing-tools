@@ -17,15 +17,49 @@ internal sealed class ProductionOptions
     internal bool FullWorkbook, Subset, Volume, UseCutouts, SheetDxf;
     internal bool LayoutAutosave = true;
     internal double SheetGap = 3, Kerf = 2;
+    internal ProductionOptions Copy()
+    {
+        var copy=(ProductionOptions)MemberwiseClone();
+        copy.Levels=Levels.ToArray();
+        return copy;
+    }
+
+    internal static ProductionOptions FromPreferences(Preferences? preferences,bool autosave)
+    {
+        var p=preferences;
+        return new ProductionOptions
+        {
+            Naming=ExportNaming.Restore(p),
+            LayoutAutosave=p?.LayoutAutosave ?? autosave,
+            Levels=p?.ExportFolderLevels is { Length:3 } levels && levels.All(n=>n>=0 && n<Names.Length)
+                ? levels.ToArray() : new[]{1,2,0},
+            SheetGap=p?.ExportSheetGap is double gap && gap>=0 && gap<=1000 ? gap : 3,
+            Kerf=p?.ExportKerf is double kerf && kerf>=0 && kerf<=1000 ? kerf : 2,
+            UseCutouts=p?.ExportUseCutouts==true,
+            SheetDxf=p?.ExportSheetDxf==true
+        };
+    }
+
+    internal void SavePreferences(Preferences p)
+    {
+        Naming.SaveTo(p);
+        p.ExportFolderLevels=Levels.ToArray();
+        p.LayoutAutosave=LayoutAutosave;
+        p.ExportSheetGap=SheetGap;
+        p.ExportKerf=Kerf;
+        p.ExportUseCutouts=UseCutouts;
+        p.ExportSheetDxf=SheetDxf;
+    }
+
     internal ProductionOptions ForOrder(bool subset, bool volume)
     {
-        var result=(ProductionOptions)MemberwiseClone();
+        var result=Copy();
         result.Subset=subset;
         result.Volume=volume;
         result.Workbook=subset ? Workbook : FullWorkbook;
         return result;
     }
-    internal bool Versions = true;
+    internal readonly ExportHistory History=new();
     internal ExportNaming Naming = ExportNaming.Default;
     internal int[] Levels = { 0, 0, 0 };
     internal static readonly string[] Names = { "Нет", "Формат", "Марка материала", "Размер проката", "Толщина, мм" };
@@ -61,7 +95,7 @@ internal sealed class ProductionItem
 {
     internal readonly ComponentRow Row;
     internal string Geometry = "";
-    internal string? VerifiedTube;
+    internal string? VerifiedTube, VerifiedBlank;
     internal BlankDrawing? PrintDrawing;
     internal string TechnologyIssue="";
     internal readonly ManualStock? Choice;
@@ -90,7 +124,17 @@ internal sealed class ProductionItem
         }
     }
     internal ExportOptions LayoutOptions;
-    internal readonly ReviewIssues Issues = new();
+    internal ReviewIssues Issues { get; private set; } = new();
+
+    internal ProductionItem ForReport()
+    {
+        // Placement may add warnings. Never feed a selection's notes into the
+        // full inspection or duplicate the geometry obtained from KOMPAS.
+        var copy=(ProductionItem)MemberwiseClone();
+        copy.Issues=new ReviewIssues();
+        copy.Issues.AddRange(Issues.Ordered());
+        return copy;
+    }
     internal ExportResult? Layout;
     internal bool ProjectionFailed { get; private set; }
     internal string InspectionError { get; private set; } = "";
@@ -146,6 +190,7 @@ internal sealed class ProductionItem
     // Available immediately after reading the composition, before inspecting geometry.
     internal static IEnumerable<ReviewIssue> ModelIssues(ComponentRow row)
     {
+        if (row.GeometryConflict.Length!=0) yield return new(row.GeometryConflict,IssueLevel.Error);
         if (row.ReportProblem) yield return new(row.Problem,IssueLevel.Error);
         var purchase = row.PurchaseIssue;
         if (purchase.Length != 0) yield return new(purchase);
@@ -267,22 +312,57 @@ internal sealed class ProductionBatch
         return key.Length!=0 && key==FlatComparison.CutKey(b.Layout!.Preview!,precise:true);
     }
 
-    internal void CheckDuplicates()
+    // Check against the whole active composition, even for a single selected
+    // row. Unrelated numbers never cause an extra geometry read.
+    internal static IEnumerable<ComponentRow> DuplicateCandidates(IEnumerable<ComponentRow> source,
+        IEnumerable<ComponentRow> selected)
     {
-        var known = Items.Where(i => i.Row.IsItem && i.Geometry.Length > 0 && i.Row.ExportMarking.Length > 0).ToArray();
+        var pending=new HashSet<ComponentRow>(selected.Where(r=>r.IsItem && r.GeometryConflict.Length==0));
+        if (pending.Count==0) return Array.Empty<ComponentRow>();
+        return source.Where(r=>r.IsItem && r.Problem.Length==0 && r.ExportMarking.Length>0)
+            .GroupBy(r=>r.ExportMarking,StringComparer.OrdinalIgnoreCase)
+            .Where(g=>g.Count()>1 && g.Any(pending.Contains)).SelectMany(g=>g);
+    }
+
+    internal static void CheckGeometryConflicts(IEnumerable<ProductionItem> known,Action<ProductionItem>? verify)
+    {
         foreach (var group in known.GroupBy(i => i.Row.ExportMarking, StringComparer.OrdinalIgnoreCase))
         {
+            if (!group.Skip(1).Any()) continue;
+            // Different executions may have the same folded solid. Read the
+            // actual export body only for numbers shared by several rows.
+            if (!group.Any(i=>i.Row.TubeBlank.HasValue || i.Geometry.Length==0) &&
+                !group.Select(i=>i.Geometry).Distinct().Skip(1).Any()) continue;
+            if (verify!=null) foreach (var item in group) verify(item);
             bool measured = group.All(i => i.VerifiedTube != null);
             string Shape(ProductionItem i) => measured ? i.VerifiedTube! : i.Geometry;
-            if (group.Select(Shape).Distinct().Count() <= 1) continue;
+            bool unknown = !measured && group.Any(i=>i.Geometry.Length==0);
+            bool missingBlank = group.Any(i=>i.Row.TubeBlank!=null && string.IsNullOrEmpty(i.VerifiedBlank));
+            bool Different(ProductionItem a,ProductionItem b) =>
+                a.Row.TubeBlank?.Length!=b.Row.TubeBlank?.Length || a.VerifiedBlank!=b.VerifiedBlank ||
+                Shape(a)!=Shape(b) && !IdenticalPrisms(a,b);
             foreach (var item in group)
             {
-                var conflicts=group.Where(i=>Shape(i)!=Shape(item) && !IdenticalPrisms(item,i))
+                var conflicts=group.Where(i=>i!=item && (unknown || missingBlank || Different(i,item)))
                     .Select(i=>i.Row.Description).Distinct().Take(5).ToArray();
-                if (conflicts.Length>0) item.Issues.Add("Одинаковое обозначение, разная геометрия · "+
-                    string.Join(", ",conflicts),IssueLevel.Error);
+                if (conflicts.Length==0) continue;
+                if (item.Row.GeometryConflict.Length==0)
+                {
+                    string reason=missingBlank ? "Не удалось сверить развёртки труб с одним обозначением. Обновите состав" :
+                        unknown ? "Не удалось сверить геометрию одного обозначения. Обновите состав" :
+                        ComponentRow.DifferentGeometry;
+                    item.Row.ReviewConflict=reason+" · "+string.Join(", ",conflicts);
+                }
+                item.Issues.Add(item.Row.GeometryConflict,IssueLevel.Error);
             }
         }
+    }
+
+    internal void CheckDuplicates(Action<ProductionItem>? verify=null)
+    {
+        var known = Items.Where(i => i.Row.IsItem && i.Row.Problem.Length==0 &&
+            (verify!=null || i.Geometry.Length>0) && i.Row.ExportMarking.Length>0).ToArray();
+        CheckGeometryConflicts(known,verify);
         var sheets = Items.Where(i => i.Layout?.Preview != null && i.Row.ExportMarking.Length > 0 &&
             i.Row.Spec.StockKey.Length > 0 && i.Row.Spec.Thickness.HasValue && i.Row.Spec.Grade.Length > 0);
         foreach (var material in sheets.GroupBy(i => i.Row.Spec.StockKey).Where(g => g.Count() > 1))
@@ -321,25 +401,51 @@ internal sealed class ProductionBatch
         }
     }
 
+    internal StockWorkbook.Book BlankDocument(ProductionOptions options,CancellationToken token)
+    {
+        var report=(Reports?.Blanks ?? BlankReportRow.Build(Items,token)).Where(options.Sections.Includes).ToList();
+        var components=options.Sections.Components(Items.Select(i=>i.Row),options.Volume);
+        if(report.Count==0 && components.Count==0)
+            throw new UserInputException(BlankSections.EmptyHint(Items.Any(i=>i.Row.IsItem)));
+        int missing=report.Count(r=>!r.MassKg.HasValue);
+        Output.StockSummary=report.Count==0 ? $"Комплектующие · позиций {components.Sum(g=>g.Rows.Count)}" :
+            $"Заготовки · позиций {report.Count} · штук {report.Sum(r=>r.Quantity)} · без расчёта массы {missing}";
+        int incomplete=Plan?.MissingModels ?? StockPlan.CountMissingModels(Items,source);
+        if(incomplete!=0) Output.StockSummary+=" · "+StockPlan.Incomplete(incomplete);
+        return StockWorkbook.BlankReport(Product,report,token,components:components,inspection:Plan,missingModels:incomplete);
+    }
+
+    internal const string MissingRadius="Не определён внутренний радиус гиба";
+
+    internal static bool MissingBendRadius(ExportResult flat) =>
+        flat.Bends.Any(b=>b.InnerRadius is not double radius || !(radius>0 && radius<double.PositiveInfinity));
+
+    internal static string? CardIssue(ProductionItem item)
+    {
+        if (item.Row.GeometryConflict.Length!=0) return item.Row.GeometryConflict;
+        var result=item.Layout;
+        if(result?.Preview==null) return item.SheetFailure;
+        int axes=result.Preview.Geometry.Count(c=>c.Style==CuttingDxf.Fold);
+        if(axes==0) return "На развёртке нет линий гиба";
+        if(MissingBendRadius(result)) return MissingRadius;
+        if(result.Bends.Count!=axes) return "Не все линии гиба сопоставлены с моделью";
+        if(result.Solid==null) return "Не удалось построить изометрию детали";
+        return null;
+    }
+
     internal void WriteDocuments(string target, ProductionOptions options, CancellationToken token, bool summary = false,
         Action? beforePublish = null)
     {
         if (options.Workbook || options.SheetDxf || options.Report || summary) PlanStock(options,token);
         if (options.BlankReport)
         {
-            var report = BlankReportRow.Build(Items,token).Where(options.Sections.Includes).ToList();
-            var components=options.Sections.Components(Items.Select(i=>i.Row),options.Volume);
-            if (report.Count == 0 && components.Count == 0) Output.Errors.Add(BlankSections.EmptyHint(Items.Any(i=>i.Row.IsItem)));
-            else
+            try
             {
-                int missing = report.Count(r=>!r.MassKg.HasValue);
-                Output.StockSummary = report.Count==0 ? $"Комплектующие · позиций {components.Sum(g=>g.Rows.Count)}" :
-                    $"Заготовки · позиций {report.Count} · штук {report.Sum(r=>r.Quantity)} · без расчёта массы {missing}";
-                int incomplete=Plan?.MissingModels ?? StockPlan.CountMissingModels(Items,source);
-                if (incomplete!=0) Output.StockSummary+=" · "+StockPlan.Incomplete(incomplete);
-                ExportFiles.Write(Output,ProductionOptions.Next(target,"Отчёт по заготовкам",".xlsx"),
-                    file=>StockWorkbook.WriteBlankReport(file,Product,report,token,components:components,inspection:Plan,missingModels:incomplete),beforePublish);
+                var book=BlankDocument(options,token);
+                ExportFiles.Write(Output,new ReportFile(ReportKind.Blanks).Next(target,Product),
+                    file=>book.Save(file,token),beforePublish);
             }
+            catch(UserInputException e) when(e is not AssemblySourceException) { Output.Errors.Add(e.Message); }
         }
         if (options.Workbook)
         {
@@ -349,35 +455,33 @@ internal sealed class ProductionBatch
                 Reports=new ProductionReports(this,token);
                 Reports.WriteExcel(target,true,Output,token,beforePublish);
             }
-            else ExportFiles.Write(Output, ProductionOptions.Next(target,
-                !options.Subset ? "Подробная ведомость с раскроем" : Items.All(i => i.Row.Section == SpecificationSection.Materials)
-                    ? "Ведомость материала" : "Ведомость выбранных заготовок", ".xlsx"),
-                file => StockWorkbook.Write(file, this, token),beforePublish);
+            else
+            {
+                var kind=!options.Subset ? ReportKind.Detailed : Items.All(i=>i.Row.Section==SpecificationSection.Materials)
+                    ? ReportKind.Material : ReportKind.Selected;
+                ExportFiles.Write(Output,new ReportFile(kind).Next(target,Product),
+                    file=>StockWorkbook.Write(file,this,token),beforePublish);
+            }
         }
         if (options.SheetDxf && Plan!.Sheets>0) WriteSheetFiles(target,Plan,token,options.Naming,beforePublish:beforePublish);
         if (options.Cards)
         {
-            var dir = Path.Combine(target, "Карты гибов");
-            foreach (var item in Items.Where(i => i.Row.CanDxf))
+            foreach(var item in Items.Where(i=>i.Row.CanDxf))
             {
                 token.ThrowIfCancellationRequested();
-                var result = item.Layout;
-                if (result == null) { Output.Errors.Add(item.Row.Description + " · нет развёртки для карты"); continue; }
-                int axes = result.Preview!.Geometry.Count(c => c.Style == CuttingDxf.Fold);
-                if (axes == 0) continue;
-                if (result.Solid == null || result.Bends.Count != axes || result.Bends.Any(b => b.InnerRadius == null))
+                if(item.Layout?.HasFolds==false) continue;
+                if(CardIssue(item) is string reason)
                 {
-                    Output.Errors.Add(item.Row.Description + " · неполные данные гибов, карта не создана");
+                    Output.SkippedCards.Add("Карта пропущена · "+item.Row.Description+" · "+reason);
                     continue;
                 }
-                string name = item.Row.ExportMarking + " " + item.Row.DisplayName;
-                ExportFiles.Write(Output, ProductionOptions.Next(dir, name, ".pdf"),
-                    file => ShopPdf.Card(file, item, Product, options.A3),beforePublish);
+                ExportFiles.Write(Output,new ReportFile(ReportKind.Cards,item.Row).Next(target,Product),
+                    file=>ShopPdf.CardPages(item,Product,options.A3).Save(file,token),beforePublish);
             }
         }
         if (options.Report)
-            ExportFiles.Write(Output, ProductionOptions.Next(target, "Отчёт о проверке", ".pdf"),
-                file => ShopPdf.Report(file, this),beforePublish);
+            ExportFiles.Write(Output,new ReportFile(ReportKind.Inspection).Next(target,Product),
+                file=>ShopPdf.ReportPages(this).Save(file,token),beforePublish);
     }
 
     internal void WritePreview(string target,StockPlan plan,CancellationToken token,int? sheetNumber=null,
@@ -387,7 +491,7 @@ internal sealed class ProductionBatch
         {
             var sheet=plan.SheetLayouts(n).Single();
             Output.StockSummary=$"Лист № {n} из {plan.Sheets} · заготовок {sheet.Board.Parts.Count}";
-            Output.StockDetails=Output.StockSummary+" · "+sheet.Group.Name+" · "+sheet.Group.Format+" мм"+Environment.NewLine+plan.Parameters;
+            Output.StockDetails=Output.StockSummary+" · "+sheet.Group.Name+Environment.NewLine+plan.Parameters;
         }
         else
         {
@@ -404,34 +508,121 @@ internal sealed class ProductionBatch
         foreach (var (number,group,board) in layouts)
         {
             token.ThrowIfCancellationRequested();
+            // A saved preview can predate the most recent product check.
+            foreach (var part in board.Parts) part.Shape.Item.Row.RequireExportableGeometry();
             if (!SheetNester.Valid(board,group.Length-2*StockPlan.Edge,group.Width-2*StockPlan.Edge,plan.Gap,plan.HasCutouts))
                 throw new UserInputException($"Лист {number} не прошёл проверку границ и зазоров.");
         }
         string name=plan.Subset ? "Раскрой DXF (выбор)" : "Раскрой DXF";
         if (sheetNumber.HasValue) name+=$" (лист {sheetNumber:D2})";
         if (plan.Notes.Any(n=>n.Omitted && n.Item.Row.Spec.Sheet)) name+=" (неполный)";
-        string folder=Path.Combine(target,name);
-        // Keep each run together. A shorter rerun must not leave previous
-        // sheets mixed in with the files of the new job.
-        for (int n=2;Directory.Exists(folder) || File.Exists(folder);n++)
-            folder=Path.Combine(target,name+" ("+n+")");
-        int before=Output.Files.Count;
-        foreach (var (number,group,board) in layouts)
+        if (layouts.Length==0) return;
+        // Only expose the final directory in one rename, on the same volume.
+        // Never remove or merge an existing job, even after a concurrent run.
+        // The staging directory and the converter's temporary DXF must fit
+        // at the same time. Never shorten a material name or omit the warning.
+        string Title(int number, StockGroup group) => $"{number:D2} _ {naming.SheetMaterial(group)}";
+        string prefix = Path.Combine(target, "Не завершено ");
+        int longest = layouts.Max(x => ExportFiles.SafeName(Title(x.Number, x.Group)).Length);
+        int fileBudget = 1 + Math.Max(32, longest) + ".dxf".Length;
+        string stage;
+        do
         {
             token.ThrowIfCancellationRequested();
-            string title=$"{number:D2} _ {naming.SheetMaterial(group)}";
-            try
+            stage = prefix + (prefix.Length + 32 + fileBudget < 260 ?
+                Guid.NewGuid().ToString("N") : Path.GetRandomFileName());
+        } while (Directory.Exists(stage) || File.Exists(stage));
+        if (stage.Length + fileBudget >= 260)
+        {
+            Output.Errors.Add("Раскрой не выгружен. Выберите папку с более коротким путём.");
+            return;
+        }
+        var pending=new ExportResult { Staged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase) };
+        var verified=new Dictionary<string,(long Length,DateTime Modified,byte[] Digest)>(StringComparer.OrdinalIgnoreCase);
+        bool published=false;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? interrupted=null;
+        try
+        {
+            Directory.CreateDirectory(stage);
+            foreach (var (number,group,board) in layouts)
             {
-                string file=ProductionOptions.Next(folder,title,".dxf");
-                ExportFiles.Write(Output,file,temp=>CuttingDxf.SaveSheet(temp,group,board,token),beforePublish);
+                token.ThrowIfCancellationRequested();
+                string title=Title(number, group);
+                string file=ProductionOptions.Next(stage,title,".dxf");
+                ExportFiles.Write(pending,file,temp=>CuttingDxf.SaveSheet(temp,group,board,token),beforePublish);
+                if (pending.Errors.Count!=0)
+                {
+                    Output.Errors.AddRange(pending.Errors.Select(e=>"Раскрой не выгружен · "+title+" · "+e));
+                    return;
+                }
+                var info=new FileInfo(file);
+                verified.Add(file,(info.Length,info.LastWriteTimeUtc,pending.Staged[file]));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            token.ThrowIfCancellationRequested();
+            beforePublish?.Invoke();
+            if ((File.GetAttributes(stage)&FileAttributes.ReparsePoint)!=0 ||
+                pending.Files.Count!=layouts.Length || Directory.EnumerateFileSystemEntries(stage).Count()!=layouts.Length ||
+                verified.Keys.Any(file=>!Unchanged(file,token)))
+                throw new IOException("Состав временной папки изменился. Повторите выгрузку.");
+            string folder=Path.Combine(target,name);
+            for (int n=2; Directory.Exists(folder) || File.Exists(folder);n++)
             {
-                Output.Errors.Add(title+" — "+ex.Message);
-                break;
+                token.ThrowIfCancellationRequested();
+                folder=Path.Combine(target,name+" ("+n+")");
+            }
+            token.ThrowIfCancellationRequested();
+            if (pending.Files.Any(f => Path.Combine(folder, Path.GetFileName(f)).Length >= 260))
+                throw new PathTooLongException("Выберите папку с более коротким путём.");
+            Directory.Move(stage,folder);
+            published=true;
+            Output.Files.AddRange(pending.Files.Select(f=>Path.Combine(folder,Path.GetFileName(f))));
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or AssemblySourceException)
+        {
+            // Unwind the original cancellation only after verifying cleanup.
+            // If a changed file remains, the folder needs immediate attention.
+            interrupted=System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Output.Errors.Add("Раскрой не выгружен · "+ex.Message);
+        }
+        finally
+        {
+            Output.StockSummary+=" · DXF раскроя "+(published ? layouts.Length : 0);
+            if (!published && Directory.Exists(stage))
+            {
+                // Delete only this run's untouched files, never the directory tree.
+                try
+                {
+                    if ((File.GetAttributes(stage)&FileAttributes.ReparsePoint)!=0)
+                        throw new IOException("Путь к временной папке изменился.");
+                    foreach (string file in verified.Keys)
+                        if (Unchanged(file)) File.Delete(file);
+                    Directory.Delete(stage);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    var retained=pending.Files.Where(File.Exists).Select(Path.GetFileName)
+                        .Concat(pending.Recovery.Select(issue=>Path.GetFileName(issue.FileName)));
+                    string remains=string.Join(Environment.NewLine,retained.Distinct(StringComparer.OrdinalIgnoreCase));
+                    string message="Раскрой не выпущен. Проверьте незавершённую папку до повторной выгрузки.\r\n"+
+                        stage+"\r\n"+remains+"\r\n"+ex.Message;
+                    Output.Errors.Add(message);
+                    throw new UserInputException(message);
+                }
             }
         }
-        Output.StockSummary+=" · DXF раскроя "+(Output.Files.Count-before);
+        interrupted?.Throw();
+
+        bool Unchanged(string file,CancellationToken check=default)
+        {
+            var current=new FileInfo(file);
+            var original=verified[file];
+            return current.Exists && (current.Attributes&FileAttributes.ReparsePoint)==0 &&
+                current.Length==original.Length && current.LastWriteTimeUtc==original.Modified &&
+                ExportFiles.Digest(file,check).SequenceEqual(original.Digest);
+        }
     }
 }
 
@@ -445,6 +636,7 @@ internal sealed partial class KompasAssembly
         status("Сверка состава перед подготовкой…");
         var current = Read(token, data);
         data.CheckCurrent(current);
+        if (!check || choices.Count!=data.PositionCount) CheckOutputGeometry(data,current,choices.Keys,token);
         var batch = new ProductionBatch(data.Product,data.Rows);
         int total=choices.Keys.Count(r=>r.CanDxf && r.IsItem && r.Problem.Length==0), number=0, initialHits=data.Flats.Hits;
         void StartItem(string stage,ComponentRow item,int index,int count)
@@ -488,7 +680,9 @@ internal sealed partial class KompasAssembly
                     if (verified) exported?.TryGetValue(row,out saved);
                     // A checked batch may be used to write cards later.
                     bool solid = (check || cards) && row.HasBends && !row.FromSolid;
-                    i.SetLayout(PreviewSheet(data,row,i.LayoutOptions,solid,useCache:verified,
+                    var rectangle=blankReport && !check && !cards && exported==null
+                        ? data.ReportRectangle(row,current,i.LayoutOptions) : null;
+                    i.SetLayout(rectangle ?? PreviewSheet(data,row,i.LayoutOptions,solid,useCache:verified,
                         currentModel:model,exported:saved,token:token));
                 }
                 if (check && row.RoundPart)
@@ -504,16 +698,7 @@ internal sealed partial class KompasAssembly
                 i.RecordInspectionFailure(ex);
             }
         }
-        if (check)
-        {
-            foreach (var group in batch.Items.Where(i => i.Row.ExportMarking.Length > 0 && i.Geometry != "")
-                .GroupBy(i => i.Row.ExportMarking, StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Select(i => i.Geometry).Distinct().Count() > 1))
-            {
-                foreach (var item in group) item.VerifiedTube = SimpleTube(data, item.Row, token);
-            }
-            batch.CheckDuplicates();
-        }
+        if (check) batch.CheckDuplicates(i=>VerifyDuplicateGeometry(data,i,token));
         if (check || sheets || blankReport) CheckBlankDrawings(data,batch,token,status,check);
         foreach (var item in batch.Items.Where(i=>i.Row.IsItem && i.Row.Problem=="" && i.Row.SheetIssue=="" &&
             i.Row.BeamIssue=="" && i.Row.MissingTubeStock==""))
@@ -585,9 +770,11 @@ internal static class FlatArea
 
     internal static double? Measure(CuttingDxf flat, List<Loop>? rings = null) => Measure(flat,rings,out _);
 
-    internal static double? Measure(CuttingDxf flat, List<Loop>? rings, out double? outsideArea)
+    // The viewer needs closed contours only. Do not compute nesting depths
+    // or update the DXF review while preparing the screen fill.
+    internal static List<(Loop Path, double Area, double Left, double Bottom, double Right, double Top)>?
+        Trace(CuttingDxf flat, List<Loop>? rings=null)
     {
-        outsideArea=null;
         if (!flat.Closed) return null;
         var edges=flat.Geometry.Where(c=>c.Style==CuttingDxf.Cut).Select(c=>
         {
@@ -642,6 +829,14 @@ internal static class FlatArea
             loops.Add((path,Math.Abs(area),ring.Min(p=>p.X),ring.Min(p=>p.Y),ring.Max(p=>p.X),ring.Max(p=>p.Y)));
             rings?.Add(path);
         }
+        return loops;
+    }
+
+    internal static double? Measure(CuttingDxf flat, List<Loop>? rings, out double? outsideArea)
+    {
+        outsideArea=null;
+        var loops=Trace(flat,rings);
+        if (loops==null) return null;
         double sum = 0, outside = 0;
         foreach (var (path,area,_,_,_,_) in loops)
         {

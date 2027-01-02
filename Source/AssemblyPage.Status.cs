@@ -24,6 +24,9 @@ internal sealed partial class AssemblyPage
         protected override void OnPaint(PaintEventArgs e)
         {
             if (Enabled) { base.OnPaint(e); return; }
+            // LinkLabel paints its own background in OnPaint. A disabled
+            // counter must also clear the pixels of the previous count.
+            e.Graphics.Clear(Behind(this));
             TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Disabled,
                 TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
         }
@@ -33,6 +36,22 @@ internal sealed partial class AssemblyPage
     private bool showCounts, splitCounts;
     private IssueLevel? issueFilter;
     private bool FilteringIssues => issueFilter.HasValue || onlyIssues.Checked;
+
+    internal void ShowStatus()
+    {
+        var source = composition?.Complete;
+        if (status.Text.Length==0) ContentDialog.Inform(this,PageTitle,"Сообщений о текущей операции нет.");
+        else if (source is { CanIgnoreAssemblyChanges: true, IgnoringAssemblyChanges: false } &&
+            (status.Text == source.SourceNotice || status.Text == SourceChoiceReminder))
+            ChooseAssemblySource(source);
+        else if (source != null && status.Text == source.SourceNotice)
+            ShowBlockedSource(this,source);
+        else if (status.ForeColor == Warning)
+            ContentDialog.Warn(this,"Проверьте результат",status.Text);
+        else if (status.LiveSetting==System.Windows.Forms.Automation.AutomationLiveSetting.Assertive)
+            ContentDialog.Fail(this,"Проверьте результат",status.Text);
+        else ContentDialog.Inform(this,PageTitle,status.Text);
+    }
 
     private static Color IssueColor(IssueLevel level) => level switch
     {
@@ -69,6 +88,7 @@ internal sealed partial class AssemblyPage
         {
             if (composition != null) OpenInKompas(composition.Root, resume: true);
         };
+        panel.VisibleChanged+=(_,_)=>{ if (panel.Visible) panel.PerformLayout(); };
         panel.Layout += (_,_) =>
         {
             int height = splitCounts ? panel.Height / 2 : panel.Height;
@@ -114,7 +134,7 @@ internal sealed partial class AssemblyPage
                 link.AccessibleName = title;
                 link.AccessibleDescription = action;
                 link.LinkBehavior = active ? LinkBehavior.AlwaysUnderline : LinkBehavior.HoverUnderline;
-                link.BackColor = active ? SelectedRow : Color.Transparent;
+                link.BackColor = active ? SelectedRow : Canvas;
                 link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor =
                     active && SystemInformation.HighContrast ? SelectedInk : IssueColor(level);
                 hints.SetToolTip(link,title + " · " + action + (n>0 ? "\nF8 · следующая позиция, Shift+F8 · предыдущая" : ""));
@@ -123,9 +143,16 @@ internal sealed partial class AssemblyPage
             link.Enabled = link.TabStop = n > 0 || active;
             link.Visible = show;
         }
-        Set(errorLink,IssueLevel.Error,counts.Errors);
-        Set(warningLink,IssueLevel.Warning,counts.Warnings);
-        Set(recommendationLink,IssueLevel.Recommendation,counts.Recommendations);
+        var panel=errorLink.Parent!;
+        panel.SuspendLayout();
+        try
+        {
+            Set(errorLink,IssueLevel.Error,counts.Errors);
+            Set(warningLink,IssueLevel.Warning,counts.Warnings);
+            Set(recommendationLink,IssueLevel.Recommendation,counts.Recommendations);
+        }
+        finally { panel.ResumeLayout(true); }
+        panel.PerformLayout();
         if (showCounts != show)
         {
             showCounts = show;
@@ -284,34 +311,25 @@ internal sealed partial class AssemblyPage
 
     private void UpdateActions()
     {
-        int total = composition?.Rows.Count(r => r.CanDxf || r.CanIges) ?? 0;
-        bool hasSelection = selected.Count > 0;
-        export.Icon=Symbol.Download;
-        exportAll.Icon=Busy?Symbol.Stop:Symbol.Download;
-        bool folderMenu = InReports || ReviewOnly;
-        exportMenu.Icon=folderMenu?Symbol.Folder:Symbol.Down;
-        exportMenu.Style=folderMenu?CommandStyle.Standard:CommandStyle.Accent;
-        exportMenu.IconColor=Blue;
-        export.Style = hasSelection ? CommandStyle.Accent : CommandStyle.Standard;
-        exportAll.Style = hasSelection && !Busy ? CommandStyle.Standard : CommandStyle.Accent;
-        string label = Width < this.Dp(495) ? "Выбранное" : "Выгрузить выбранное";
-        export.Text = hasSelection ? $"{label} ({selected.Count})" : label;
-        bool single = composition is { StandalonePart: true, PositionCount: 1 };
-        exportAll.Text = Busy ? "Остановить" :
-            single && total == 1 ? (composition!.Product.CanDxf ? "Выгрузить DXF" : "Выгрузить IGES") :
-            total == 0 ? "Выгрузить всё" : $"Выгрузить всё ({total})";
-        export.Size = export.GetPreferredSize(Size.Empty);
-        exportAll.Size = exportAll.GetPreferredSize(Size.Empty);
-        export.Enabled = !Busy && hasSelection;
-        markMenu.Visible = composition != null && !Busy && !folderMenu;
-        export.Visible = hasSelection && !Busy && !folderMenu;
-        exportAll.Visible = Busy || composition != null && !hasSelection && !folderMenu;
-        CaptionButton(exportMenu,folderMenu ? "Папка и настройки ▾" : "");
-        exportMenu.AccessibleName = folderMenu ? "Папка и настройки" : "Варианты выгрузки и папки";
-        exportMenu.Enabled = !Busy && composition != null;
-        exportMenu.Visible = composition != null && !Busy;
-        report.Visible = !Busy && log.Count != 0 && Width >= this.Dp(580);
-        exportMenu.Parent?.PerformLayout();
+        bool settingsOnly = InReports || ReviewOnly;
+        markMenu.Visible = composition != null && !Busy && !settingsOnly;
+        treeButton.Visible=markMenu.Visible && !Summary && !filtering && hasBranches;
+        if (treeButton.Visible)
+        {
+            string label=collapsed.Count==0 ? "Свернуть дерево" : "Развернуть дерево";
+            if (label!=treeButton.AccessibleName)
+            {
+                treeButton.AccessibleName=label;
+                hints.SetToolTip(treeButton,label);
+            }
+            CaptionButton(treeButton,Width>=this.Dp(760) ? label : "");
+        }
+        export.Icon = Busy ? Symbol.Stop : settingsOnly ? Symbol.Folder : Symbol.Download;
+        export.Style = settingsOnly && !Busy ? CommandStyle.Standard : CommandStyle.Accent;
+        CaptionButton(export,Busy ? "Остановить" : settingsOnly ? "Папка и настройки" : "Экспорт");
+        export.Enabled = Busy ? operation?.IsCancellationRequested!=true : composition!=null;
+        export.Visible = Busy || composition!=null;
+        export.Parent?.PerformLayout();
         UpdateIssueCount();
     }
 

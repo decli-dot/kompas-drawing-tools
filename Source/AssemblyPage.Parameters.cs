@@ -16,16 +16,52 @@ internal sealed partial class AssemblyPage
         public ParameterCell() { }
         protected override void OnContentClick(DataGridViewCellEventArgs e) { }
         protected override void OnContentDoubleClick(DataGridViewCellEventArgs e) { }
+        protected override AccessibleObject CreateAccessibilityInstance() => new ParameterAccessibility(this);
+
+        private sealed class ParameterAccessibility : DataGridViewCheckBoxCellAccessibleObject
+        {
+            private readonly ParameterCell cell;
+            internal ParameterAccessibility(ParameterCell cell) : base(cell) => this.cell=cell;
+            public override AccessibleStates State
+            {
+                get
+                {
+                    // Keyboard focus selects the row. The square independently
+                    // indicates whether this position is included in the export.
+                    var state=base.State;
+                    if (cell.OwningColumn?.Name!="select") return state;
+                    return !cell.ReadOnly && cell.Value is true ? state|AccessibleStates.Checked :
+                        state&~AccessibleStates.Checked;
+                }
+            }
+            public override string Value
+            {
+                get => ParameterMode(cell) ?? base.Value;
+                set => base.Value=value;
+            }
+        }
     }
 
-    private const ExportOptions AnglesMask=ExportOptions.BendAngles|ExportOptions.RightAngles;
+    internal const ExportOptions AnglesMask=ExportOptions.BendAngles|ExportOptions.RightAngles;
     private static bool HasModes(string key) => key is "angles" or "chamferLines";
     private static ExportOptions ModeMask(string key) => key=="angles" ? AnglesMask : ExportOptions.HideChamferLines;
 
     private static string ModeCaption(string key,ExportOptions flags) => key=="chamferLines"
         ? flags.HasFlag(ExportOptions.HideChamferLines) ? "Скрыть" : "Тонкие линии"
-        : (flags & ExportOptions.BendAngles)==0 ? "Скрыть" :
+        : (flags & ExportOptions.BendAngles)==0 ? "Выключено" :
           (flags & ExportOptions.RightAngles)==0 ? "Кроме 90°" : "Все";
+
+    internal static string? ParameterMode(DataGridViewCell cell)
+    {
+        if (cell is not ParameterCell || cell.OwningRow==null || cell.OwningColumn==null ||
+            !HasModes(cell.OwningColumn.Name)) return null;
+        if (cell.ReadOnly) return "";
+        string key=cell.OwningColumn.Name;
+        var flags=SetAnnotation(ExportOptions.None,OptionFlags[key],cell.Value is true);
+        if (key=="angles" && cell.OwningRow.Cells["rightAngles"].Value is true)
+            flags|=ExportOptions.RightAngles;
+        return ModeCaption(key,flags);
+    }
 
     private static void AddModeChoices(ToolStripItemCollection items,string key,ExportOptions? current,Action<ExportOptions> apply)
     {
@@ -68,6 +104,7 @@ internal sealed partial class AssemblyPage
         if (available==before) return;
         if (!available && optionsByItem.TryGetValue(item,out var flags))
             optionsByItem[item]=flags & ~ExportOptions.HideChamferLines;
+        preview.RefreshSheetLayers(item);
         bool previous=filling;
         filling=true;
         try
@@ -112,6 +149,10 @@ internal sealed partial class AssemblyPage
     {
         var g=e.Graphics;
         var r=e.CellBounds;
+        bool highlighted=(e.State&DataGridViewElementStates.Selected)!=0 &&
+            e.CellStyle.SelectionBackColor.ToArgb()==SystemColors.Highlight.ToArgb();
+        Color? contrast=highlighted ? SystemColors.HighlightText :
+            SystemInformation.HighContrast ? SystemColors.WindowText : (Color?)null;
         if (HasModes(key))
         {
             string label=ModeCaption(key,OptionsFor(item));
@@ -125,11 +166,12 @@ internal sealed partial class AssemblyPage
             TextRenderer.DrawText(g,label+"  ▾",this.UiFont(Small),area,Ink,TextFormatFlags.VerticalCenter |
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
-        else if (key=="select") ChoiceMarks.Square(g, r, table.HeaderPixels(16), Checked(item,key), enabled:table.Enabled);
+        else if (key=="select") ChoiceMarks.Square(g, r, table.HeaderPixels(16), Checked(item,key),
+            enabled:table.Enabled,ink:contrast);
         else PaintSwitch(g,r,Checked(item,key),false,table.Enabled);
         if (table.Focused && table.CurrentCellAddress==new Point(e.ColumnIndex,e.RowIndex))
         {
-            using var pen=new Pen(Accent);
+            using var pen=new Pen(contrast ?? Accent);
             g.DrawRectangle(pen,Rectangle.Inflate(r,-1,-1));
         }
     }

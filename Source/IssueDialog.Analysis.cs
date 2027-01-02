@@ -53,7 +53,7 @@ internal sealed partial class IssueDialog
         foreach (var file in data.Models)
             list.Items.Add(new ListViewItem(new[]{file.Label,Path.GetFileName(file.Path)}) { ToolTipText=file.Path });
         grid.Controls.Add(list,0,3);
-        Note(4,"В копиях заменим обозначения и наименования. Для БЧ сохраним название. Проверьте геометрию, авторство и текст. Предел вложений 10 МБ.");
+        Note(4,ReportAttachment.Reversible+" Предел вложений 10 МБ.");
         if (sessionOnly)
             for (int i=2;i<=4;i++) grid.RowStyles[i]=new RowStyle(SizeType.Absolute,0);
         var add=new CommandButton("Добавить в отчёт",style:CommandStyle.Accent){DialogResult=DialogResult.OK};

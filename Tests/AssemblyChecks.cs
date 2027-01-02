@@ -180,43 +180,27 @@ internal static partial class Program
 
     private static void CheckAssemblyMenus(Form form, AssemblyPage page)
     {
-        // A click on a hidden item skips ToolStripDropDown's close sequence.
-        // Open the actual popup before activating each command.
-        var menu = PageField<ContextMenuStrip>(page, "commandMenu");
-        menu.Opacity = 0;
-        var buttons = Descendants(page).OfType<CommandButton>().ToList();
-        var production = PageField<CommandButton>(page, "inspect");
         var filter = PageField<OptionCheck>(page,"onlyIssues");
-        const string filterTitle = "Только с замечаниями";
-        ToolStripMenuItem Open(CommandButton button, string label)
+        var reports=PageField<CommandButton>(page,"reportsMenu");
+        Check(reports.Text=="Отчёты","Reports open directly");
+        InspectModal<ReportsDialog>(reports.PerformClick,dialog=>
         {
-            button.PerformClick();
-            Check(menu.Visible && menu.SourceControl == button, "Missing popup on " + button.Text);
-            return menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == label);
-        }
-        Open(PageField<CommandButton>(page,"reportsMenu"), "Отчёт ПДО · Excel · всё изделие");
-        Check(menu.Items.OfType<ToolStripMenuItem>().Count(i=>i.Text=="Отчёт по заготовкам · Excel · всё изделие")==1,
-            "Missing or duplicate blank report command");
-        menu.Close();
-        Check(!menu.IsDisposed && !menu.Visible && !filter.Checked, "Dismissing the popup ran a command");
-        var first = Open(production, filterTitle);
-        menu.Close();
-        Open(production, filterTitle).PerformClick();
-        Check(first.IsDisposed && !menu.Visible && filter.Checked, "Production menu did not run its command");
-        var repeated = Open(production, filterTitle);
-        Check(repeated.Checked, "Stale production menu state");
-        repeated.PerformClick();
-        Check(!filter.Checked && !menu.Visible, "Repeated production menu command");
-        var size = form.ClientSize;
-        form.ClientSize = new Size(form.Dp(720), size.Height);
-        var more = buttons.Single(b => b.AccessibleName == "Действия с деревом");
-        Open(more, "Выбрать все").PerformClick();
-        Check(!menu.Visible && !menu.IsDisposed, "Closing the compact actions menu");
-        Open(more, "Снять все").PerformClick();
-        form.ClientSize = size;
-        Open(production, filterTitle);
-        Check(menu.Items.OfType<ToolStripMenuItem>().All(i => i.Text != "Снять все"), "Stale tree action");
-        menu.Close();
+            Check(!form.OwnedForms.OfType<AnchoredPopup>().Any() && !dialog.Scope.HasSelection &&
+                dialog.Scope.Files.Count(f=>f.Kind==ReportKind.Blanks)==1 &&
+                dialog.Scope.Files.Count(f=>f.Kind==ReportKind.Pdo)==1,"Whole product reports missing or duplicated");
+        });
+        Check(!filter.Checked && !page.Busy,"Dismissing reports ran a command");
+        var review=OpenAssemblyActions(page,"inspect");
+        Check(Descendants(review).OfType<CommandButton>().Any(c=>c.Text=="Проверить изделие"),"Missing review command");
+        review.Dismiss();
+        var size=form.ClientSize;
+        form.ClientSize=new Size(form.Dp(720),size.Height);
+        ClickAssemblyCommand(page,"markMenu","Выбрать все");
+        ClickAssemblyCommand(page,"markMenu","Снять все");
+        form.ClientSize=size;
+        review=OpenAssemblyActions(page,"inspect");
+        Check(!Descendants(review).OfType<CommandButton>().Any(c=>c.Text=="Снять все"),"Stale tree action");
+        review.Dismiss();
     }
 
     // Prefer a small batch that fits on one sheet, regardless of the assembly's naming convention.
@@ -387,6 +371,7 @@ internal static partial class Program
         CheckAssemblyWorkspace();
         CheckModelDiagnostics();
         CheckPreviewFrames();
+        CheckSheetLayers();
         CheckLargeAssemblyGrid(folder);
         CheckProductionModel(folder);
         ComponentRow Part(int index = 0) => new ComponentRow
@@ -537,19 +522,17 @@ internal static partial class Program
         preview.Paused = true;
         form.Show();
         Application.DoEvents();
-        var dimensions = preview.Controls.OfType<CheckBox>().Single(c => c.Text == "Показывать размеры");
+        var dimensions = preview.Controls.OfType<CommandButton>().Single(c => c.Text == "Размеры");
         var flatButton = preview.Controls.OfType<Button>().Single(c => c.Text == "Развёртка");
         grid.CurrentCell = repeated[0].Cells["name"];
         Check(!dimensions.Visible && flatButton.Visible, "Dimension control outside flat view");
         flatButton.PerformClick();
-        Check(dimensions.Visible && dimensions.Checked, "Dimensions must be visible by default");
-        Check(dimensions.Width >= dimensions.Dp(40) + TextRenderer.MeasureText(dimensions.Text, dimensions.Font,
-            Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width, "Truncated dimension switch");
-        dimensions.Checked = false;
+        Check(dimensions.Visible && dimensions.Icon==Symbol.Preview, "Dimensions must be visible by default");
+        dimensions.PerformClick();
         grid.CurrentCell = grid.Rows[0].Cells["name"];
         Check(!dimensions.Visible, "Dimension control on assembly");
         grid.CurrentCell = repeated[1].Cells["name"];
-        Check(dimensions.Visible && !dimensions.Checked && repeated[1].Cells["marking"].Value is true,
+        Check(dimensions.Visible && dimensions.Icon==Symbol.PreviewOff && repeated[1].Cells["marking"].Value is true,
             "Changing component reset preview preference or changed export options");
         preview.Controls.OfType<Button>().Single(c => c.Text == "Модель").PerformClick();
         Check(!dimensions.Visible, "Dimension control in 3D mode");
@@ -759,6 +742,34 @@ internal static partial class Program
         static string Measures(CuttingDxf flat) =>
             string.Join(" / ", new SheetDimensions(flat).Tracks.Select(t =>
                 string.Join(" ", t.Spans.Select(span => span.Text))));
+        foreach (float dpi in new[]{1f,2f})
+        {
+            foreach(bool vertical in new[]{false,true})
+            {
+                var tags=new List<RectangleF>();
+                for(int axis=0;axis<3;axis++)
+                {
+                    float cross=axis*8*dpi;
+                    System.Numerics.Vector2 PointOn(float along) =>
+                        vertical ? new(cross,along) : new(along,cross);
+                    var anchor=AssemblyPreview.SheetPicture.BendTag(PointOn(0),PointOn(360*dpi),
+                        new SizeF(22*dpi,18*dpi),dpi,tags);
+                    Check((vertical ? anchor.X : anchor.Y)==cross &&
+                        tags.Take(axis).All(r=>!r.IntersectsWith(tags[axis])),
+                        "Closely spaced printed bend IDs must remain readable on their own axes");
+                }
+            }
+            var positions=new[]{-12*dpi,0,12*dpi};
+            var widths=new[]{24*dpi,28*dpi,24*dpi};
+            AssemblyPreview.SheetPicture.ArrangeLabels(positions,widths,100*dpi,dpi,true);
+            Check(positions[1]-positions[0]>=44*dpi && positions[2]-positions[1]>=44*dpi &&
+                Math.Abs(positions[1])<.01f,"A crowded bend chain needs a clear gap on both sides of its centre");
+            positions=new[]{50*dpi,52*dpi};
+            widths=new[]{36*dpi,38*dpi};
+            AssemblyPreview.SheetPicture.ArrangeLabels(positions,widths,50*dpi,dpi,true);
+            Check(positions[1]+widths[1]/2<=50*dpi && positions[0]-widths[0]/2>=-50*dpi &&
+                positions[1]-positions[0]>=50*dpi,"Packed labels must remain inside the card");
+        }
         var bracket = Blank(61.597344572, 25);
         bracket.Bend(33.298672286, 25, 33.298672286, 0);
         bracket.Bend(75, 0, 75, 8, arrow: true);
@@ -951,12 +962,10 @@ internal static partial class Program
             }
             Check(grid.Rows.Count >= data.Rows.Count && grid.Enabled, "No assembly in UI. " +
                 string.Join(" ", Descendants(page).OfType<Label>().Select(l => l.Text)));
-            var folder = Descendants(page).OfType<TextBox>().Single(t => t.AccessibleName == "Папка выгрузки");
-            Check(folder.Text == ExportFiles.ProductFolder(Path.GetDirectoryName(expectedPath)!, data.Product), "Default folder");
+            Check(page.ExportFolder == ExportFiles.ProductFolder(Path.GetDirectoryName(expectedPath)!, data.Product), "Default folder");
             Button Command(string name) => Descendants(page).OfType<Button>().Single(b => b.Text == name);
-            var selected = Command("Выгрузить выбранное");
-            var all = Command($"Выгрузить всё ({expected.Length})");
-            Check(!selected.Enabled && all.Enabled, "Initial actions");
+            Check(Command("Экспорт").Enabled,"Initial export");
+            PageField<ProductionOptions>(page,"production").Levels = new[]{0,0,0};
             var rows = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is ComponentNode).ToList();
             Check(rows.Select(r => (ComponentNode)r.Tag).All(n => !n.Item.Purchased || n.Children.Count == 0),
                 "Purchased components must not expose subcomponents");
@@ -1101,7 +1110,8 @@ internal static partial class Program
             }
             wall.Cells["marking"].Value = false;
             grid.HorizontalScrollingOffset = 0;
-            Mark("Свернуть");
+            var treeButton=PageField<CommandButton>(page,"treeButton");
+            treeButton.PerformClick();
             Check(rows.All(r => r.Visible == (((ComponentNode)r.Tag).Depth <= 1)), "Collapse nested branches");
             var pipe = rows.FirstOrDefault(r => ((ComponentNode)r.Tag).Item.NoDrawing && ((ComponentNode)r.Tag).Item.CanIges);
             if (pipe != null && pipe.Cells["mark"].Value is string mark && mark.Length > 0)
@@ -1114,7 +1124,7 @@ internal static partial class Program
                 ClickHeader(grid, "name");
                 ClickHeader(grid, "name");
                 Capture("assembly-search", 1320, 735);
-                Mark("Выбрать найденные");
+                Mark("Найденные");
                 Check(pipe.Cells["select"].Value is true &&
                     rows.Where(r => r.Cells["select"].Value is true).All(r => r.Cells["mark"].Value.Equals(mark)),
                     "Selection of search matches changed hidden items");
@@ -1122,7 +1132,7 @@ internal static partial class Program
                 query.Clear();
                 Check(rows.All(r => r.Visible == (((ComponentNode)r.Tag).Depth <= 1)), "Search lost collapse state");
             }
-            Mark("Развернуть");
+            treeButton.PerformClick();
             Check(rows.All(r => r.Visible), "Restore nested branches");
             Mark("Все листы");
             Check(rows.All(r => (r.Cells[0].Value is true) == ((ComponentNode)r.Tag).Item.CanDxf), "Sheet selection");
@@ -1135,12 +1145,11 @@ internal static partial class Program
             Preview(true);
             Capture("assembly-sheet", 1050, 780);
             sheet.Cells[0].Value = true;
-            Check(selected.Enabled, "Selected export disabled");
-            folder.Text = Path.Combine(scratch.FullName, "selected");
-            selected.PerformClick();
+            SetExportDirectory(page,Path.Combine(scratch.FullName, "selected"));
+            RunExport(page,2);
             Wait();
             Console.WriteLine("Selection: " + string.Join(" ", Descendants(page).OfType<Label>().Select(l => l.Text)));
-            var single = Directory.GetFiles(folder.Text);
+            var single = Directory.GetFiles(page.ExportFolder);
             Check(single.Length == 2 && Path.GetFileName(single.Single(f => f.EndsWith(".igs"))) == ExportFiles.Stem(((ComponentNode)one.Tag).Item) + ".igs",
                 "Selective export duplicated or omitted a pipe");
             string unmarked = single.Single(f => f.EndsWith(".dxf"));
@@ -1158,11 +1167,11 @@ internal static partial class Program
                 second.Cells["marking"].Value = true;
                 Capture("assembly-mixed", 1720, 915);
                 Capture("assembly-medium", 1440, 810);
-                folder.Text = Path.Combine(scratch.FullName, "mixed");
-                selected.PerformClick();
+                SetExportDirectory(page,Path.Combine(scratch.FullName, "mixed"));
+                RunExport(page,2);
                 Wait();
                 string FirstFile(DataGridViewRow r) =>
-                    Path.Combine(folder.Text, ExportFiles.Stem(((ComponentNode)r.Tag).Item));
+                    Path.Combine(page.ExportFolder, ExportFiles.Stem(((ComponentNode)r.Tag).Item));
                 Check(!File.ReadAllText(FirstFile(sheet) + ".dxf").Contains("MARKING") &&
                     File.Exists(FirstFile(sheet) + ".frw") && !File.Exists(FirstFile(second) + ".frw") &&
                     !File.ReadAllText(FirstFile(second) + ".dxf").Contains("BEND_ANGLES") &&
@@ -1178,9 +1187,9 @@ internal static partial class Program
             Check(rows.All(r => flags.All(f => (r.Cells[f].Value is true) == Supports(r, f))),
                 "Mixed state column toggle");
             PageField<ProductionOptions>(page, "production").Formats = CadSheetFormats(data);
-            folder.Text = scratch.FullName;
-            if (all.Visible) all.PerformClick();
-            else ClickAssemblyCommand(page,"exportMenu","Выгрузить всё");
+            Mark("Снять все");
+            SetExportDirectory(page,scratch.FullName);
+            RunExport(page);
             Wait();
             grid.CurrentCell = grid.Rows[0].Cells["name"];
             Preview(true);
@@ -1284,7 +1293,8 @@ internal static partial class Program
                 destination.GetFiles("*.dxf").Length == expected.Count(r => r.CanDxf) &&
                 destination.GetFiles("*.frw").Length == expected.Count(r => r.CanDxf), "Unexpected export counts");
             foreach (var file in destination.GetFiles("*.igs")) ExportFiles.CheckIges(file.FullName);
-            Check(Command("Отчёт").Enabled && all.Text == $"Выгрузить всё ({expected.Length})", "Progress or report did not finish");
+            InspectExport(page,dialog=>Check(Descendants(dialog).OfType<CommandButton>().Single(b=>
+                b.AccessibleName=="Отчёт о выгрузке").Enabled,"Progress or report did not finish"));
             CheckImportedDxf(app, docs, assembly, destination, scratch);
             Check(assembly.GetBool("Active") && assembly.GetBool("Changed") == changed && app.GetInt("HideMessage") == messages,
                 "Source or message mode changed");

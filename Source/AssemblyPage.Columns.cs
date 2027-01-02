@@ -70,7 +70,7 @@ internal sealed partial class AssemblyPage
                     "Сортировка внутри разделов. Третий щелчок вернёт исходный порядок.";
             if (col is DataGridViewCheckBoxColumn)
             {
-                var menu = new ContextMenuStrip { Renderer = new ChoiceMenuRenderer() };
+                var menu = new WorkshopMenu();
                 menu.Items.Add((string)col.Tag).Enabled = false;
                 if (HasModes(col.Name))
                 {
@@ -298,13 +298,6 @@ internal sealed partial class AssemblyPage
         SyncChecks(column);
     }
 
-    private void SelectParts(bool sheets)
-    {
-        if (composition == null) return;
-        selected.UnionWith(composition.Rows.Where(item => sheets ? item.CanDxf : item.CanIges));
-        SyncChecks("select");
-    }
-
     // Multiple occurrences of a component all produce the same export file.
     // Keep the flags on the component and reflect them at each occurrence.
     private void SyncChecks(string column, ComponentRow? changed = null, bool refresh = true)
@@ -345,8 +338,6 @@ internal sealed partial class AssemblyPage
         {
             if (!filtering && composition!=null)
                 totals.Text=$"Позиций {composition.PositionCount}  ·  DXF {composition.Rows.Count(r=>r.CanDxf)}  ·  IGES {composition.Rows.Count(r=>r.CanIges)}";
-            export.Enabled=!Busy && selected.Count>0;
-            exportAll.Enabled=Busy || composition?.Rows.Any(r=>r.CanDxf || r.CanIges)==true;
         }
         if (column != "select" && FilteringIssues)
             Post(() => { if (!IsDisposed && FilteringIssues && !Busy) UpdateTree(); });

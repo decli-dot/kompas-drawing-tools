@@ -16,7 +16,10 @@ internal sealed class NetworkLinksDialog : Form
     private readonly CommandButton folder = new("Папка…") { Icon = Symbol.Folder };
     private readonly CommandButton current = new("Из состава") { Icon = Symbol.Assembly };
     private readonly CommandButton copy = new("Копировать строку") { Icon = Symbol.Copy };
+    private readonly CommandButton read = new("Прочитать с диска") { Visible = false };
     private readonly CommandButton close = new("Закрыть");
+    private readonly string? activeModel;
+    internal string? RequestedModel { get; private set; }
     private readonly Label summary = Caption("", Strong), hint = Caption("", Small, Muted);
     private readonly TextBox query = new() { AccessibleName = "Поиск по документу, типу и пути" };
     private readonly OperationMeter meter = new();
@@ -37,6 +40,7 @@ internal sealed class NetworkLinksDialog : Form
 
     internal NetworkLinksDialog(AssemblyComposition? data)
     {
+        activeModel = data?.Complete.Product.FileName;
         Configure(this, "Сетевые ссылки", new Size(900, 592), new Size(540, 452));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = MinimizeBox = false;
@@ -58,7 +62,7 @@ internal sealed class NetworkLinksDialog : Form
         body.Controls.Add(status, 0, 2);
         body.Controls.Add(grid, 0, 3);
         body.Controls.Add(hint, 0, 4);
-        root.Controls.Add(AboutDialog.Actions(copy, close), 0, 1);
+        root.Controls.Add(AboutDialog.Actions(read, copy, close), 0, 1);
 
         void Column(string key, string caption, float weight)
         {
@@ -120,6 +124,20 @@ internal sealed class NetworkLinksDialog : Form
             if (Selected is { } row && SupportMail.Copy(this, row.Document + "\r\n" + row.Category + " · " + row.Target))
                 SetLiveText(summary, "Скопировано");
         };
+        read.Click += (_, _) =>
+        {
+            if (pending != null || Selected is not { } row || !CanRead(row)) return;
+            try
+            {
+                // The selected *local document*, never the path in the link.
+                RequestedModel = NetworkLinks.LocalPath(row.Document);
+                DialogResult = DialogResult.OK;
+            }
+            catch (Exception ex) when (ex is UserInputException or IOException or UnauthorizedAccessException)
+            {
+                SetLiveText(summary, "Локальная сборка недоступна. Проверьте файлы ещё раз.", true);
+            }
+        };
         close.Click += (_, _) => Close();
         FormClosing += (_, e) =>
         {
@@ -154,6 +172,7 @@ internal sealed class NetworkLinksDialog : Form
         using var request = pending = new CancellationTokenSource();
         SetLiveText(hint, Intro);
         close.Text = "Остановить";
+        read.Visible = false;
         files.Enabled = folder.Enabled = current.Enabled = grid.Enabled = query.Enabled = copy.Enabled = false;
         summary.Visible = false;
         meter.Start("Поиск документов…");
@@ -221,14 +240,21 @@ internal sealed class NetworkLinksDialog : Form
         Describe();
     }
 
+    private bool CanRead(NetworkLinks.Finding? row) => row?.PossibleAssemblyContext == true &&
+        (activeModel == null || string.Equals(activeModel, row.Document, StringComparison.OrdinalIgnoreCase));
+
     private void Describe()
     {
         if (pending != null) return;
         copy.Enabled = Selected != null;
+        read.Visible = CanRead(Selected);
         SetLiveText(hint, Selected?.Type switch
         {
             NetworkLinks.Kind.Layout => "Проверьте библиотеку оформления спецификации в КОМПАСе. Недоступный сетевой путь может замедлить открытие.",
             NetworkLinks.Kind.Image => "Проверьте ссылку на изображение. Если файл доступен, в КОМПАСе можно указать его новое расположение или встроить изображение в документ.",
+            NetworkLinks.Kind.External or NetworkLinks.Kind.FormerLocation when Selected?.PossibleAssemblyContext == true =>
+                CanRead(Selected) ? "При чтении с диска программа проверит контекст сборки и исправит подтверждённую ссылку во временной копии." :
+                "Проверьте контекст сборки в «Внешних ссылках» КОМПАСа. Этот путь может быть неактивен.",
             NetworkLinks.Kind.External when Selected?.ToAssembly == true =>
                 "Деталь ссылается на сборку. В КОМПАСе откройте «Файл → Информация о документе → Внешние ссылки». Сверьте сборку и исполнение на копии.",
             NetworkLinks.Kind.External => "В КОМПАСе откройте «Файл → Информация о документе → Внешние ссылки». Проверьте, используется ли этот путь. Доступность сервера не проверялась.",

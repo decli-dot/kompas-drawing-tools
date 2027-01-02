@@ -176,10 +176,11 @@ internal sealed class CuttingDxf
         Axis(0,arm);
     }
 
-    internal void Circle(double x, double y, double radius)
+    internal void Circle(double x, double y, double radius, bool chamfer=false)
     {
         if (!(radius > 0)) throw new UserInputException("Некорректный радиус окружности.");
-        Add(new Curve("CIRCLE", Cut, new[] { x, y, radius }), $"{Number(x)}/{Number(y)}/{Number(radius)}");
+        Add(new Curve("CIRCLE", chamfer ? Thin : Cut, new[] { x, y, radius },
+            role:chamfer ? Detail.Chamfer : Detail.None), $"{Number(x)}/{Number(y)}/{Number(radius)}");
     }
 
     // Four rational quadratic arcs are an exact affine image of a unit
@@ -406,7 +407,7 @@ internal sealed class CuttingDxf
         }
     }
 
-    internal CuttingDxf Route(IEnumerable<Curve> marking,IEnumerable<Curve> omit)
+    internal CuttingDxf Route(IEnumerable<Curve> marking,IEnumerable<Curve> omit,ISet<Curve>? seams=null)
     {
         var engraving=new HashSet<Curve>(marking);
         var removed=new HashSet<Curve>(omit);
@@ -415,12 +416,13 @@ internal sealed class CuttingDxf
         {
             if (removed.Contains(curve)) continue;
             var p=curve.Points;
+            bool chamfer=seams?.Contains(curve)==true;
             if (engraving.Contains(curve))
                 result.geometry.Add(new Curve(curve.Kind,Thin,p,curve.Weights,curve.Knots,Detail.Engraving,curve.EllipseArea));
             else if (curve.Style!=Cut) result.geometry.Add(curve);
-            else if (curve.Kind=="LINE") result.Line(p[0],p[1],p[2],p[3]);
-            else if (curve.Kind=="CIRCLE") result.Circle(p[0],p[1],p[2]);
-            else if (curve.Kind=="ARC") result.Arc(p[0],p[1],p[2],p[3],p[4],false);
+            else if (curve.Kind=="LINE") result.Line(p[0],p[1],p[2],p[3],chamfer);
+            else if (curve.Kind=="CIRCLE") result.Circle(p[0],p[1],p[2],chamfer);
+            else if (curve.Kind=="ARC") result.Arc(p[0],p[1],p[2],p[3],p[4],false,chamfer);
             else if (curve.Kind=="SPLINE") result.Spline(p,curve.Weights,curve.Knots,ellipseArea:curve.EllipseArea);
             else throw new UserInputException("Неизвестная кривая развёртки.");
         }

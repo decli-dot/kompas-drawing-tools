@@ -12,91 +12,6 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
-    private static void CheckExportSettings()
-    {
-        using var owner=TestWindow(700,650);
-        owner.Show();
-        using var timer=new System.Windows.Forms.Timer { Interval=20 };
-        bool accessible=false;
-        timer.Tick+=(_,_)=>
-        {
-            var dialog=Application.OpenForms.OfType<Form>().FirstOrDefault(f=>f.Text=="Настройки выгрузки");
-            if (dialog==null) return;
-            timer.Stop();
-            var button=dialog.Controls.OfType<CommandButton>().FirstOrDefault(b=>b.Text=="Имена файлов…");
-            accessible=dialog.AcceptButton is Button apply && dialog.CancelButton is Button cancel &&
-                apply.Right<=cancel.Left && button!=null && button.Visible && button.Enabled && dialog.ClientRectangle.Contains(button.Bounds) &&
-                !dialog.Controls.Cast<Control>().Any(c=>c!=button && c.Visible && c.Bounds.IntersectsWith(button.Bounds));
-            dialog.DialogResult=DialogResult.Cancel;
-        };
-        timer.Start();
-        ProductionDialog.Settings(owner,new ProductionOptions());
-        Check(accessible,"The file naming button must be fully visible and clear of the folder captions");
-        CheckNamingDialog(owner);
-        Console.WriteLine("PASS: file naming button, DXF aliases, preview, validation, reset and cancel.");
-    }
-
-    private static void CheckNamingDialog(Form owner)
-    {
-        ExportNaming Edit(ExportNaming current,bool cancel)
-        {
-            using var timer=new System.Windows.Forms.Timer { Interval=30 };
-            Exception? problem=null;
-            timer.Tick+=(_,_)=>
-            {
-                var dialog=Application.OpenForms.OfType<Form>().FirstOrDefault(f=>f.Text=="Имена файлов DXF, FRW и IGES");
-                if (dialog==null) return;
-                timer.Stop();
-                try
-                {
-                    var toggle=dialog.Controls.OfType<OptionCheck>().Single();
-                    var fields=Descendants(dialog).OfType<TextBox>().Where(t=>t.AccessibleName?.StartsWith("Сокращение для ")==true).ToArray();
-                    var sample=dialog.Controls.OfType<TextBox>().Single(t=>t.AccessibleName=="Примеры имён файлов");
-                    var apply=(Button)dialog.AcceptButton!;
-                    var back=(Button)dialog.CancelButton!;
-                    var reset=dialog.Controls.OfType<CommandButton>().Single(b=>b.Text=="По умолчанию");
-                    Check(fields.Length==3 && fields.All(f=>f.Enabled==current.ShortDxf) &&
-                        toggle.Checked==current.ShortDxf && apply.Right<=back.Left && reset.Right<=apply.Left &&
-                        sample.Bottom<apply.Top && dialog.Controls.Cast<Control>().Where(c=>c.Visible).All(c=>
-                            dialog.ClientRectangle.Contains(c.Bounds) && !dialog.Controls.Cast<Control>().Any(b=>
-                                b!=c && b.Visible && b.Bounds.IntersectsWith(c.Bounds))),
-                        "Naming dialog bounds, controls and enabled state");
-                    var stainless=fields.Single(t=>t.AccessibleName!.Contains("08Х18Н10"));
-                    if (cancel)
-                    {
-                        Check(stainless.Text=="inox" && sample.Text.Contains("inox"),"Saved alias on reopen");
-                        reset.PerformClick();
-                        Check(!toggle.Checked && !stainless.Enabled && stainless.Text=="нерж" &&
-                            sample.Text.Contains("08Х18Н10") && apply.Enabled,"Reset naming settings");
-                        back.PerformClick();
-                        return;
-                    }
-                    typeof(CheckBox).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic)!
-                        .Invoke(toggle,new object[]{EventArgs.Empty});
-                    Check(fields.All(f=>f.Enabled) && sample.Text.Contains("нерж") && sample.Text.Contains("черняга") &&
-                        sample.Text.Contains("чечевица") && sample.Lines.Last().Contains("Ст3") &&
-                        sample.Lines.Last().EndsWith(".igs"),"Live preview for three DXF classes and original IGES");
-                    stainless.Text=new string('А',500);
-                    Check(sample.ScrollBars==ScrollBars.Vertical,"Allow long previews to scroll");
-                    stainless.Text="каталог/имя";
-                    Check(!apply.Enabled && sample.TextLength==0,"Invalid alias may not introduce a path");
-                    stainless.Text="inox";
-                    Check(apply.Enabled && sample.Text.Contains("inox") && sample.ScrollBars==ScrollBars.None,
-                        "Recover valid preview without an idle scrollbar");
-                    apply.PerformClick();
-                }
-                catch (Exception ex) { problem=ex;dialog.DialogResult=DialogResult.Cancel; }
-            };
-            timer.Start();
-            var result=ProductionDialog.EditNaming(owner,current,new ProductionOptions());
-            if (problem!=null) throw problem;
-            return result;
-        }
-        var first=Edit(ExportNaming.Default,false);
-        Check(first.ShortDxf && first.Aliases.Stainless=="inox" && Edit(first,true)==first,
-            "Cancel discards draft aliases");
-    }
-
     private static void CheckMirrorReview(ComponentRow product, ComponentRow part)
     {
         var flat = new CuttingDxf();
@@ -168,6 +83,7 @@ internal static partial class Program
     private static void CheckProductionModel(string folder)
     {
         CheckExportSettings();
+        CheckReportPackage(folder);
         CheckStockPlan(folder);
         CheckFabrication(folder);
         CheckBlankReport(folder);
@@ -362,8 +278,9 @@ internal static partial class Program
         using var dialog = ProductionDialog.Comparison(version, changes, 1);
         dialog.Opacity = 0;
         dialog.Show();
-        var grid = dialog.Controls.OfType<WorkshopGrid>().Single();
-        var buttons = dialog.Controls.OfType<CommandButton>().OrderBy(button => button.Left).ToArray();
+        var grid = Descendants(dialog).OfType<WorkshopGrid>().Single();
+        var buttons = Descendants(dialog).OfType<CommandButton>().Where(b=>b.DialogResult!=DialogResult.None)
+            .OrderBy(button=>button.Left).ToArray();
         Check(grid.ReadOnly && !grid.EnableHeadersVisualStyles && grid.Rows.Count == changes.Count &&
             grid.ColumnHeadersDefaultCellStyle.SelectionBackColor == InterfaceStyle.Subtle &&
             grid.ColumnHeadersDefaultCellStyle.SelectionForeColor == InterfaceStyle.Ink &&
@@ -371,17 +288,23 @@ internal static partial class Program
             grid.Rows.Cast<DataGridViewRow>().All(row => row.Cells["type"].Value.Equals(changes[row.Index].Label)) &&
             buttons.Length == 3 && buttons[0].Enabled && buttons[0].DialogResult == DialogResult.Yes &&
             dialog.CancelButton == buttons[2] && dialog.AcceptButton == null &&
-            buttons.All(button => dialog.ClientRectangle.Contains(button.Bounds)),
+            buttons.All(button => button.Visible && button.Parent!.ClientRectangle.Contains(button.Bounds)),
             "Comparison grid, change types, buttons and safe default");
         grid.FirstDisplayedScrollingRowIndex = 116;
         Application.DoEvents();
         var row = grid.Rows[116];
         Check(row.Displayed && row.Height >= row.GetPreferredHeight(116, DataGridViewAutoSizeRowMode.AllCellsExceptHeader, true),
             "Long comparison details were clipped after scrolling");
+        var search=Descendants(dialog).OfType<TextBox>().Single();
+        search.Text="параметры выгрузки";
+        Check(grid.RowCount==1 && grid.Rows[0].Tag==changes[116] && dialog.AcceptButton==null &&
+            buttons[0].Enabled && buttons[1].Enabled && changes.Count==160,"Comparison search must only filter the view");
+        search.Clear();
+        Check(grid.RowCount==160,"Restoring comparison after search");
         buttons[2].PerformClick();
         Check(dialog.DialogResult == DialogResult.Cancel, "Closing the comparison must not export");
         using var empty = ProductionDialog.Comparison(version, new List<AssemblyVersion.Change>(), 0);
-        Check(!empty.Controls.OfType<CommandButton>().Single(b => b.DialogResult == DialogResult.Yes).Enabled,
+        Check(!Descendants(empty).OfType<CommandButton>().Single(b => b.DialogResult == DialogResult.Yes).Enabled,
             "Empty comparison offered to export changes");
         Console.WriteLine("PASS: Comparison layout, wrapped rows, readable labels and safe default");
     }
@@ -498,18 +421,14 @@ internal static partial class Program
         page.Display(data);
         var controls = Descendants(page).ToArray();
         var grid = controls.OfType<AssemblyGrid>().Single();
-        var path = controls.OfType<TextBox>().Single(t=>t.AccessibleName=="Папка выгрузки");
-        path.Text = folder;
+        SetExportDirectory(page,folder);
         controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Вид таблицы").SelectedIndex=1;
         var preview = controls.OfType<AssemblyPreview>().Single();
         DataGridViewRow Find(ComponentRow item) => grid.Rows.Cast<DataGridViewRow>().Single(r=>((ComponentNode)r.Tag).Item==item);
         void RunCommand(string caption, bool inMenu=false)
         {
             if (caption == "Проверить изделие") ClickAssemblyCommand(page,"inspect",caption);
-            else if (caption.StartsWith("Выгрузить всё",StringComparison.Ordinal))
-                ClickAssemblyCommand(page,"exportMenu",caption);
-            else if (inMenu) ClickAssemblyCommand(page,
-                caption.StartsWith("Отчёт",StringComparison.Ordinal) ? "reportsMenu" : "productionMenu",caption);
+            else if (inMenu) ClickAssemblyCommand(page,"productionMenu",caption);
             else controls.OfType<CommandButton>().Single(c=>c.Text==caption).PerformClick();
             Check(page.Busy,"Did not start "+caption);
             var watch = Stopwatch.StartNew();
@@ -554,44 +473,45 @@ internal static partial class Program
         {
             Find(sheet).Cells["angles"].Value=true;
             Find(sheet).Cells["marking"].Value=true;
-            path.Text=Path.Combine(folder,"layout-only");
+            SetExportDirectory(page,Path.Combine(folder,"layout-only"));
             RunCommand("Раскрой листов · DXF · выбрано 2",true);
-            Check(Directory.GetFiles(path.Text,"*",SearchOption.AllDirectories).Length==1 &&
-                Directory.GetFiles(Path.Combine(path.Text,"Раскрой DXF (выбор)"),"*.dxf").Length==1,
+            Check(Directory.GetFiles(page.ExportFolder,"*",SearchOption.AllDirectories).Length==1 &&
+                Directory.GetFiles(Path.Combine(page.ExportFolder,"Раскрой DXF (выбор)"),"*.dxf").Length==1,
                 "Separate layout command must include only selected sheets");
-            path.Text=Path.Combine(folder,"selected");
+            SetExportDirectory(page,Path.Combine(folder,"selected"));
             settings.SheetDxf=true;
             settings.Levels = new[]{2,1,3};
-            settings.Workbook=settings.Report=settings.Cards=true;
-            RunCommand("Выгрузить выбранное (2)");
-            Check(Directory.GetFiles(path.Text,"*.xlsx").Length==1 && Directory.GetFiles(path.Text,"*.pdf",SearchOption.AllDirectories).Length==2 &&
-                Directory.GetFiles(settings.Folder(path.Text,sheet),"*.dxf").Length==1 &&
-                Directory.GetFiles(Path.Combine(path.Text,"Раскрой DXF (выбор)"),"*.dxf").Length==1 &&
-                Directory.GetFiles(settings.Folder(path.Text,tube),"*.igs").Length==1 &&
-                AssemblyVersion.Latest(path.Text)==null,"Selected export and production documents");
-            Console.WriteLine("PASS: selected output, automatic documents, no partial snapshot.");
+            RunExport(page,2);
+            Check(!Directory.EnumerateFiles(page.ExportFolder,"*.xlsx",SearchOption.AllDirectories).Any() &&
+                !Directory.EnumerateFiles(page.ExportFolder,"*.pdf",SearchOption.AllDirectories).Any() &&
+                Directory.GetFiles(settings.Folder(page.ExportFolder,sheet),"*.dxf").Length==1 &&
+                Directory.GetFiles(Path.Combine(page.ExportFolder,"Раскрой DXF (выбор)"),"*.dxf").Length==1 &&
+                Directory.GetFiles(settings.Folder(page.ExportFolder,tube),"*.igs").Length==1 &&
+                AssemblyVersion.Latest(page.ExportFolder)==null,"Selected export without reports");
+            Console.WriteLine("PASS: selected output without reports or partial snapshot.");
             Find(sheet).Cells["angles"].Value=false;
             Find(sheet).Cells["marking"].Value=false;
-            path.Text = Path.Combine(folder,"standalone");
+            SetExportDirectory(page,Path.Combine(folder,"standalone"));
             settings.UseCutouts=true;
-            RunCommand("Отчёт ПДО · Excel · всё изделие",true);
-            Check(File.Exists(Path.Combine(path.Text,"Отчёт ПДО.xlsx")) &&
-                Directory.GetFiles(path.Text,"*",SearchOption.AllDirectories).Length==1 &&
+            RunSingleReport(page,ReportKind.Pdo);
+            Check(File.Exists(Path.Combine(page.ExportFolder,ExportFiles.ProductName(data.Product)+" — Отчёт ПДО.xlsx")) &&
+                Directory.GetFiles(page.ExportFolder,"*",SearchOption.AllDirectories).Length==1 &&
                 controls.Any(c=>c.Text.StartsWith("На изделие · листов",StringComparison.Ordinal) && c.Text.Contains("в вырезах")),
                 "Full standalone report with a partial selection");
-            path.Text = Path.Combine(folder,"blank-report");
-            RunCommand("Отчёт по заготовкам · Excel · всё изделие",true);
-            Check(File.Exists(Path.Combine(path.Text,"Отчёт по заготовкам.xlsx")) &&
-                Directory.GetFiles(path.Text,"*",SearchOption.AllDirectories).Length==1 &&
+            SetExportDirectory(page,Path.Combine(folder,"blank-report"));
+            RunSingleReport(page,ReportKind.Blanks);
+            Check(File.Exists(Path.Combine(page.ExportFolder,ExportFiles.ProductName(data.Product)+" — Отчёт по заготовкам.xlsx")) &&
+                Directory.GetFiles(page.ExportFolder,"*",SearchOption.AllDirectories).Length==1 &&
                 controls.Any(c=>c.Text.Contains("штук "+data.Rows.Where(r=>r.IsItem).Sum(r=>r.Quantity)+" · без расчёта массы")),
                 "The blank report must cover the product even with two rows selected");
         }
         settings.SheetDxf=settings.UseCutouts=true;
-        path.Text = Path.Combine(folder,"full");
-        settings.Workbook=settings.Report=settings.Cards=settings.Versions=false;
+        SetExportDirectory(page,Path.Combine(folder,"full"));
+        Find(sheet).Cells[0].Value=false;
+        Find(tube).Cells[0].Value=false;
         settings.Levels = new[]{0,0,0};
         controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="Единицы раздела Материалы").SelectedIndex=1;
-        RunCommand($"Выгрузить всё ({data.Rows.Count(r=>r.CanDxf || r.CanIges)})");
+        RunExport(page);
         timer.Restart();
         while (!preview.Ready && timer.Elapsed.TotalSeconds < 12) { Application.DoEvents(); Thread.Sleep(15); }
         using (var screenshot = new Bitmap(page.Width,page.Height))
@@ -599,13 +519,13 @@ internal static partial class Program
             page.DrawToBitmap(screenshot,page.ClientRectangle);
             screenshot.Save(Path.Combine(Path.GetDirectoryName(folder)!,"pdo.png"));
         }
-        int sheetCount=Directory.GetFiles(Path.Combine(path.Text,"Раскрой DXF"),"*.dxf").Length;
-        Check(File.Exists(Path.Combine(path.Text,"Отчёт ПДО.xlsx")) &&
-            Directory.GetFiles(path.Text,"*.dxf").Length==data.Rows.Count(r=>r.CanDxf) &&
+        int sheetCount=Directory.GetFiles(Path.Combine(page.ExportFolder,"Раскрой DXF"),"*.dxf").Length;
+        Check(!Directory.EnumerateFiles(page.ExportFolder,"*.xlsx",SearchOption.AllDirectories).Any() &&
+            Directory.GetFiles(page.ExportFolder,"*.dxf").Length==data.Rows.Count(r=>r.CanDxf) &&
             sheetCount>0 &&
             controls.Any(c=>c.Text.StartsWith($"На изделие · листов {sheetCount} ·",StringComparison.Ordinal) &&
                 c.Text.Contains("в вырезах") && c.Text.Contains("DXF раскроя "+sheetCount)),
-            "Missing default stock workbook or full export summary");
-        Console.WriteLine("PASS: automatic product report, volume units and summary after full export.");
+            "Unexpected workbook or missing full export summary");
+        Console.WriteLine("PASS: summary and layout after full export without automatic reports.");
     }
 }

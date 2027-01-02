@@ -84,18 +84,17 @@ internal sealed class BuilderFilterEditor : Form
         var remove = new CommandButton("Удалить строку", Glyph.Delete, CommandStyle.Quiet) { Anchor = AnchorStyles.Right };
         toolbar.Controls.Add(remove, 1, 0);
         grid.Controls.Add(toolbar, 0, 5);
-        var values = new DataGridView
-        {
-            AccessibleName = "Значения фильтра", Dock = DockStyle.Fill, Margin = Padding.Empty, BackgroundColor = Surface,
-            BorderStyle = BorderStyle.FixedSingle, GridColor = Border, RowHeadersWidth = 30, AllowUserToResizeRows = false,
-            EditMode = DataGridViewEditMode.EditOnEnter, ColumnHeadersVisible = true, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            ColumnHeadersHeight = 28, EnableHeadersVisualStyles = false,
-            ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Subtle, ForeColor = Ink, Font = Strong },
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-            DefaultCellStyle = new DataGridViewCellStyle { BackColor = Input, ForeColor = Ink, SelectionBackColor = Selection,
-                SelectionForeColor = SelectionInk, Padding = new Padding(5, 0, 5, 0) }
-        };
-        values.RowTemplate.Height = 60;
+        var values = DialogLayout.Table(this, "Значения фильтра", wrap: true);
+        values.ReadOnly = false;
+        values.AllowUserToAddRows = values.AllowUserToDeleteRows = true;
+        values.RowHeadersVisible = true;
+        values.RowHeadersWidth = values.Dp(28);
+        values.RowHeadersDefaultCellStyle = values.ColumnHeadersDefaultCellStyle.Clone();
+        values.RowHeadersDefaultCellStyle.Padding = Padding.Empty;
+        values.SelectionMode = DataGridViewSelectionMode.RowHeaderSelect;
+        values.EditMode = DataGridViewEditMode.EditOnEnter;
+        values.DefaultCellStyle.BackColor = Input;
+        values.DefaultCellStyle.Padding = new Padding(values.Dp(5),0,values.Dp(5),0);
         values.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Вариант в списке", SortMode = DataGridViewColumnSortMode.NotSortable });
         values.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Текст для подстановки", SortMode = DataGridViewColumnSortMode.NotSortable });
         // Bind a scalar key. A DataGridView combo otherwise returns its formatted
@@ -115,9 +114,9 @@ internal sealed class BuilderFilterEditor : Form
             });
         }
         values.Columns[0].FillWeight = 150;
-        values.Columns[1].FillWeight = 87;
+        values.Columns[1].FillWeight = 125;
         AddConditionColumn("Показывать вариант", "Всегда");
-        AddConditionColumn("Или при условии", "Без второго условия");
+        AddConditionColumn("Или при условии", "Не задано");
         foreach (DataGridViewColumn column in values.Columns)
             column.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
         int Option(Condition? term) => term == null ? 0 :
@@ -131,6 +130,7 @@ internal sealed class BuilderFilterEditor : Form
             var row = values.CurrentRow;
             if (row != null && !row.IsNewRow) values.Rows.Remove(row);
         };
+        values.SizeContent();
         grid.Controls.Add(values, 0, 6);
         var hint = Caption("", Small, Muted);
         grid.Controls.Add(hint, 0, 7);
@@ -181,7 +181,7 @@ internal sealed class BuilderFilterEditor : Form
                 }
             }
             try { book.Validate(); DialogResult = DialogResult.OK; }
-            catch (UserInputException ex) { ContentDialog.Inform(this, "Проверьте фильтр", ex.Message); }
+            catch (UserInputException ex) { ContentDialog.Fail(this, "Проверьте фильтр", ex); }
         };
     }
 }

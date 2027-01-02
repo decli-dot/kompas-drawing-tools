@@ -173,6 +173,24 @@ internal static partial class Program
                 Console.WriteLine(mode);
                 string result = cad.ProcessPackage(job, token);
                 Console.WriteLine(result);
+                if (mode == PackageMode.Replace)
+                {
+                    Check(job.UpdatedParents==1 && original.GetBool("Changed"),"Parent was not updated in memory");
+                    using var current=assembly.RequireObject("TopPart");
+                    using var refreshed=current.RequireObject("Parts");
+                    var links=new List<string>();
+                    for (int j=0; j<refreshed.GetInt("Count"); j++)
+                    {
+                        using var child=refreshed.RequireObject("Part",j);
+                        using var typed=child.QueryInterface(partId);
+                        links.Add(typed.Get<string>("FileName"));
+                    }
+                    Check(links.Count==parts.Count+2 && links.Count(path=>AssemblyPackage.Paths.Equals(path,job.Map[parts[0]]))==3 &&
+                        !links.Contains(parts[0],AssemblyPackage.Paths) && links.Contains(job.Map[parts[1]],AssemblyPackage.Paths) &&
+                        parts.Skip(2).All(path=>links.Contains(path,AssemblyPackage.Paths)),
+                        "Expected all repeated occurrences and only the requested links to change");
+                    Console.WriteLine("PASS: repeated file replacement and unchanged neighbours.");
+                }
                 if (mode == PackageMode.Pdf)
                 {
                     Check(result.Contains("Листов в альбоме · 3") && Directory.GetFiles(job.DirectoryName,"*.pdf").Length == 3,
@@ -268,6 +286,7 @@ internal static partial class Program
                 try { Test(PackageMode.Previous, plan, v); }
                 catch (Exception ex) { downgrade = ex; Console.WriteLine(ex.Message); }
             var edit = new DesignationPlan(data,plan.Template,true);
+            edit.Items.Single(i => i.Source.FileName == parts[0]).Manual = "УЧ.498";
             edit.Items.Single(i => i.Source.FileName == parts[1]).Manual = "УЧ.499";
             Test(PackageMode.Replace, edit);
             original.Call("Close",0);

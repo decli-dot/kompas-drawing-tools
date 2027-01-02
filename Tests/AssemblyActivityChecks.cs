@@ -18,7 +18,8 @@ internal static partial class Program
         var grid=PageField<AssemblyGrid>(page,"table");
         var meter=PageField<OperationMeter>(page,"activity");
         var picker=PageField<AssemblySourcePicker>(page,"sourcePicker");
-        var button=PageField<CommandButton>(page,"exportAll");
+        var more=PageField<CommandButton>(page,"otherActions");
+        var button=PageField<CommandButton>(page,"export");
         form.Show();
         form.ClientSize=new Size(grid.HeaderPixels(490),grid.HeaderPixels(540));
         void Wait()
@@ -28,6 +29,7 @@ internal static partial class Program
             Check(!page.Busy && !meter.Running && !meter.Visible,"Meter outlived the operation");
         }
         using var gate=new ManualResetEventSlim();
+        var extra=OpenAssemblyActions(page,"otherActions");
         page.ReadComposition("Тест","Открытие…",token=>{
             gate.Wait(5000,token);
             token.ThrowIfCancellationRequested();
@@ -36,7 +38,7 @@ internal static partial class Program
         try
         {
             Application.DoEvents();
-            Check(page.Busy && !picker.Enabled && meter.Visible && meter.Running && meter.Percent==null && button.Enabled &&
+            Check(page.Busy && !picker.Enabled && !more.Enabled && !extra.Visible && meter.Visible && meter.Running && meter.Percent==null && button.Enabled &&
                 meter.Width>grid.HeaderPixels(210) && meter.Height>=grid.HeaderPixels(40),"Unknown-duration read on a narrow display");
             meter.Report("Развёртки",3,12);
             Check(meter.Percent==25 && meter.Counter=="3 / 12","Progress must count completed parts");
@@ -48,11 +50,11 @@ internal static partial class Program
         }
         finally { gate.Set(); }
         Wait();
-        Check(picker.Visible && picker.Enabled && PageField<Label>(page,"status").Text.Contains("отменено"),
+        Check(picker.Visible && picker.Enabled && more.Visible && more.Enabled && PageField<Label>(page,"status").Text.Contains("отменено"),
             "After cancellation offer a new source and keep the status visible");
         page.ReadComposition("Тест","Чтение…",_=>throw new UserInputException("Контрольная ошибка"));
         Wait();
-        Check(picker.Visible && picker.Enabled && PageField<Label>(page,"status").Text=="Контрольная ошибка",
+        Check(picker.Visible && picker.Enabled && more.Visible && more.Enabled && PageField<Label>(page,"status").Text=="Контрольная ошибка",
             "After failure offer a new source and keep the error visible");
         var tree=new AssemblyComposition();
         tree.Add(new ComponentRow {Kind=ComponentKind.Product,Name="Пример"});

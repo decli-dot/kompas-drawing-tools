@@ -13,6 +13,7 @@ internal sealed class CadActivity
     private long started;
     private readonly long queued = Stopwatch.GetTimestamp();
     private volatile bool entered;
+    internal AssemblyWorker? Worker { get; set; }
 
     internal readonly struct Scope : IDisposable
     {
@@ -80,6 +81,8 @@ internal sealed class CadActivity
 
     internal Notice? Describe(bool cancelling, long now)
     {
+        if (Worker?.ClosingText(now) is string stage)
+            return cancelling ? new Notice("Остановка",stage) : new Notice(stage,null);
         long start = Volatile.Read(ref started);
         string? member = Volatile.Read(ref name);
         if (!entered) { member = "Queued"; start = queued; }

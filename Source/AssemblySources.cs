@@ -24,7 +24,7 @@ internal sealed class AssemblyChangeApproval
 internal sealed partial class AssemblyComposition
 {
     internal bool MatchesDocument(ComDispatch doc) => Reference == doc.GetInt("Reference") &&
-        string.Equals(Product.FileName, doc.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase);
+        string.Equals(Complete.ReaderPath ?? Product.FileName, doc.Get<string>("PathName"), StringComparison.OrdinalIgnoreCase);
 
     internal string SourceNotice { get; private set; } = "";
     internal string SourceDetails { get; private set; } = "";
@@ -37,6 +37,8 @@ internal sealed partial class AssemblyComposition
         string.Equals(row.FileName, Product.FileName, StringComparison.OrdinalIgnoreCase);
     internal bool CanIgnoreAssemblyChanges => !Complete.FromDisk && Complete.changes.Files.Count != 0 &&
         Complete.Product.FileName.Length != 0;
+
+    internal int ChangedFileCount => Complete.changes.Files.Count;
 
     internal string SourceChoiceText()
     {
@@ -200,6 +202,7 @@ internal sealed partial class KompasAssembly
         if (data.Complete.FromDisk != (savedSource!=null) || savedSource!=null &&
             (application.GetBool("Visible") || !doc.IsSameObject(savedSource) || !doc.GetBool("ReadOnly")))
             throw new AssemblySourceException("Сеанс сохранённой сборки изменился. Заново прочитайте её с диска.");
+        savedCopy?.CheckSources(token, allFiles);
         // A saved edit no longer has Changed set. Check all file stamps for
         // reports and layouts, and before each export from an isolated reader.
         if (allFiles || data.Complete.FromDisk || data.IgnoringAssemblyChanges)
@@ -208,7 +211,13 @@ internal sealed partial class KompasAssembly
                 token.ThrowIfCancellationRequested();
                 if ((allFiles || data.Complete.FromDisk || row.ChangeApproved) &&
                     row.FileTime!=default && row.Kind is ComponentKind.Part or ComponentKind.Assembly)
-                    CheckSource(null,row);
+                {
+                    // The mirror checked every physical file above. Reuse that
+                    // result only for the exact timestamp seen by this row.
+                    if (savedCopy == null) CheckSource(null, row);
+                    else if (!savedCopy.HasStamp(row.FileName, row.FileTime))
+                        throw new AssemblySourceException("Компонент изменился. Заново прочитайте сборку с диска.");
+                }
             }
         if (data.Product.FileTime == default || !File.Exists(data.Product.FileName) ||
             File.GetLastWriteTimeUtc(data.Product.FileName) != data.Product.FileTime)

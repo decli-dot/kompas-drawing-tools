@@ -81,6 +81,121 @@ internal static partial class Program
             "Retain the exact circular arc on the chamfer layer");
     }
 
+    private static void CheckSheetProjectionEvidence()
+    {
+        // The same two circles describe either a real annulus or the rim
+        // of a double bevel. Never decide which from the radii alone.
+        var disk=new CuttingDxf();
+        disk.Circle(0,0,44);
+        disk.Circle(0,0,43);
+        bool Rim(double x,double y,double u,double v) =>
+            Math.Abs(Math.Sqrt(x*x+y*y)-43)<.01 && Math.Abs(Math.Sqrt(u*u+v*v)-43)<.01;
+        Check(KompasAssembly.CheckClosedChamfers(disk,Rim,()=>1)==disk &&
+            KompasAssembly.CheckClosedChamfers(disk,(x,y,u,v)=>false,()=>1)==disk,
+            "Preserve a real through opening and the circular cut");
+        var bevel=KompasAssembly.CheckClosedChamfers(disk,Rim,()=>0);
+        Check(bevel.HasChamferLines && bevel.Geometry.Count(c=>c.Style==CuttingDxf.Cut)==1 &&
+            bevel.Geometry.Single(c=>c.Chamfer).Kind=="CIRCLE" &&
+            Math.Abs(FlatArea.Measure(bevel)!.Value*1e6-Math.PI*44*44)<1e-6 &&
+            !disk.HasChamferLines,"A confirmed rim is a thin circle, not a second cut");
+        disk.Circle(0,0,11);
+        var ring=KompasAssembly.CheckClosedChamfers(disk,Rim,()=>1);
+        Check(ring.CutIssue=="" && ring.Geometry.Where(c=>c.Style==CuttingDxf.Cut)
+            .Select(c=>c.Points[2]).SequenceEqual(new[]{44d,11d}),"Keep the true central opening");
+        ring.HideChamferLines();
+        Check(ring.HasChamferLines && ring.Geometry.Count==2 && ring.Closed && ring.CutIssue=="",
+            "Hiding the rim changes only the annotation");
+        bool Stopped(int? count)
+        {
+            try { KompasAssembly.CheckClosedChamfers(disk,Rim,()=>count); return false; }
+            catch (UserInputException e) { return e.Message.Contains("фаску"); }
+        }
+        Check(Stopped(null) && Stopped(0),"An unverifiable opening count must block the blank");
+        bool Blocked(CuttingDxf stock,Func<double,double,double,double,bool> probe,int holes)
+        {
+            try { KompasAssembly.CheckClosedChamfers(stock,probe,()=>holes); return false; }
+            catch (UserInputException e) { return e.Message.Contains("фаску"); }
+        }
+        foreach (int side in new[]{1,-1})
+            Check(Blocked(disk,(x,y,u,v)=>side*x>0 && Rim(x,y,u,v),1),
+                "A partial rim on either side of a circle must not become a through cut");
+        Check(Blocked(disk,(x,y,u,v)=>false,1),
+            "Missing every rim probe cannot turn an extra ring into a through opening");
+        Check(KompasAssembly.CheckClosedChamfers(disk,(x,y,u,v)=>throw new Exception("Unexpected probing"),
+            ()=>2)==disk,"Verified through holes do not require face picking");
+
+        var oval=new CuttingDxf();
+        foreach (var r in new[]{18d,17d})
+        {
+            oval.Line(0,-r,50,-r);
+            oval.Arc(50,0,r,270,90,false);
+            oval.Line(50,r,0,r);
+            oval.Arc(0,0,r,90,270,false);
+        }
+        bool Inside(double x,double y)
+        {
+            double dx=x<0 ? -x : x>50 ? x-50 : 0;
+            return dx*dx+y*y<18*18;
+        }
+        foreach (int side in new[]{1,-1})
+            Check(Blocked(oval,(x,y,u,v)=>side*y>16.9 && x>1 && x<49,0),
+                "An incomplete rim cannot depend on the first edge of the oval");
+        Check(Blocked(oval,(x,y,u,v)=>false,0),"An extra oval must be explained by material, not its outline");
+        var pending=KompasAssembly.CheckClosedChamfers(oval,(x,y,u,v)=>false,()=>0,checkFormingsNext:true);
+        Check(pending==oval && KompasAssembly.CheckFormingContours(pending,0,(x,y,u,v)=>Inside(x,y)&&Inside(u,v))
+            .Geometry.Count==4,"A confirmed closed forming uses its own contour test");
+        var outline=KompasAssembly.CheckClosedChamfers(oval,(x,y,u,v)=>Inside(x,y)&&Inside(u,v),()=>0);
+        Check(outline.Geometry.Count(c=>c.Chamfer)==4 && outline.Geometry.Count(c=>c.Style==CuttingDxf.Cut)==4 &&
+            outline.Geometry.Count(c=>c.Chamfer && c.Kind=="ARC")==2 &&
+            Math.Abs(FlatArea.Measure(outline)!.Value*1e6-(50*36+Math.PI*18*18))<1e-6,
+            "Joined straight and circular rims form one complete thin path");
+
+        PlateBlank.Plane Side(double area,double x)=>new(area,
+            new[]{0d,1,0,0, 0,0,1,0, 1,0,0,0, x,0,0,1});
+        PlateBlank.Plane Skin(double area,double z)=>new(area,
+            new[]{1d,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,z,1});
+        var planes=new[]{Side(150,-15),Side(150,-12),Side(150,12),Side(150,15),Skin(91,6),Skin(91,9)};
+        Check(KompasAssembly.SheetSkin(planes,3)==4 && KompasAssembly.SheetSkin(planes,2)==-1 &&
+            KompasAssembly.SheetSkin(planes,double.NaN)==-1,"A parallel internal slot is not the stock gauge");
+        var square=new[]{Side(100,0),Side(100,3),Skin(100,0),Skin(100,3)};
+        Check(KompasAssembly.SheetSkin(planes,3,unique:true)==4 &&
+            KompasAssembly.SheetSkin(square,3,unique:true)==-1,
+            "A missing saved view requires exactly one possible sheet normal");
+        Check(KompasAssembly.SameSheetArea(9200,9200.00002) &&
+            !KompasAssembly.SameSheetArea(105,9200) && !KompasAssembly.SameSheetArea(0,0),
+            "The cut must match the unfolded solid");
+        var inputs=new FlatParameters { Faces=new[]{(false,44d),(true,54d)} };
+        Check(inputs.MatchesFaces(new[]{(false,44d),(true,54.000001)}) &&
+            !inputs.MatchesFaces(new[]{(false,44d)}) && !inputs.MatchesFaces(new[]{(true,44d),(true,54d)}) &&
+            !inputs.MatchesFaces(new[]{(false,45d),(true,53d)}),"Same total area is insufficient");
+
+        var sheet=new ComponentRow { Kind=ComponentKind.Part,Sheet=true,Occurrence=new PartOccurrence("",false),
+            Material="Лист 3;Ст3",Amount=new MaterialAmount(null,.000003),ModelThickness=3 };
+        Check(sheet.HasSheetVolume,"Check volume for inserted sheet");
+        foreach (var change in new Action<ComponentRow>[] { r=>r.Occurrence=null,r=>r.Sheet=false,r=>r.HasBodies=true,
+            r=>r.Kind=ComponentKind.Body,r=>r.RolledShell=true,r=>r.Amount=default,r=>r.HasLouvers=true })
+        {
+            var alternate=sheet.ForBranch(1);
+            change(alternate);
+            Check(!alternate.HasSheetVolume,"Unrelated model in sheet comparison");
+        }
+        var group=new AssemblyComposition();
+        var entry=group.Add(sheet.ForBranch(1)).Item;
+        group.Add(sheet.ForBranch(1));
+        Check(entry.Quantity==2 && entry.Problem.Length==0 && entry.CanDxf,"Identical sheet occurrences share the blank");
+        var different=sheet.ForBranch(1);
+        different.Amount=new MaterialAmount(null,.000002);
+        var updated=new AssemblyComposition();
+        updated.Add(different.ForBranch(2));
+        bool changed=false;
+        try { group.CheckCurrent(updated); } catch (UserInputException) { changed=true; }
+        Check(changed,"A changed occurrence must invalidate the previous cut");
+        group.Add(different);
+        Check(entry.Quantity==3 && entry.Problem.Contains("объём") && !entry.CanDxf,
+            "Do not multiply one DXF across two different insertion volumes");
+        Console.WriteLine("PASS: projection orientation, insertion, closed chamfer rims and genuine through cuts.");
+    }
+
     private static void CheckBendEdges()
     {
         // The local X axis of this view points against model X. Its origin
@@ -369,6 +484,7 @@ internal static partial class Program
     {
         CheckEllipseArcs();
         CheckChamferProjection();
+        CheckSheetProjectionEvidence();
         CheckBendEdges();
         CheckUnfoldBoundary();
         CheckFlatParameters();
@@ -697,9 +813,14 @@ internal static partial class Program
                 string path=Path.Combine(folder,$"stock-{reverse}-{volume}.xlsx");
                 StockWorkbook.Write(path,batch,default);
                 using var file=new ZipArchive(File.OpenRead(path),ZipArchiveMode.Read);
-                using var page=file.GetEntry("xl/worksheets/sheet3.xml")!.Open();
+                using var page=file.GetEntry(reverse ? "xl/worksheets/sheet1.xml" : "xl/worksheets/sheet3.xml")!.Open();
                 XNamespace ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-                var cells=XDocument.Load(page).Descendants(ns+"row").Single(r=>r.Value.Contains("Шланг"))
+                var sheet=XDocument.Load(page);
+                Check(!sheet.Root!.Value.Contains("нет позиций") && !sheet.Root.Value.Contains("Стандартные изделия") &&
+                    !sheet.Root.Value.Contains("Прочие изделия") && (!reverse || file.GetEntry("xl/worksheets/sheet2.xml")==null &&
+                    sheet.Root.Value.Contains(ReportFile.Caption(ReportKind.Material))),
+                    "The material bill needs only the populated material sheet");
+                var cells=sheet.Descendants(ns+"row").Single(r=>r.Value.Contains("Шланг"))
                     .Elements(ns+"c").ToDictionary(c=>((string)c.Attribute("r")!)[0]);
                 Check(cells['C'].Value=="м" && double.Parse(cells['D'].Value,CultureInfo.InvariantCulture)==2,
                     "Hose length must be numeric, aggregated and independent of the default material unit");

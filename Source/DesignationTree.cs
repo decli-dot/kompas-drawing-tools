@@ -11,7 +11,7 @@ namespace KompasDrawingTools;
 internal sealed class DesignationTree : WorkshopGrid
 {
     private readonly HashSet<ComponentNode> collapsed = new();
-    private readonly ContextMenuStrip commands = new();
+    private readonly ContextMenuStrip commands = new WorkshopMenu();
     private DesignationPlan? draft;
     private bool filling;
     private bool compact;

@@ -86,6 +86,13 @@ internal static partial class Program
             !PrivateKompas.CanOwn(1,false,true,0) && !PrivateKompas.CanOwn(1,false,false,1) &&
             PrivateKompas.CanOwn(1,false,false,0),"Only new, empty and hidden instances can be owned");
         Console.WriteLine("PASS: skip hidden COM servers on startup and protect existing or interactive editors.");
+        int requests=0,fallbacks=0;
+        PrivateKompas.RequestExit(()=>requests++,()=>fallbacks++);
+        Check(requests==1 && fallbacks==0,"Do not query the closing server after a successful Quit");
+        PrivateKompas.RequestExit(()=>throw new COMException("Gone",unchecked((int)0x80010108)),()=>fallbacks++);
+        Check(fallbacks==0,"Do not query an already disconnected editor");
+        PrivateKompas.RequestExit(()=>throw new COMException("Failed",unchecked((int)0x80004005)),()=>fallbacks++);
+        Check(fallbacks==1,"Keep the guarded window fallback for a failed Quit");
         var slots = new DocumentSlots();
         using (var editor = ComDispatch.FromRuntimeObject(slots))
         {

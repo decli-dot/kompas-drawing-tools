@@ -14,10 +14,12 @@ internal sealed class ManualStockDialog : Form
     private readonly TextBox diameter=new(), wall=new(), length=new();
     private readonly Label model=Caption("",Strong), hint=Caption("",Body), status=Caption("",Small);
     private readonly CommandButton apply=new("Применить",style:CommandStyle.Accent);
+    private readonly Label material=Caption("",Small,Muted);
     private readonly ToolTip tips=new();
     private readonly TableLayoutPanel sizes=Grid(3,2);
     private readonly ComponentRow[] rows;
     private bool filling;
+    private int dimensionCount=-1;
     private readonly Dictionary<ComponentRow,(int Mode,string Length,string Diameter,string Wall)> drafts=new();
     internal ComponentRow Item { get; private set; }=null!;
     internal ManualStock? Selection { get; private set; }
@@ -25,19 +27,19 @@ internal sealed class ManualStockDialog : Form
     internal ManualStockDialog(ComponentRow[] choices,ComponentRow? current)
     {
         rows=choices;
-        Configure(this,"Выбрать заготовку",new Size(624,442),new Size(490,470));
+        Configure(this,"Выбрать заготовку",new Size(624,492),new Size(490,524));
         StartPosition=FormStartPosition.CenterParent;
         ShowInTaskbar=false;
-        var grid=Grid(1,2);
-        Rows(grid,0,64);
-        Controls.Add(grid);
-        var body=Grid(1,8);
-        body.Padding=new Padding(18,10,18,6);
-        Rows(body,24,34,56,24,34,70,0,54);
-        grid.Controls.Add(body,0,0);
+        MinimizeBox=false;
+        var body=DialogLayout.Body(24,34,84,26,34,0,0,46);
+        body.RowStyles[5].SizeType=SizeType.AutoSize;
+        sizes.AutoSize=true;
+        sizes.AutoSizeMode=AutoSizeMode.GrowAndShrink;
         body.Controls.Add(Caption("Позиция в составе",Small,Muted),0,0);
         body.Controls.Add(new InputField(positions,"Позиция в составе") { TabIndex=0 },0,1);
-        body.Controls.Add(model,0,2);
+        var card=DialogLayout.Card(Symbol.Details,model,material);
+        card.Margin=new Padding(0,12,0,4);
+        body.Controls.Add(card,0,2);
         body.Controls.Add(Caption("Вид заготовки",Small,Muted),0,3);
         body.Controls.Add(new InputField(kinds,"Вид заготовки") { TabIndex=1 },0,4);
 
@@ -58,12 +60,7 @@ internal sealed class ManualStockDialog : Form
         body.Controls.Add(sizes,0,5);
         body.Controls.Add(hint,0,6);
         body.Controls.Add(status,0,7);
-        var cancel=new CommandButton("Отмена") { DialogResult=DialogResult.Cancel };
-        var actions=AboutDialog.Actions(apply,cancel);
-        actions.TabIndex=3;
-        grid.Controls.Add(actions,0,1);
-        AcceptButton=apply;
-        CancelButton=cancel;
+        DialogLayout.Editor(this,body,apply);
         apply.Click+=(_,_)=>Confirm();
         positions.SelectedIndexChanged+=(_,_)=>LoadPosition();
         kinds.SelectedIndexChanged+=(_,_)=>UpdateChoice();
@@ -83,7 +80,9 @@ internal sealed class ManualStockDialog : Form
         model.Text=ManualStock.ReadyOnly(Item) ? Item.StockReason :
             Item.Turned?.Limits ?? (Item.Seal?.Measurements is { Length:>0 } measures
             ? measures : "Уплотнительный профиль · длина в модели не задана");
-        tips.SetToolTip(model,model.Text+Environment.NewLine+Item.FullMaterial);
+        material.Text=string.IsNullOrWhiteSpace(Item.FullMaterial) ? "Материал не указан" : Item.FullMaterial;
+        tips.SetToolTip(model,model.Text);
+        tips.SetToolTip(material,material.Text);
         modes.Clear();
         kinds.Items.Clear();
         void Add(BlankKind kind,string text) { modes.Add(kind); kinds.Items.Add(text); }
@@ -114,6 +113,25 @@ internal sealed class ManualStockDialog : Form
         length.Enabled=kind is BlankKind.RoundBar or BlankKind.RoundTube or BlankKind.SealProfile;
         diameter.Enabled=kind is BlankKind.RoundBar or BlankKind.RoundTube;
         wall.Enabled=kind==BlankKind.RoundTube;
+        int count=wall.Enabled ? 3 : diameter.Enabled ? 2 : length.Enabled ? 1 : 0;
+        if (dimensionCount!=count)
+        {
+            dimensionCount=count;
+            sizes.SuspendLayout();
+            for (int i=0;i<3;i++)
+            {
+                sizes.ColumnStyles[i].SizeType=i<count ? SizeType.Percent : SizeType.Absolute;
+                sizes.ColumnStyles[i].Width=i<count ? 100 : 0;
+            }
+            foreach (Control field in sizes.Controls)
+            {
+                int column=sizes.GetColumn(field);
+                field.Visible=column<count;
+                field.Margin=field is InputField && column<count-1 ? new Padding(0,0,IsHandleCreated ? sizes.Dp(10) : 10,0) : Padding.Empty;
+            }
+            sizes.Visible=count>0;
+            sizes.ResumeLayout();
+        }
         hint.Text=kind switch
         {
             BlankKind.ReadyPart=>"Подтвердите поставку целиком. Деталь учитывается в штуках без раскроя и расчёта массы заготовки.",
@@ -146,10 +164,11 @@ internal sealed class ManualStockDialog : Form
         UpdateChoice();
         if (!apply.Enabled) return;
         string choice=Selection?.Description ?? "Вернуть определение по модели";
-        string text=Item.Description+" · "+Item.Quantity+" шт."+Environment.NewLine+Item.FullMaterial+
-            Environment.NewLine+choice+Environment.NewLine+Environment.NewLine+
-            "Для всех экземпляров этой позиции до обновления состава. Исходные файлы останутся без изменений.";
-        if (ContentDialog.Ask(this,"Подтвердите выбор заготовки",text,"Применить")) DialogResult=DialogResult.OK;
+        string text=choice+"\r\n\r\nВыбор действует для всех экземпляров до обновления состава. "+
+            "Исходные файлы останутся без изменений.";
+        if (ContentDialog.Ask(this,"Подтвердите выбор заготовки",text,"Применить",
+            new DialogSubject(Item.Description+" · "+Item.Quantity+" шт.",Item.FullMaterial,Symbol.Drawing)))
+            DialogResult=DialogResult.OK;
     }
 
     protected override void Dispose(bool disposing)
@@ -168,7 +187,7 @@ internal sealed partial class AssemblyPage
         var rows=data.Positions.Where(ManualStock.Available).OrderBy(r=>r.ExportMarking).ThenBy(r=>r.Name).ToArray();
         if (rows.Length==0)
         {
-            ContentDialog.Inform(this,"Выбрать заготовку",
+            ContentDialog.Warn(this,"Выбрать заготовку",
                 "Нет позиций для ручного выбора. Проверьте связи, материал и геометрию моделей и обновите состав.");
             return;
         }

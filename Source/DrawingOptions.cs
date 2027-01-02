@@ -30,27 +30,35 @@ internal sealed class Roughness
     internal static string[] Values(string parameter) =>
         parameter == "Ra" ? RaValues : RzValues;
 
-    internal static string PreviewText(string parameter, string input)
+    internal static bool TryText(string parameter, string input, out string text, out string error)
     {
-        string value = input.Trim().Replace('.', ',');
-        if (decimal.TryParse(value, NumberStyles.AllowDecimalPoint, Russian, out decimal number))
-            value = number.ToString("0.###", Russian);
-        return (parameter + " " + value).TrimEnd();
+        text = "";
+        string normalized = input.Trim().Replace('.', ',');
+        if (!Parameters.Contains(parameter) ||
+            !decimal.TryParse(normalized, NumberStyles.AllowDecimalPoint, Russian, out decimal value))
+        {
+            error = "Укажите числовое значение шероховатости.";
+            return false;
+        }
+        // Decimal.TryParse can round digits beyond its precision. Reject nonzero
+        // digits past the finest standard value before formatting the preview.
+        int separator = normalized.IndexOf(',');
+        if (separator >= 0 && normalized.TrimEnd('0').Length - separator > 4 ||
+            !Values(parameter).Any(candidate => decimal.Parse(candidate, Russian) == value))
+        {
+            error = "Выберите значение из ряда " + parameter + " по ГОСТ 2789-73.";
+            return false;
+        }
+        text = parameter + " " + value.ToString("0.###", Russian);
+        error = "";
+        return true;
     }
 
     internal Roughness(string parameter, string input, RoughnessSign sign, bool brackets)
     {
-        const NumberStyles style = NumberStyles.AllowDecimalPoint;
-        string normalized = input.Trim().Replace('.', ',');
-        if (!Parameters.Contains(parameter) || !decimal.TryParse(normalized, style, Russian, out decimal value))
-            throw new UserInputException("Выбери параметр шероховатости и укажи его числовое значение.");
-
-        string? standardValue = Values(parameter)
-            .FirstOrDefault(candidate => decimal.Parse(candidate, Russian) == value);
-        if (standardValue == null)
-            throw new UserInputException("Выбери значение из ряда ГОСТ 2789-73 для " + parameter + ".");
-
-        Text = PreviewText(parameter, input);
+        if (!TryText(parameter, input, out string text, out string error))
+            throw new UserInputException(error);
+        Text = text;
         Sign = sign;
         Brackets = brackets;
     }
@@ -301,6 +309,17 @@ internal sealed class Preferences
     [DataMember(Order = 25, EmitDefaultValue = false)] public string? DxfStainless { get; set; }
     [DataMember(Order = 26, EmitDefaultValue = false)] public string? DxfCarbon { get; set; }
     [DataMember(Order = 27, EmitDefaultValue = false)] public string? DxfLentil { get; set; }
+    [DataMember(Order = 28, EmitDefaultValue = false)] public Dictionary<string, string>? ExportMaterialNames { get; set; }
+    [DataMember(Order = 29, EmitDefaultValue = false)] public bool ShortIges { get; set; }
+    [DataMember(Order = 30, EmitDefaultValue = false)] public int[]? ExportFolderLevels { get; set; }
+    [DataMember(Order = 31, EmitDefaultValue = false)] public double? ExportSheetGap { get; set; }
+    [DataMember(Order = 32, EmitDefaultValue = false)] public double? ExportKerf { get; set; }
+    [DataMember(Order = 33, EmitDefaultValue = false)] public bool ExportUseCutouts { get; set; }
+    [DataMember(Order = 34, EmitDefaultValue = false)] public bool ExportSheetDxf { get; set; }
+    [DataMember(Order = 35, EmitDefaultValue = false)] public ReportDestination[]? ReportFolders { get; set; }
+    [DataMember(Order = 36, EmitDefaultValue = false)] public bool? FillCompany { get; set; }
+    // Local only. An imported profile cannot confirm this computer's installation.
+    [DataMember(Order = 37, EmitDefaultValue = false)] public bool ComponentsChecked { get; set; }
     // Fingerprint of the file we read. Never serialized or transferred.
     internal string Snapshot { get; set; } = "";
     internal void EnableInsertion()

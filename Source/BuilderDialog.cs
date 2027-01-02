@@ -7,399 +7,452 @@ using static KompasDrawingTools.InterfaceStyle;
 
 namespace KompasDrawingTools;
 
-internal sealed class BuilderDialog : Form
+internal sealed partial class BuilderDialog : Form
 {
+    private enum Page { Main, Filters, Examples }
     private readonly RuleBook book;
-    private readonly List<BuilderPreset> saved;
+    private readonly BuilderCatalog catalog;
+    private readonly List<BuilderPreset> saved, examples;
     private readonly Action<BuilderPreset, bool>? persist;
-    private readonly ComboBox sets = Choice();
+    private readonly bool testing;
+    private readonly BuilderPreset fresh = new() { Name = "Новый набор" };
+    private readonly BuilderPreset local = new() { Name = "Свой набор" };
+    private readonly TableLayoutPanel body = DialogLayout.Body(52, 46, 0, 0);
+    private readonly TableLayoutPanel panes = Grid(2, 1);
+    private readonly Panel header = new(), types = new(), picker = new();
+    private readonly BuilderStack rail = new() { Name = "sets", BackColor = Surface };
+    private readonly BuilderStack page = new() { Name = "requirements", BackColor = Surface };
+    private readonly Label heading = Caption("", Section), status = Caption("", Small, Muted);
+    private readonly CommandButton accept = new("Выбрать ТТ", style: CommandStyle.Accent);
+    private readonly CommandButton cancel = new("Закрыть");
+    private readonly CommandButton more = new("", style: CommandStyle.Quiet);
+    private readonly CommandButton back = new("", style: CommandStyle.Quiet)
+        { Name = "back", Icon = Symbol.Back, AccessibleName = "Назад" };
+    private readonly CommandButton tools = new("", style: CommandStyle.Quiet) { IconColor = Blue };
     private readonly CommandButton forget = CommandButton.DeletePreset();
     private readonly CommandButton remember = CommandButton.Remember("Запомнить как…");
-    private readonly Panel filters = new Panel { AutoScroll = true, Margin = Padding.Empty, Dock = DockStyle.Fill };
-    private readonly Label count = Caption("", Strong);
-    private readonly OptionCheck explain = new OptionCheck("Показать условия");
-    private readonly DemandPreviewBox preview = ReadOnlyBox("Сформированные требования");
-    private readonly TextBox warnings = ReadOnlyBox("Замечания к набору");
-    private readonly TableLayoutPanel right = Grid(1, 3);
-    private readonly Dictionary<(string Field, int Group, string Option), Control> editors =
-        new Dictionary<(string, int, string), Control>();
-    private readonly Label saveStatus = Caption("Запись в КОМПАС — из главного окна.", Small, Muted);
-    private readonly CommandButton accept;
-    private BuilderPreset input = new BuilderPreset();
-    private string savedName = "";
-    private BuilderResult current = new BuilderResult();
-    private bool review;
-    private bool arranging;
+    private readonly CommandButton samples = new("Примеры", style: CommandStyle.Quiet)
+        { Icon = Symbol.List, IconColor = Blue, Name = "examples" };
+    private readonly ComboBox sets = Choice(), product = Choice(), part = Choice();
+    private readonly InputField setBox, productBox, partBox;
+    private readonly Label productTitle = Caption("Вид изделия", Body), partTitle = Caption("Тип детали", Body);
+    private readonly ToolTip hints = new();
+    private BuilderPreset input = new();
+    private BuilderPreset? selected, scratch;
+    private (BuilderPreset Input, BuilderPreset? Selected, BuilderPreset? Scratch, string Name, bool Review)? undo;
+    private BuilderResult current = new();
+    private BuilderResult? shelfResult;
+    private int shelfDpi, pickerDpi, presetWidth;
+    private BuilderDraft? draft;
+    private Page screen;
+    private bool initialized, rendering, review, scratchReview, palette, explain, full, compact;
+    private string savedName = "", expandedSection = "", returnTo = "", message = "";
+    private int returnScroll;
     internal BuilderPreset Result => current.Active.Copy();
-
-    private static DemandPreviewBox ReadOnlyBox(string label) => new DemandPreviewBox
-    {
-        Multiline = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Surface, ForeColor = Ink,
-        ScrollBars = ScrollBars.Vertical, ReadOnly = true, AccessibleName = label, Margin = Padding.Empty
-    };
 
     internal BuilderDialog(RuleBook book, BuilderPreset? initial = null, IEnumerable<BuilderPreset>? presets = null,
         Action<BuilderPreset, bool>? persist = null, bool testing = false)
     {
         this.book = book;
         this.persist = persist;
+        this.testing = testing;
+        catalog = new BuilderCatalog(book);
         saved = presets?.ToList() ?? new List<BuilderPreset>();
-        string title = testing ? "Проверка правил" : "Конструктор ТТ";
-        Configure(this, title, new Size(1140, 765), new Size(720, 470));
+        examples = BuilderExamples.Available(book).ToList();
+        Configure(this, testing ? "Проверка правил" : "Конструктор ТТ", new Size(948, 682), new Size(480, 495));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
-        var root = Grid(1, 4);
-        root.Padding = new Padding(18, 6, 18, 4);
-        Rows(root, 46, 50, 0, 54);
-        Controls.Add(root);
-        root.Controls.Add(Caption(title, Title), 0, 0);
-        var toolbar = Grid(4, 1);
-        Rows(toolbar, 0);
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 115));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        toolbar.Controls.Add(Caption("Набор условий", Body), 0, 0);
-        toolbar.Controls.Add(new InputField(sets, "Набор условий", "Свой набор") { Margin = new Padding(0, 8, 10, 8) }, 1, 0);
-        forget.Anchor = remember.Anchor = AnchorStyles.Left;
-        forget.Visible = remember.Visible = persist != null;
-        toolbar.Controls.Add(remember, 2, 0);
-        toolbar.Controls.Add(forget, 3, 0);
-        root.Controls.Add(toolbar, 0, 1);
-        var area = Grid(2, 1);
-        area.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 416));
-        area.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.Controls.Add(area, 0, 2);
-        filters.SizeChanged += (_, _) => FitCards();
-        area.Controls.Add(filters, 0, 0);
-        var card = new SurfacePanel(Surface) { Dock = DockStyle.Fill, Padding = new Padding(16, 8, 6, 12),
-            Margin = new Padding(10, 0, 0, 0) };
-        Rows(right, 43, 1, 0);
-        card.Controls.Add(right);
-        area.Controls.Add(card, 1, 0);
-        var header = Grid(2, 1);
-        Rows(header, 0);
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        FixedLastColumn(header, 172);
-        header.Controls.Add(count, 0, 0);
-        ClientSizeChanged += (_, _) => UpdateCount();
-        header.Controls.Add(explain, 1, 0);
-        right.Controls.Add(header, 0, 0);
-        warnings.ForeColor = Error;
-        right.Controls.Add(warnings, 0, 1);
-        right.Controls.Add(preview, 0, 2);
-        var actions = AdminWindows.Actions(out accept, out var cancel, testing ? "Закрыть" : "Выбрать ТТ");
-        root.Controls.Add(actions, 0, 3);
-        if (testing) cancel.Visible = false;
-        else
+        body.BackColor = Canvas;
+        body.Padding = new Padding(18, 5, 18, 12);
+        for (int i = 0; i < 3; i++)
         {
-            cancel.Text = "Закрыть";
-            cancel.Size = cancel.GetPreferredSize(Size.Empty);
-            ((TableLayoutPanel)actions).Controls.Add(saveStatus, 0, 0);
+            var panel = new[] { header, types, picker }[i];
+            panel.Margin = Padding.Empty;
+            panel.Dock = DockStyle.Fill;
+            panel.TabIndex = i;
+            body.Controls.Add(panel, 0, i);
+            panel.Layout += (_, _) => LayoutBar(panel);
         }
-        AcceptButton = accept;
-        CancelButton = cancel;
-        accept.Click += (_, _) =>
+        header.Controls.AddRange(new Control[] { back, heading, tools });
+        hints.SetToolTip(back, "Назад");
+        back.Click += (_, _) => GoBack();
+        tools.Click += (_, _) =>
         {
-            if (!testing && review && !ContentDialog.Ask(this, "Условия изменились",
-                "Часть сохранённых условий больше недоступна. Использовать показанный набор?", "Использовать")) return;
-            DialogResult = DialogResult.OK;
+            if (draft != null) { draft.AddGroup(); EditView(); }
+            else { screen = Page.Filters; expandedSection = ""; Render("section:0"); }
         };
-        explain.CheckedChanged += (_, _) => preview.ShowRequirements(current.MarkedPreview(explain.Checked));
-        sets.SelectionChangeCommitted += (_, _) =>
-        {
-            if (sets.SelectedItem is BuilderPreset preset) LoadSet(preset);
-        };
+
+        setBox = new InputField(sets, "Набор условий", "Мои наборы") { KeepValueEnd = true };
+        productBox = new InputField(product, "Вид изделия", "Выберите вид изделия");
+        partBox = new InputField(part, "Тип детали", "Выберите тип детали");
+        foreach (var field in new[] { setBox, productBox, partBox }) field.Dock = DockStyle.None;
+        foreach (var label in new[] { heading, productTitle, partTitle }) label.Dock = DockStyle.None;
+        product.Name = "product"; part.Name = "part"; sets.Name = "presets";
+        types.Controls.AddRange(new Control[] { productTitle, productBox, partTitle, partBox });
+        picker.Controls.AddRange(new Control[] { setBox, samples, remember, forget });
+        remember.CompactGlyph = forget.CompactGlyph = samples.CompactGlyph = "";
+        remember.AccessibleName = remember.Text; forget.AccessibleName = forget.Text;
+        samples.AccessibleName = samples.Text;
+        remember.Name = "save"; forget.Name = "delete";
+        foreach (var command in new[] { remember, forget, samples }) hints.SetToolTip(command, command.Text);
+        samples.Click += (_, _) => { screen = Page.Examples; Render(); };
         remember.Click += (_, _) => SaveSet();
         forget.Click += (_, _) => ForgetSet();
-        Testing = testing;
-        ReloadSets();
-        // Generated cards already use device pixels. Build them after the fixed
-        // part of the dialog has completed its initial scale pass.
-        Load += (_, _) => LoadSet(initial ?? (BuilderPreset)sets.Items[0]);
-        Shown += (_, _) => FitCards();
+        sets.SelectionChangeCommitted += (_, _) =>
+        {
+            if (sets.SelectedItem is BuilderPreset preset && preset != selected &&
+                (preset == fresh || preset == local || saved.Contains(preset))) LoadSet(preset);
+        };
+        product.SelectionChangeCommitted += (_, _) => TypeChanged(product);
+        part.SelectionChangeCommitted += (_, _) => TypeChanged(part);
+
+        panes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+        panes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        panes.TabIndex = 3;
+        body.Controls.Add(panes, 0, 3);
+        foreach (var stack in new[] { rail, page })
+        {
+            // ToolTip retains disposed controls until their entries are removed.
+            stack.ControlRemoved += (_, e) => hints.SetToolTip(e.Control, "");
+            var card = new SurfacePanel(Surface) { Dock = DockStyle.Fill, Padding = new Padding(1) };
+            card.Controls.Add(stack);
+            panes.Controls.Add(card, stack == rail ? 0 : 1, 0);
+        }
+        DialogLayout.Mount(this, body, more, accept, cancel);
+        AcceptButton = accept;
+        CancelButton = cancel;
+        cancel.DialogResult = DialogResult.None;
+        accept.Name = "apply"; cancel.Name = "cancel";
+        accept.Click += (_, _) => Apply();
+        cancel.Click += (_, _) => { if (IsMain) DialogResult = DialogResult.Cancel; else GoBack(); };
+        more.Click += (_, _) => { if (draft != null) Exclude(); else Undo(); };
+        var footer = accept.Parent!;
+        status.Dock = DockStyle.None;
+        footer.Controls.Add(status);
+        footer.Layout += (_, _) =>
+        {
+            int left = more.Visible ? more.Right + this.Dp(10) : this.Dp(22);
+            int right = accept.Visible ? accept.Left : cancel.Left;
+            status.SetBounds(left, this.Dp(4), Math.Max(0, right - left - this.Dp(10)),
+                Math.Max(1, footer.Height - this.Dp(8)));
+        };
+        Disposed += (_, _) => hints.Dispose();
+        FormClosing += (_, e) =>
+        {
+            if (e.CloseReason != CloseReason.UserClosing || draft == null && screen == Page.Main) return;
+            e.Cancel = true;
+            DialogResult = DialogResult.None;
+            GoBack();
+        };
+        Load += (_, _) =>
+        {
+            initialized = true;
+            compact = IsCompact;
+            if (initial == null) LoadSet(fresh);
+            else
+            {
+                selected = saved.Find(s => s.Name == initial.Name) ?? local;
+                savedName = initial.Name;
+                input = initial.ForCatalog(book).Copy();
+                ReviewAndShow();
+            }
+        };
+        ClientSizeChanged += (_, _) =>
+        {
+            if (!initialized || rendering || compact == IsCompact || WindowState == FormWindowState.Minimized) return;
+            compact = IsCompact;
+            string focus = FocusedName(this);
+            if (IsMain && (focus == "presets" || focus.StartsWith("saved:") || focus.StartsWith("sample:"))) focus = SelectedName();
+            Render(focus, page.ScrollOffset);
+        };
+        DpiChanged += (_, _) => BeginInvoke(new Action(() =>
+        {
+            if (IsDisposed || Disposing) return;
+            compact = IsCompact;
+            Render(FocusedName(this), page.ScrollOffset);
+        }));
     }
 
-    private bool Testing { get; }
+    private bool IsCompact => ClientSize.Width < this.Dp(710);
+    private bool IsMain => draft == null && screen == Page.Main;
+    private bool Personal => selected != null && saved.Contains(selected);
+    private bool Example => selected != null && examples.Contains(selected);
+    private bool ManySets => saved.Count > 6;
 
-    private void ReloadSets()
+    protected override bool ProcessDialogKey(Keys keyData)
     {
-        sets.Items.Clear();
-        sets.Items.Add(new BuilderPreset { Name = "Новый набор" });
-        sets.Items.AddRange(saved.ToArray());
+        if (keyData == Keys.Escape && IsMain && (palette || testing) &&
+            !sets.DroppedDown && !product.DroppedDown && !part.DroppedDown)
+        {
+            GoBack();
+            return true;
+        }
+        return base.ProcessDialogKey(keyData);
+    }
+    private static string FocusedName(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+            if (child.ContainsFocus) return child.Focused ? child.Name : FocusedName(child);
+        return "";
+    }
+
+    private void LayoutBar(Panel bar)
+    {
+        int D(int v) => this.Dp(v);
+        int width = bar.ClientSize.Width, h = D(34), y = (bar.Height - h) / 2, gap = D(8);
+        if (width <= 0) return;
+        if (bar == header)
+        {
+            int x = back.Visible ? h + gap : 0;
+            back.SetBounds(0, y, h, h);
+            int available = Math.Max(0, width - x - D(185));
+            int needed = tools.GetPreferredSize(Size.Empty).Width;
+            tools.CompactGlyph = "";
+            int right = tools.Visible ? (needed <= available ? needed : h) : 0;
+            tools.SetBounds(width - right, y, right, h);
+            heading.SetBounds(x, 0, Math.Max(1, width - x - right - gap), bar.Height);
+        }
+        else if (bar == types)
+        {
+            int label = compact ? 0 : D(112);
+            int field = partBox.Visible ? Math.Max(1, (width - D(20)) / 2 - label) : width - label;
+            field = Math.Min(field, D(320));
+            productTitle.SetBounds(0, y, label, h);
+            productBox.SetBounds(label, y, field, h);
+            int start = label + field + D(20);
+            partTitle.SetBounds(start, y, label, h);
+            partBox.SetBounds(start + label, y, field, h);
+        }
+        else
+        {
+            int end = width;
+            foreach (var item in new[] { forget, remember, samples })
+            {
+                if (!item.Visible) continue;
+                int wanted = item == forget || item == remember && (width < D(535) || Example && compact)
+                    ? h : item.GetPreferredSize(Size.Empty).Width;
+                item.SetBounds(end - wanted, y, wanted, h);
+                end -= wanted + gap;
+            }
+            setBox.SetBounds(0, y, Math.Max(1, end), h);
+        }
+    }
+
+    private void RefreshBars()
+    {
+        bool main = IsMain;
+        bool typed = main && catalog.Section("product") != "";
+        bool top = typed && current.Active.Get("product") != "";
+        bool showSets = main && (compact || ManySets);
+        bool nested = draft != null;
+        back.Visible = !main;
+        heading.Text = nested ? catalog.Title(draft!.Area == "" ? draft.Target : draft.Area) :
+            screen == Page.Filters ? "Все фильтры · " + book.Filters.Count :
+            screen == Page.Examples ? "Примеры" : Text;
+        tools.Visible = main || draft?.Repeated == true && draft.Ready;
+        tools.Text = main ? "Все фильтры · " + book.Filters.Count : "Добавить группу";
+        tools.AccessibleName = tools.Text;
+        tools.Name = main ? "catalog" : "more";
+        tools.Icon = main ? Symbol.Filter : Symbol.Add;
+        hints.SetToolTip(tools, tools.Text);
+        types.Visible = top;
+        picker.Visible = showSets;
+        if (typed)
+        {
+            productTitle.Visible = !compact;
+            partBox.Visible = current.Active.Get("product") == "part" && current.Active.Get("part") != "";
+            partTitle.Visible = !compact && partBox.Visible;
+            SetOptions(product); SetOptions(part);
+        }
+        if (main)
+        {
+            bool updateItems = pickerDpi != this.Dp(96) || sets.Items.Count != saved.Count +
+                (selected == local || scratch != null ? 2 : 1);
+            sets.BeginUpdate();
+            try
+            {
+                if (updateItems)
+                {
+                    sets.Items.Clear();
+                    sets.Items.Add(fresh);
+                    local.Name = saved.Any(p => p.Name.Equals("Свой набор", StringComparison.CurrentCultureIgnoreCase))
+                        ? "Свой набор · черновик" : "Свой набор";
+                    if (selected == local || scratch != null) sets.Items.Add(local);
+                    sets.Items.AddRange(saved.ToArray());
+                    pickerDpi = this.Dp(96);
+                    presetWidth = sets.Items.Cast<BuilderPreset>().Max(p =>
+                        TextRenderer.MeasureText(p.Name, sets.Font).Width) + this.Dp(48);
+                }
+                sets.SelectedItem = Example ? null : selected;
+                sets.DropDownWidth = Math.Min(Screen.FromControl(this).WorkingArea.Width, Math.Max(sets.Width, presetWidth));
+            }
+            finally { sets.EndUpdate(); }
+            remember.Visible = persist != null;
+            forget.Visible = persist != null && Personal;
+            samples.Visible = examples.Count != 0 && compact;
+            samples.Text = Example ? "Пример · " + selected!.Name : "Примеры";
+            samples.AccessibleName = Example ? samples.Text + ". Открыть примеры" : samples.Text;
+            samples.CurrentTab = Example;
+            hints.SetToolTip(samples, samples.AccessibleName);
+            remember.Enabled = current.Ready;
+            forget.Enabled = Personal;
+        }
+        body.RowStyles[0].Height = this.Dp(52);
+        body.RowStyles[1].Height = top ? this.Dp(45) : 0;
+        body.RowStyles[2].SizeType = SizeType.Absolute;
+        body.RowStyles[2].Height = showSets ? this.Dp(46) : 0;
+        bool side = main && !compact && (!ManySets || examples.Count > 0);
+        panes.ColumnStyles[0].Width = side ? this.Dp(254) : 0;
+        rail.Parent!.Visible = side;
+        rail.Parent.Margin = new Padding(0, 0, this.Dp(14), 0);
+        foreach (var bar in new[] { header, types, picker }) bar.PerformLayout();
+        cancel.Visible = !(main && testing);
+        cancel.Text = main ? "Закрыть" : nested ? "Отмена" : "Назад";
+        accept.Visible = nested || main;
+        accept.Text = nested ? draft!.Adding ? "Добавить" : "Готово" : testing ? "Закрыть" : "Выбрать ТТ";
+        more.Visible = nested ? CanExclude(draft!) : main && undo.HasValue;
+        more.Icon = nested ? Symbol.Exclude : Symbol.Back;
+        more.Name = nested ? "exclude" : "undo";
+        more.AccessibleName = !nested ? "Отменить" : draft!.Count > 1 ? "Исключить группу" :
+            draft.Area == "tols" ? "Исключить все допуски" : "Исключить";
+        hints.SetToolTip(more, more.AccessibleName);
+        accept.Parent!.PerformLayout();
+    }
+
+    private void SetOptions(ComboBox box)
+    {
+        string key = box.Name;
+        var f = catalog[key];
+        box.BeginUpdate();
+        try
+        {
+            box.Items.Clear();
+            box.Items.Add(new FilterValue { Id = "", Name = key == "part" ? "Выберите тип детали" : "Выберите вид изделия" });
+            box.Items.AddRange(f.Values.Where(v => !current.HiddenChoices.Contains((v, 0))).ToArray());
+            box.SelectedItem = box.Items.Cast<FilterValue>().FirstOrDefault(v => v.Id == current.Active.Get(key)) ?? box.Items[0];
+            box.DropDownWidth = Math.Min(Screen.FromControl(this).WorkingArea.Width,
+                Math.Max(box.Width, f.Values.Max(v => TextRenderer.MeasureText(v.Name, box.Font).Width) + this.Dp(46)));
+        }
+        finally { box.EndUpdate(); }
+    }
+
+    private void TypeChanged(ComboBox box)
+    {
+        if (rendering || box.SelectedItem is not FilterValue v || current.Active.Get(box.Name) == v.Id) return;
+        SetType(box.Name, v.Id);
+    }
+
+    private void SetType(string key, string value)
+    {
+        var copy = input.Copy();
+        copy.Set(key, value);
+        Changed(copy, "", value == "" ? "new:" + key + ":" + current.Active.Get(key) : key);
     }
 
     private void LoadSet(BuilderPreset preset)
     {
-        input = preset.ForCatalog(book).Copy();
-        sets.SelectedItem = sets.Items.Cast<BuilderPreset>().FirstOrDefault(p => p.Name == preset.Name);
-        savedName = sets.SelectedItem is BuilderPreset item && saved.Contains(item) ? item.Name : "";
-        if (sets.SelectedIndex == 0) input.Name = "";
-        review = DemandGenerator.HasMissingValues(input, DemandGenerator.Generate(book, input));
-        RefreshResult(true);
-        filters.AutoScrollPosition = Point.Empty;
+        if (selected == local)
+        {
+            scratch = input.Copy();
+            scratch.Name = savedName;
+            scratchReview = review;
+        }
+        selected = preset;
+        savedName = Personal ? preset.Name : preset == local ? scratch?.Name ?? "" : "";
+        input = preset == fresh ? new BuilderPreset() :
+            preset == local ? scratch?.Copy() ?? new BuilderPreset() : preset.ForCatalog(book).Copy();
+        if (!Personal) input.Name = "";
+        screen = Page.Main;
+        ReviewAndShow();
     }
 
-    private void Changed()
+    private void ReviewAndShow()
     {
-        input.Name = "";
-        sets.SelectedIndex = -1;
-        RefreshResult(false);
-    }
-
-    private void RefreshResult(bool rebuild)
-    {
-        var previous = current;
         current = DemandGenerator.Generate(book, input);
-        if (rebuild || !current.Fields.SequenceEqual(previous.Fields) ||
-            !current.HiddenChoices.SetEquals(previous.HiddenChoices)) BuildCards();
-        UpdateCount();
-        preview.ShowRequirements(current.MarkedPreview(explain.Checked));
-        var messages = current.Errors.ToList();
-        if (review) messages.Insert(0, "Каталог изменён. Проверьте оставшиеся условия.");
-        warnings.Visible = messages.Count != 0;
-        string nextWarning = string.Join(Environment.NewLine, messages);
-        if (warnings.Text != nextWarning)
+        // A private draft may include temporarily hidden answers. A catalog
+        // warning belongs to the source set, not to switching between examples.
+        review = selected == local && scratch != null ? scratchReview : DemandGenerator.HasMissingValues(input, current);
+        undo = null; message = ""; palette = full = false;
+        Render(selected == fresh ? "new:product:assembly" : compact && Example ? "examples" : SelectedName());
+    }
+
+    private void Changed(BuilderPreset next, string note, string focus)
+    {
+        undo = (input, selected, scratch, savedName, review);
+        input = next;
+        input.Name = "";
+        selected = local;
+        current = DemandGenerator.Generate(book, input);
+        palette = full = false;
+        message = note;
+        Render(focus);
+    }
+
+    private void Undo()
+    {
+        if (!undo.HasValue) return;
+        (input, selected, scratch, savedName, review) = undo.Value;
+        undo = null;
+        current = DemandGenerator.Generate(book, input);
+        message = "Изменение отменено.";
+        palette = full = false;
+        Render(SelectedName());
+    }
+
+    private void GoBack()
+    {
+        if (draft != null)
         {
-            warnings.Text = nextWarning;
-            SetLiveText(saveStatus, messages.Count > 0 ? "Проверьте условия. " + messages[0] :
-                "Замечания устранены. Запись в КОМПАС — из главного окна.", urgent: messages.Count > 0);
+            draft = null;
+            Render(returnTo, returnScroll);
         }
-        right.RowStyles[1].Height = messages.Count == 0 ? 0 : this.Dp(Math.Min(100, 26 + 24 * messages.Count));
-        accept.Enabled = Testing || current.Ready;
-        remember.Enabled = current.Ready;
-        forget.Enabled = sets.SelectedItem is BuilderPreset p && saved.Contains(p);
-    }
-
-    private void UpdateCount()
-    {
-        int n = current.Template?.Contents.Count(e => e.Numbered) ?? 0;
-        count.Text = (ClientSize.Width < this.Dp(800) ? "ТТ · " : "Предпросмотр · ") + n;
-    }
-
-    private void FitCards()
-    {
-        if (arranging) return;
-        arranging = true;
-        try
+        else if (!IsMain)
         {
-            int height = filters.Controls.Cast<Control>().Sum(c => c.Height + this.Dp(9));
-            int width = Math.Max(1, filters.Width - (height > filters.Height ? SystemInformation.VerticalScrollBarWidth : 0) - this.Dp(3));
-            int top = filters.AutoScrollPosition.Y;
-            foreach (Control card in filters.Controls)
-            {
-                card.SetBounds(0, top, width, card.Height);
-                top += card.Height + this.Dp(9);
-            }
+            var target = screen == Page.Filters ? "catalog" : "examples";
+            screen = Page.Main;
+            Render(target);
         }
-        finally { arranging = false; }
+        else if (palette) { palette = false; Render("palette"); }
+        else DialogResult = DialogResult.Cancel;
     }
 
-    private void BuildCards()
+    private void Apply()
     {
-        var previous = editors.FirstOrDefault(item => item.Value.ContainsFocus);
-        editors.Clear();
-        int offset = -filters.AutoScrollPosition.Y;
-        filters.SuspendLayout();
-        filters.AutoScrollPosition = Point.Empty;
-        foreach (Control c in filters.Controls.Cast<Control>().ToArray()) c.Dispose();
-        var groups = current.Fields.GroupBy(x => (x.Field.Section, Root: book.GroupOf(x.Field.Id), x.Index))
-            .OrderBy(g => book.Filters.FindIndex(f => f.Id == (g.Key.Root ?? g.First().Field.Id)));
-        foreach (var group in groups)
+        if (draft != null)
         {
-            var (section, root, index) = group.Key;
-            var rows = new List<(Control View, int Height)>();
-            string label = section.Length == 0 ? "Условия" : section;
-            var repeated = root == null ? null : book.Filters.First(f => f.Id == root);
-            int instances = root == null ? 1 : current.Active.Picks.Count(p => p.Field == root);
-            if (instances > 1) label += " · " + (index + 1);
-            void Track(Control editor, string id, string option = "")
-            {
-                if (instances > 1) editor.AccessibleName += " · " + label;
-                editors.Add((id, index, option), editor);
-            }
-            var head = Grid(2, 1);
-            head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var first = group.First().Field;
-            bool titleToggle = first.Toggle && !first.Repeat && first.Name == label;
-            if (!titleToggle) head.Controls.Add(Caption(label, Strong), 0, 0);
-            if (index > 0 && group.Any(item => item.Field == repeated))
-            {
-                var remove = new CommandButton("Убрать", Glyph.Delete, CommandStyle.Quiet)
-                    { Anchor = AnchorStyles.Right, AccessibleName = "Убрать · " + label };
-                remove.Click += (_, _) =>
-                {
-                    bool Belongs(BuilderPick p) => book.Filters.Any(f => f.Id == p.Field) && book.GroupOf(p.Field) == root;
-                    input.Picks.RemoveAll(p => Belongs(p) && p.Index == index);
-                    foreach (var p in input.Picks.Where(p => Belongs(p) && p.Index > index)) p.Index--;
-                    Changed();
-                    FocusGroup(root!, Math.Min(index, instances - 2));
-                };
-                head.Controls.Add(remove, 1, 0);
-            }
-            rows.Add((head, index == 0 ? 29 : 36));
-
-            InputField SingleChoice(DemandFilter field, bool compact = false)
-            {
-                var combo = Choice();
-                string prompt = compact && field.Id == "bch-parameter" ? "Выберите" : "Выберите значение";
-                combo.Items.Add(new FilterValue { Id = "", Name = field.Required ? prompt : "Не задано" });
-                combo.Items.AddRange(field.Values.Where(v => !current.HiddenChoices.Contains((v, index))).ToArray());
-                combo.Enabled = combo.Items.Count > 1;
-                string selectedId = current.Active.Get(field.Id, index);
-                combo.SelectedItem = combo.Items.Cast<FilterValue>().First(v => v.Id == selectedId);
-                if (!compact)
-                    combo.DropDownWidth = Math.Max(this.Dp(280), field.Values.Max(v => TextRenderer.MeasureText(v.Name, Body).Width) + this.Dp(42));
-                combo.SelectionChangeCommitted += (_, _) =>
-                {
-                    if (combo.SelectedItem is FilterValue selected)
-                    {
-                        input.Set(field.Id, selected.Id, index);
-                        Changed();
-                    }
-                };
-                var editor = new InputField(combo, field.Name);
-                Track(combo, field.Id);
-                return editor;
-            }
-
-            DemandFilter? pairedValue = null;
-            foreach (var pair in group)
-            {
-                var field = pair.Field;
-                if (field == pairedValue) continue;
-                string value = current.Active.Get(field.Id, index);
-                if (field.Toggle)
-                {
-                    if (index > 0 && field.Repeat) continue;
-                    // A section qualifier disambiguates names in the rule editor.
-                    // The card heading already identifies the section for the user.
-                    string suffix = " · " + section;
-                    string title = field.Name.EndsWith(suffix, StringComparison.Ordinal)
-                        ? field.Name.Substring(0, field.Name.Length - suffix.Length) : field.Name;
-                    var check = new OptionCheck(title) { Checked = value == "yes", AccessibleName = field.Name };
-                    Track(check, field.Id);
-                    check.CheckedChanged += (_, _) => { input.Set(field.Id, check.Checked ? "yes" : "no", index); Changed(); };
-                    if (titleToggle && field == first)
-                    {
-                        check.Font = Strong;
-                        head.Controls.Add(check, 0, 0);
-                    }
-                    else rows.Add((check, 29));
-                }
-                else if (field.Multiple)
-                {
-                    rows.Add((Caption(field.Name, Small, Muted), 24));
-                    var choices = field.Values.Where(v => !current.HiddenChoices.Contains((v, index))).ToList();
-                    if (choices.Count == 0) continue;
-                    int width = choices.Max(v => TextRenderer.MeasureText(v.Name, Body).Width) + this.Dp(36);
-                    int columns = Math.Max(1, Math.Min(3, this.Dp(360) / width));
-                    int lines = (choices.Count + columns - 1) / columns;
-                    var checks = Grid(columns, lines);
-                    checks.AccessibleName = field.Name;
-                    for (int i = checks.ColumnStyles.Count; i < columns; i++) checks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / columns));
-                    for (int i = checks.RowStyles.Count; i < lines; i++) checks.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / lines));
-                    var selected = new HashSet<string>(field.Selected(value).Select(v => v.Id));
-                    for (int i = 0; i < choices.Count; i++)
-                    {
-                        var choice = choices[i];
-                        var check = new OptionCheck(choice.Name, rowChoice:true) { Checked = selected.Contains(choice.Id) };
-                        Track(check, field.Id, choice.Id);
-                        check.CheckedChanged += (_, _) =>
-                        {
-                            if (check.Checked) selected.Add(choice.Id);
-                            else selected.Remove(choice.Id);
-                            input.Set(field.Id, string.Join(",", choices.Where(v => selected.Contains(v.Id)).Select(v => v.Id)), index);
-                            Changed();
-                        };
-                        checks.Controls.Add(check, i % columns, i / columns);
-                    }
-                    rows.Add((checks, lines * 30));
-                }
-                else if (field.Numeric)
-                {
-                    rows.Add((Caption(field.Name, Small, Muted), 24));
-                    var number = new TextBox { Text = input.Get(field.Id, index) };
-                    number.TextChanged += (_, _) =>
-                    {
-                        input.Set(field.Id, number.Text, index);
-                        Changed();
-                    };
-                    rows.Add((new InputField(number, field.Name) { Margin = new Padding(0, 0, 0, this.Dp(4)) }, 37));
-                    Track(number, field.Id);
-                }
-                else if (field.Id == "bch-parameter" && field.When?.Field == "bch-cut")
-                {
-                    // Only the active series belongs in this row. Keep the value slot stable before selection.
-                    pairedValue = group.Select(p => p.Field).FirstOrDefault(f =>
-                        f.Id is "bch-ra" or "bch-rz" && f.When?.Field == field.Id && !f.Toggle && !f.Multiple && !f.Numeric);
-                    var parameter = SingleChoice(field, compact: true);
-                    InputField amount;
-                    if (pairedValue != null) amount = SingleChoice(pairedValue, compact: true);
-                    else
-                    {
-                        var pending = Choice();
-                        pending.Enabled = false;
-                        amount = new InputField(pending, "Значение шероховатости БЧ в микрометрах", "Выберите значение");
-                    }
-                    var fields = RoughnessFields(parameter, amount, this.Dp(96));
-                    fields.Margin = new Padding(0, 0, 0, this.Dp(4));
-                    rows.Add((fields, 60));
-                }
-                else
-                {
-                    rows.Add((Caption(field.Name, Small, Muted), 24));
-                    var editor = SingleChoice(field);
-                    editor.Margin = new Padding(0, 0, 0, this.Dp(4));
-                    rows.Add((editor, 37));
-                }
-            }
-            if (root != null && index == instances - 1 && group.Any(x => x.Field == repeated) && current.Active.Get(root) == "yes")
-            {
-                var add = new CommandButton("Добавить группу", Glyph.Add, CommandStyle.Quiet)
-                    { Anchor = AnchorStyles.Left, AccessibleName = "Добавить группу · " + section };
-                add.Click += (_, _) =>
-                {
-                    input.Set(root, "yes", index + 1);
-                    Changed();
-                    FocusGroup(root, index + 1);
-                };
-                rows.Add((add, 36));
-            }
-            var area = new SurfacePanel(Surface) { AccessibleName = label, AccessibleRole = AccessibleRole.Grouping,
-                Padding = new Padding(this.Dp(13), this.Dp(7), this.Dp(13), this.Dp(9)),
-                Height = rows.Sum(r => this.Dp(r.Height)) + this.Dp(18), Tag = (root, index) };
-            var grid = Grid(1, rows.Count);
-            Rows(grid, rows.Select(r => this.Dp(r.Height)).ToArray());
-            for (int i = 0; i < rows.Count; i++)
-            {
-                if (titleToggle && i > 0) rows[i].View.Margin = new Padding(this.Dp(14), 0, 0, 0);
-                grid.Controls.Add(rows[i].View, 0, i);
-            }
-            area.Controls.Add(grid);
-            filters.Controls.Add(area);
+            if (!draft.Ready) return;
+            var edit = draft;
+            draft = null;
+            if (input.Picks.Count == edit.Values.Picks.Count &&
+                input.Picks.All(p => edit.Values.Get(p.Field, p.Index) == p.Value)) { Render(returnTo, returnScroll); return; }
+            string name = edit.Area.Length > 0 ? edit.Area : edit.Target;
+            Changed(edit.Values, "Условия обновлены.", screen == Page.Filters ? returnTo : "edit:" + name + ":" + edit.Group);
+            return;
         }
-        FitFonts(filters, initial: true);
-        FitCards();
-        filters.ResumeLayout(true);
-        filters.AutoScrollPosition = new Point(0, offset);
-        if (previous.Value != null && editors.TryGetValue(previous.Key, out var replacement))
-            FocusField(replacement);
+        if (!IsMain || !testing && !current.Ready) return;
+        if (!testing && review && !ContentDialog.Ask(this, "Условия изменились",
+            "Часть сохранённых условий больше недоступна. Использовать показанный набор?", "Использовать")) return;
+        DialogResult = DialogResult.OK;
     }
 
-    private void FocusGroup(string root, int index)
-    {
-        var editor = editors.FirstOrDefault(item => item.Key.Group == index &&
-            book.GroupOf(item.Key.Field) == root && item.Value.CanSelect).Value;
-        if (editor != null) FocusField(editor);
-    }
+    private bool CanExclude(BuilderDraft d) => d.Count > 1 ||
+        d.Area != "product" && (d.Area != "" || d.Repeated || !catalog[d.Root].Required) &&
+        current.Active.Get(d.Root) is not ("" or "no");
 
-    private void FocusField(Control editor)
+    private void Exclude()
     {
-        if (!editor.CanSelect) return;
-        filters.ScrollControlIntoView(editor);
-        editor.Focus();
+        if (draft == null || !CanExclude(draft)) return;
+        if (draft.Count > 1)
+        {
+            draft.RemoveGroup();
+            EditView("group:" + draft.Group);
+            return;
+        }
+        // Earlier removals in the same edit have already reindexed the groups.
+        var removed = draft.Repeated ? draft.Values.Copy() : input.Copy();
+        catalog.Exclude(removed, draft.Root, 0);
+        draft = null;
+        Changed(removed, "Пункт исключён.", screen == Page.Filters ? returnTo : "palette");
     }
 
     private void SaveSet()
@@ -408,10 +461,12 @@ internal sealed class BuilderDialog : Form
         using var prompt = new PresetNameDialog(savedName);
         if (prompt.ShowDialog(this) != DialogResult.OK) return;
         string name = prompt.PresetName;
-        if (name.Equals("Новый набор", StringComparison.CurrentCultureIgnoreCase))
-        { ContentDialog.Inform(this, "Набор условий", "Выберите другое название. Это название используется программой."); return; }
+        if (name.Equals(fresh.Name, StringComparison.CurrentCultureIgnoreCase))
+        { ContentDialog.Warn(this, "Набор условий", "Выберите другое название. Это название используется программой."); return; }
         var old = saved.Find(p => p.Name.Equals(name, StringComparison.CurrentCultureIgnoreCase));
-        if (old != null && !ContentDialog.Ask(this, "Заменить набор?", old.Name, "Заменить")) return;
+        if (old != null && !ContentDialog.Ask(this,"Заменить набор?",
+            "Текущий выбор заменит сохранённые условия.","Заменить",
+            new DialogSubject(old.Name,"Набор условий",Symbol.Bookmark))) return;
         var next = Result;
         next.Name = name;
         try
@@ -419,53 +474,58 @@ internal sealed class BuilderDialog : Form
             persist(next, true);
             if (old != null) saved.Remove(old);
             saved.Add(next);
-            ReloadSets();
+            pickerDpi = 0;
+            selected = next;
+            scratch = null;
             LoadSet(next);
-            SetLiveText(saveStatus, "Набор сохранён и выбран в главном окне.");
+            SetLiveText(status, "Набор сохранён и выбран в главном окне.");
         }
-        catch (Exception ex) { ContentDialog.Inform(this, "Сохранение набора", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this, "Сохранение набора", ex); }
     }
 
     private void ForgetSet()
     {
-        if (persist == null || !(sets.SelectedItem is BuilderPreset p) || !saved.Contains(p) ||
-            !ContentDialog.Ask(this, "Удалить набор?", p.Name, "Удалить набор")) return;
+        if (persist == null || selected is not BuilderPreset p || !Personal ||
+            !ContentDialog.Ask(this,"Удалить набор?",
+                "Набор исчезнет из списка сохранённых условий.","Удалить набор",
+                new DialogSubject(p.Name,"Набор условий",Symbol.Bookmark))) return;
         try
         {
             persist(p, false);
             saved.Remove(p);
+            pickerDpi = 0;
             savedName = "";
-            ReloadSets();
-            Changed();
-            SetLiveText(saveStatus, "Набор удалён. Чтобы вернуть его, нажмите «Запомнить как…».");
+            selected = local;
+            input.Name = "";
+            current = DemandGenerator.Generate(book, input);
+            undo = null;
+            message = "Набор удалён. Условия остались в черновике.";
+            Render(compact || ManySets ? "save" : "railSave");
         }
-        catch (Exception ex) { ContentDialog.Inform(this, "Удаление набора", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this, "Удаление набора", ex); }
     }
 }
 
 internal sealed class PresetNameDialog : Form
 {
-    private readonly TextBox name = new TextBox { MaxLength = 100 };
+    private readonly TextBox name=new();
     internal string PresetName => name.Text.Trim();
 
-    internal PresetNameDialog(string initial)
+    internal PresetNameDialog(string initial,string title="Запомнить как…",string label="Название набора",
+        string command="Сохранить",int limit=100)
     {
-        Configure(this, "Запомнить как…", new Size(450, 152), new Size(360, 180));
-        StartPosition = FormStartPosition.CenterParent;
-        ShowInTaskbar = MaximizeBox = MinimizeBox = false;
-        var grid = Grid(1, 3);
-        grid.Padding = new Padding(16, 6, 16, 6);
-        Rows(grid, 40, 34, 0);
-        Controls.Add(grid);
-        grid.Controls.Add(Caption("Название набора", Strong), 0, 0);
-        name.Text = initial;
-        grid.Controls.Add(new InputField(name, "Название набора"), 0, 1);
-        grid.Controls.Add(AdminWindows.Actions(out var ok, out var cancel, "Сохранить"), 0, 2);
-        AcceptButton = ok;
-        CancelButton = cancel;
-        ActiveControl = name;
-        ok.Enabled = PresetName.Length > 0;
-        name.TextChanged += (_, _) => ok.Enabled = PresetName.Length > 0;
-        ok.Click += (_, _) => DialogResult = DialogResult.OK;
+        Configure(this,title,new Size(460,185),new Size(380,224));
+        StartPosition=FormStartPosition.CenterParent;
+        ShowInTaskbar=MaximizeBox=MinimizeBox=false;
+        var grid=DialogLayout.Body(48,34,0);
+        grid.Controls.Add(DialogLayout.Heading(label,Symbol.Bookmark,Blue),0,0);
+        name.MaxLength=limit;
+        name.Text=initial;
+        grid.Controls.Add(new InputField(name,label),0,1);
+        var ok=new CommandButton(command,style:CommandStyle.Accent) { DialogResult=DialogResult.OK };
+        DialogLayout.Editor(this,grid,ok);
+        ok.Enabled=PresetName.Length>0;
+        name.TextChanged+=(_,_)=>ok.Enabled=PresetName.Length>0;
+        Shown+=(_,_)=>{ name.Focus();name.SelectAll(); };
     }
 }

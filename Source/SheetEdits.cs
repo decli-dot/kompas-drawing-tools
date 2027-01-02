@@ -209,6 +209,9 @@ internal sealed partial class SheetEdits
         }
         copy.Replay(Commands(),cursor,AllowCutouts,token);
         copy.RecoveryPath=RecoveryPath;
+        copy.recoveryRevision=recoveryRevision;
+        copy.retired.AddRange(retired);
+        copy.SavedSeparately=SavedSeparately;
         copy.AutosavedAt=AutosavedAt;
         copy.Manual=Manual;
         copy.AngleStep=AngleStep;

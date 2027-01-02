@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -237,6 +238,52 @@ internal static partial class Program
             Fails(()=>Lookup(0,root,(0,true,"Развёртка",false))) && Fails(()=>Lookup(2,root)),
             "Reject ambiguous, mismatched or missing tube executions");
 
+        AssemblyVersion CaptureBlank(double mm,string straightShape,string modelShape="bent",int index=1)
+        {
+            var assembly=new AssemblyComposition();
+            var product=assembly.Add(new ComponentRow { Kind=ComponentKind.Product,Name="Стенд" });
+            assembly.Add(new ComponentRow { Kind=ComponentKind.Part,Material="Труба 30х30х2;Ст20",
+                FileName="VAR-01.m3d",Marking="ТСТ.01",Name="Скоба",Sheet=true,HasBends=true,
+                TubeLengthMm=mm,TubeBlank=(index,mm) },product);
+            return AssemblyVersion.Capture(assembly,_=>modelShape,new Dictionary<ComponentRow,ExportOptions>(),_=>straightShape);
+        }
+        var baseline=CaptureBlank(400,"plain");
+        var lengthChange=CaptureBlank(700,"plain").Compare(baseline).Single();
+        Check(lengthChange.Type==AssemblyVersion.Kind.Geometry && lengthChange.Details.Contains("400 → 700") &&
+            CaptureBlank(400,"hole").Compare(baseline).Single().Type==AssemblyVersion.Kind.Geometry &&
+            CaptureBlank(400,"plain",index:2).Compare(baseline).Count==1 &&
+            CaptureBlank(400,"plain").Compare(baseline).Count==0,
+            "Compare the straight tube variant independently of the folded body");
+        var old=baseline.Items.Single(x=>x.BlankIndex!=null);
+        old.BlankIndex=null;old.BlankGeometry=null;old.BlankLength=null;
+        Check(CaptureBlank(400,"plain").Compare(baseline).Single().Type==AssemblyVersion.Kind.Unknown,
+            "A snapshot without straight variant data cannot confirm identical geometry");
+        var direct=CaptureBlank(400,"plain");
+        var tube=direct.Items.Single(x=>x.BlankIndex!=null);
+        tube.BlankIndex=null;tube.BlankLength=null;tube.BlankGeometry="direct";
+        Check(direct.Compare(baseline).Single().Type==AssemblyVersion.Kind.Unknown &&
+            direct.Compare(direct).Count==0 &&
+            direct.Compare(CaptureBlank(400,"plain")).Single().Type==AssemblyVersion.Kind.Geometry &&
+            CaptureBlank(400,"").Compare(CaptureBlank(400,"plain")).Single().Type==AssemblyVersion.Kind.Unknown,
+            "Distinguish legacy, direct and unreadable blanks");
+        void CheckPair(int mm,string shape,bool blocked,bool directExport=false,bool noSource=false)
+        {
+            var a=new ProductionItem(CaptureBlank(400,"plain").Items.Single(x=>x.BlankIndex!=null).Current!)
+                { Geometry="bent" };
+            var b=new ProductionItem(CaptureBlank(mm,shape,index:2).Items.Single(x=>x.BlankIndex!=null).Current!)
+                { Geometry=noSource ? "" : "bent" };
+            if (directExport) b.Row.TubeBlank=null;
+            ProductionBatch.CheckGeometryConflicts(new[] { a,b },i=>
+                i.VerifiedBlank=i==a ? "plain" : directExport ? null : shape);
+            Check((a.Row.GeometryConflict.Length>0)==blocked && (b.Row.GeometryConflict.Length>0)==blocked,
+                "Duplicate tube numbers must be checked against the exported straight variant");
+        }
+        CheckPair(400,"plain",false);
+        CheckPair(700,"plain",true);
+        CheckPair(400,"hole",true);
+        CheckPair(400,"",true);
+        CheckPair(400,"plain",true,directExport:true);
+        CheckPair(400,"plain",true,noSource:true);
         var source=example.ForBranch(1);
         source.Material="Труба 30х30х2;Ст20";
         source.Sheet=source.HasBends=true;
@@ -274,6 +321,24 @@ internal static partial class Program
         data.Inspections.Clean=live.Inspections.Clean=true;
         bool Valid() => data.VerifiedSource(row,live);
         Check(Valid(),"Clean identical occurrence");
+        var plate=new ComponentRow { Kind=ComponentKind.Body,SectionName="Детали",Name="Пластина",
+            Material="Лист 2;Ст3",FileName="Model.a3d",BodyId=3,PartReference=5,SourceDigest="shape",
+            Rectangle=true,Plate=PlateBlank.Parse("120 x 80 S=2"),ModelThickness=2,
+            Amount=new MaterialAmount(.15,.0000192,7850) };
+        var body=plate.ForBranch(1);
+        var tree=new AssemblyComposition { Reference=11 };
+        var current=new AssemblyComposition { Reference=11 };
+        tree.Add(plate);current.Add(body);
+        tree.Inspections.Clean=current.Inspections.Clean=true;
+        ExportResult? RectangleReport()=>tree.ReportRectangle(plate,current,ExportOptions.None);
+        Check(RectangleReport()?.Preview is { Closed:true } outline && FlatArea.Measure(outline) is double squareMetres && Math.Abs(squareMetres-.0096)<1e-10 &&
+            tree.ReportRectangle(plate,current,ExportOptions.Mark)==null,"Only a measured plain rectangle can skip reopening the assembly");
+        body.Rectangle=false;
+        Check(RectangleReport()==null,"Unverified outline");
+        body.Rectangle=true;body.SourceDigest="updated";
+        Check(RectangleReport()==null,"Stale plate");
+        body.SourceDigest=plate.SourceDigest;body.Plate=PlateBlank.Parse("121 x 80 S=2");
+        Check(RectangleReport()==null,"Different plate dimensions");
         live.Reference++; Check(!Valid(),"Different assembly"); live.Reference--;
         other.PartPath[1]++; Check(!Valid(),"Changed occurrence"); other.PartPath[1]--;
         other.PartReference++; Check(!Valid(),"New reference"); other.PartReference--;
@@ -598,6 +663,7 @@ internal static partial class Program
             flat.Ellipse(150,60,10,0,0,7);
             flat.Line(0,2,200,2,chamfer:true);
             flat.Arc(200,50,48,270,90,false,chamfer:true);
+            flat.Circle(30,40,6,chamfer:true);
             flat.Bend(100,0,100,100);
             var result = new ExportResult { Preview = flat, Dimensions = new SheetLayout(flat).Dimensions };
             result.Bends.Add(new KompasAssembly.BendLocation(flat.Geometry.Last().Points,true,30,2.5,
@@ -625,9 +691,9 @@ internal static partial class Program
             string before = Path.Combine(dir,"before.dxf"), after = Path.Combine(dir,"after.dxf");
             flat.Save(before);
             var records=File.ReadAllLines(before);
-            Check(records.Count(s=>s=="CHAMFER")==3 && !records.Contains("BEND_ANGLES") &&
-                fresh!.Preview!.Geometry.Count(c=>c.Chamfer && c.Style==CuttingDxf.Thin)==2,
-                "Cached thin lines and arcs must not turn into bend angle annotations");
+            Check(records.Count(s=>s=="CHAMFER")==4 && !records.Contains("BEND_ANGLES") &&
+                fresh!.Preview!.Geometry.Count(c=>c.Chamfer && c.Style==CuttingDxf.Thin)==3,
+                "Cached thin lines, circles and arcs must not turn into bend angle annotations");
             fresh!.Preview!.Save(after);
             Check(File.ReadAllBytes(before).SequenceEqual(File.ReadAllBytes(after)), "Exact native contour after reload");
             flat.HideChamferLines();
@@ -638,9 +704,13 @@ internal static partial class Program
                 "Hiding strokes must leave no layer and retain the cut, openings, bends and area");
             result.FlatOptions=ExportOptions.HideChamferLines;
             storage.Save(row,result);
-            Check(storage.Find(row)!.Preview!.Geometry.Count(c=>c.Chamfer)==2,
+            Check(storage.Find(row)!.Preview!.Geometry.Count(c=>c.Chamfer)==3,
                 "A hidden export cannot replace the full preview on disk");
             result.FlatOptions=ExportOptions.None;
+            var amount=row.Amount;
+            row.Amount=new MaterialAmount(null,.000123);
+            Check(storage.Find(row)==null,"Different insertion volume must not reuse a saved preview");
+            row.Amount=amount;
             row.Stamp++;
             Check(storage.Find(row)==null,"Changed stamp");
             row.Stamp--;
@@ -657,6 +727,30 @@ internal static partial class Program
             Check(storage.Find(row)==null, "Corrupt disk cache falls back to CAD");
             storage.Save(row, result);
             Check(storage.Find(row)!=null, "Cache repaired on next valid measurement");
+            var budgeted=new SheetPreviewStore(dir,8*bytes.Length);
+            budgeted.Save(row,result);
+            budgeted.Save(row,result);
+            Check(budgeted.Scans==1,"A second small write should not rescan an unchanged folder");
+            string other=Path.Combine(dir,new string('0',64)+".kdtflat");
+            string unrelated=Path.Combine(dir,"untouched.kdtflat");
+            File.WriteAllText(unrelated,"user");
+            File.WriteAllBytes(other,new byte[bytes.Length*9]);
+            File.SetLastWriteTimeUtc(other,DateTime.UtcNow.AddDays(-2));
+            budgeted.Save(row,result);
+            for (int i=0;i<10 && File.Exists(other);i++) budgeted.Save(row,result);
+            Check(!File.Exists(other) && File.ReadAllText(unrelated)=="user" && storage.Find(row)!=null,
+                "Bounded cleanup must keep unrelated files and the current valid preview");
+            long limit=4L*bytes.Length;
+            var left=new SheetPreviewStore(dir,limit);
+            var right=new SheetPreviewStore(dir,limit);
+            foreach(var writer in new[]{left,right,left,left})
+            {
+                row.Stamp++;
+                writer.Save(row,result);
+                long used=Directory.GetFiles(dir,"*.kdtflat").Where(f=>f!=unrelated).Sum(f=>new FileInfo(f).Length);
+                Check(used<=limit && writer.Find(row)!=null && File.ReadAllText(unrelated)=="user",
+                    "Two preview stores must respect the same limit and keep the newest projection");
+            }
             result.Warnings.Add("no");
             row.Stamp++;
             storage.Save(row,result);

@@ -117,7 +117,8 @@ internal sealed class BlankReportRow
             string? omitted=plan?.Notes.FirstOrDefault(n=>n.Item==item && n.Omitted).Note;
             if (string.IsNullOrEmpty(omitted))
             {
-                if (row.Problem!="") omitted=row.Problem;
+                if (row.GeometryConflict!="") omitted=row.GeometryConflict;
+                else if (row.Problem!="") omitted=row.Problem;
                 else if (row.SheetIssue!="") omitted=row.SheetIssue;
                 else if (row.BeamIssue!="") omitted=row.BeamIssue;
                 else if (row.MissingTubeStock!="") omitted=row.MissingTubeStock;
@@ -161,7 +162,7 @@ internal sealed class BlankReportRow
             {
                 token.ThrowIfCancellationRequested();
                 var line=new BlankReportRow(item);
-                if (group.Key!="" && group.Count()>1 && line.MassKg is double mass &&
+                if (item.Row.GeometryConflict=="" && group.Key!="" && group.Count()>1 && line.MassKg is double mass &&
                     (line.Linear || item.Layout?.Preview!=null))
                 {
                     string cut=line.Linear ? "" : item.Row.CutChoice?.Key ?? FlatComparison.CutKey(item.Layout!.Preview!);

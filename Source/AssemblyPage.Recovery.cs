@@ -23,68 +23,37 @@ internal sealed partial class AssemblyPage
             var edits=variants[i];
             if (!edits.Unsaved || affected!=null && !edits.Includes(affected)) continue;
             string scope=edits.Subset ? "выбранные позиции" : "вся сборка";
-            string recovery=edits.AutosavedAt.HasValue && File.Exists(edits.RecoveryPath)
+            string recovery=edits.HasVerifiedRecovery
                 ? "Автокопия останется доступна для восстановления."
                 : "Без сохранения последние правки будут потеряны.";
             using var prompt=new ContentDialog("Сохранить изменения раскроя?",
-                $"{product.Description}\r\n{scope} · зазор {ProductMaterial.Mm(edits.Gap)} мм"+
-                (edits.AutomaticCutouts ? " · в вырезах" : "")+
-                $"\r\n\r\n{action} закроет этот вариант. {recovery}","Сохранить…","Не сохранять");
+                $"{action} закроет этот вариант. {recovery}","Сохранить…","Не сохранять",
+                subject:new DialogSubject(product.Description,$"{scope} · зазор {ProductMaterial.Mm(edits.Gap)} мм"+
+                    (edits.AutomaticCutouts ? " · в вырезах" : ""),Symbol.Sheets));
             var result=prompt.ShowDialog(owner);
             if (result==DialogResult.No) continue;
             if (result!=DialogResult.OK) return false;
             try
             {
-                string? path=SheetLayoutPreview.ChooseSavePath(owner,product,folder.Text,edits);
+                string? path=SheetLayoutPreview.ChooseSavePath(owner,product,ExportFolder,edits);
                 if (path==null) return false;
                 if (variants.Any(other=>other!=edits && other.UsesPath(path)))
                 {
-                    ContentDialog.Inform(owner,"Выберите другое имя",
+                    ContentDialog.Warn(owner,"Выберите другое имя",
                         "Этот файл связан с другим вариантом. Все правки оставлены в памяти.");
                     return false;
                 }
                 if (edits.Save(path,product) is string warning)
-                    ContentDialog.Inform(owner,"Раскрой сохранён",warning);
+                    ContentDialog.Warn(owner,"Раскрой сохранён",
+                    "Не удалось удалить предыдущую автокопию. Для дальнейшей работы используйте сохранённый файл.",warning);
             }
             catch (Exception ex)
             {
-                ContentDialog.Inform(owner,"Не удалось сохранить раскрой",ex.Message);
+                ContentDialog.Fail(owner,"Не удалось сохранить раскрой",ex);
                 return false;
             }
         }
         return true;
-    }
-
-    private void ConfigureProduction()
-    {
-        bool previous=production.LayoutAutosave;
-        var layout=(production.SheetGap,production.Kerf,production.UseCutouts);
-        var naming=production.Naming;
-        ProductionDialog.Settings(this,production);
-        bool renamed = !naming.SameAs(production.Naming);
-        if (renamed || previous != production.LayoutAutosave)
-        {
-            try
-            {
-                ProductionPreferencesChanged?.Invoke(p =>
-                {
-                    if (previous != production.LayoutAutosave) p.LayoutAutosave = production.LayoutAutosave;
-                    if (renamed) production.Naming.SaveTo(p);
-                });
-            }
-            catch (Exception ex)
-            {
-                production.LayoutAutosave = previous;
-                production.Naming = naming;
-                ContentDialog.Inform(this,"Не удалось сохранить параметры имён или автосохранения",ex.Message);
-            }
-        }
-        if (naming!=production.Naming)
-        {
-            RefreshChecks();
-            if (!InReports) ShowDetail(false);
-        }
-        if (layout!=(production.SheetGap,production.Kerf,production.UseCutouts)) InvalidateReports();
     }
 
     internal string? RecoveryFolder(ComponentRow product)

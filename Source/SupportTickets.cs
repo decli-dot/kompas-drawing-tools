@@ -68,12 +68,14 @@ internal sealed class SupportTicket
         return Regex.Replace(text, @"(?im)^.*(?:filebin\.net/|Пароль ZIP|KDT-KEY:).*$", "[Данные передачи скрыты]").Trim();
     }
 
-    internal string Envelope(string id, string description, bool supplement)
+    internal string Envelope(string id, string description, bool supplement, string? reviewedSubject = null)
     {
         // Only a one-way verifier goes into mail. Possession of the email or a ticket number
         // must not grant access to the status endpoint.
+        // An older stored title can predate the current assembly's redactions.
+        string title = supplement && reviewedSubject != null ? Redact(reviewedSubject) : Subject;
         return $"KDT-KEY: {Hash}\r\nKDT-MSG: {id}\r\n" +
-            (supplement ? $"Дополнение · {Caption}\r\n" : "") + $"Тема · {Subject}\r\n\r\n" + description.Trim();
+            (supplement ? $"Дополнение · {Caption}\r\n" : "") + $"Тема · {title}\r\n\r\n" + description.Trim();
     }
 
     internal bool Merge(TicketReply reply)

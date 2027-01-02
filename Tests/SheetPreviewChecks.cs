@@ -23,21 +23,15 @@ internal static partial class Program
         page.Display(data);
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
         T Field<T>(string name)=>(T)typeof(AssemblyPage).GetField(name,flags)!.GetValue(page)!;
-        var folder=Field<TextBox>("folder");
         string project=Path.Combine(output,"sample.kdtcut");
         string recovery=page.RecoveryFolder(data.Product)!;
-        string unused=folder.Text=Path.Combine(output,reopen ? "reopened" : edit ? "direct" : "unused");
+        SetExportDirectory(page,Path.Combine(output,reopen ? "reopened" : edit ? "direct" : "unused"));
+        string unused=page.ExportFolder;
         var settings=Field<ProductionOptions>("production");
         if (!reopen) settings.Formats=CadSheetFormats(data);
         settings.UseCutouts=!reopen;
         if (reopen) settings.SheetGap=8;
-        var menu=Field<ContextMenuStrip>("commandMenu");
-        menu.Opacity=0;
-        void Menu(string name)
-        {
-            Field<Button>("productionMenu").PerformClick();
-            menu.Items.OfType<ToolStripMenuItem>().Single(c=>c.Text.StartsWith(name,StringComparison.Ordinal)).PerformClick();
-        }
+        void Menu(string name)=>ClickAssemblyCommand(page,"productionMenu",name);
         void Snap(Control control,string name)
         {
             control.Refresh();
@@ -282,7 +276,7 @@ internal static partial class Program
             Application.DoEvents();
             if (error!=null) throw new InvalidOperationException("Layout preview check",error);
             Check(seen && !page.Busy && !page.Measuring,"Preview did not finish · "+Field<Label>("status").Text);
-            if (!edit) Check(!Directory.Exists(unused) && folder.Text==unused,"Preview touched output directory");
+            if (!edit) Check(!Directory.Exists(unused) && page.ExportFolder==unused,"Preview touched output directory");
         }
         if (draft && reopen) Preview(()=>{},false,false);
         else if (reopen) Preview(()=>page.OpenLayout(project),false,false);
@@ -290,8 +284,8 @@ internal static partial class Program
         var last=Field<StockPlan>("lastLayout");
         if (edit)
         {
-            Check(Directory.Exists(folder.Text),"No direct export · "+Field<Label>("status").Text);
-            var direct=Directory.GetFiles(folder.Text,"*.dxf",SearchOption.AllDirectories);
+            Check(Directory.Exists(page.ExportFolder),"No direct export · "+Field<Label>("status").Text);
+            var direct=Directory.GetFiles(page.ExportFolder,"*.dxf",SearchOption.AllDirectories);
             Check(direct.Length==last.Sheets,"Direct export · "+Field<Label>("status").Text);
             if (reopen)
             {
@@ -302,21 +296,21 @@ internal static partial class Program
                 Console.WriteLine($"PASS: project restored in a new process, undo/redo and {direct.Length} identical DXFs.");
                 return;
             }
-            folder.Text=Path.Combine(output,"full");
+            SetExportDirectory(page,Path.Combine(output,"full"));
             settings.SheetDxf=true;
-            settings.Versions=false;
-            ClickAssemblyCommand(page,"exportMenu","Выгрузить всё");
+            ClickAssemblyCommand(page,"markMenu","Снять все");
+            RunExport(page);
             var timer=Stopwatch.StartNew();
             while ((page.Busy || page.Measuring) && timer.Elapsed.TotalSeconds<240)
             {
                 Application.DoEvents();
                 Thread.Sleep(15);
             }
-            Check(!page.Busy && !page.Measuring && Directory.GetFiles(folder.Text,"*.xlsx").Length==1 &&
+            Check(!page.Busy && !page.Measuring && Directory.GetFiles(page.ExportFolder,"*.xlsx").Length==0 &&
                 Field<StockPlan>("lastLayout").Edits?.Changed==true,"Full export · "+Field<Label>("status").Text);
             foreach (string path in direct)
             {
-                var combined=Path.Combine(folder.Text,"Раскрой DXF",Path.GetFileName(path));
+                var combined=Path.Combine(page.ExportFolder,"Раскрой DXF",Path.GetFileName(path));
                 Check(File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(combined)),"Different layouts · "+path);
             }
             Console.WriteLine($"PASS: drag, rotate, margins, undo, reset, {direct.Length} identical DXFs with workbook.");

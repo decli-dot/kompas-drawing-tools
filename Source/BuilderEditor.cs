@@ -11,7 +11,7 @@ internal sealed class BuilderEditor : Form
 {
     private readonly CatalogStore.Session session;
     private RuleBook draft;
-    private readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill, Margin = Padding.Empty };
+    private readonly WorkspaceTabs tabs = new() { Margin = Padding.Empty, AccessibleName = "Фильтры и правила" };
     private readonly ListView fields = List("Фильтры", "Раздел", "Фильтр", "Значения", "Когда показывать");
     private readonly ListView rules = List("Правила", "Правило", "Действие", "Условия", "Вариант");
     private readonly TextBox query = new TextBox();
@@ -27,19 +27,28 @@ internal sealed class BuilderEditor : Form
 
     private static ListView List(string title, params string[] headers)
     {
-        var list = new ListView
+        var list = new SquareListView
         {
             AccessibleName = title, Dock = DockStyle.Fill, BackColor = Surface, ForeColor = Ink, BorderStyle = BorderStyle.None,
             FullRowSelect = true, MultiSelect = false, HideSelection = false, View = View.Details, ShowItemToolTips = true,
             HeaderStyle = ColumnHeaderStyle.Nonclickable
         };
+        ThemeScrollBar(list);
         foreach (string header in headers) list.Columns.Add(header);
-        list.Resize += (_, _) =>
+        void Fit()
         {
-            int w = Math.Max(list.Dp(570), list.Width - SystemInformation.VerticalScrollBarWidth - 5);
+            int w = Math.Max(1, Math.Min(list.ClientSize.Width, list.Width - SystemInformation.VerticalScrollBarWidth) - list.Dp(2));
             int[] sizes = { 24, 23, 32, 21 };
-            for (int i = 0; i < sizes.Length; i++) list.Columns[i].Width = w * sizes[i] / 100;
-        };
+            int left = w;
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                int width = i == sizes.Length - 1 ? left : w * sizes[i] / 100;
+                if (list.Columns[i].Width != width) list.Columns[i].Width = width;
+                left -= width;
+            }
+        }
+        list.SizeChanged += (_, _) => Fit();
+        list.VisibleChanged += (_, _) => { if (list.Visible) Fit(); };
         return list;
     }
 
@@ -47,9 +56,10 @@ internal sealed class BuilderEditor : Form
     {
         this.session = session;
         draft = session.Data.Rules.Copy();
-        Configure(this, "Администратор · конструктор ТТ", new Size(1050, 680), new Size(760, 500));
+        Configure(this, "Администратор · конструктор ТТ", new Size(1050, 680), new Size(760, 553));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = false;
+        ThemeScrollBar(details);
         var root = Grid(1, 6);
         root.Padding = new Padding(18, 6, 18, 5);
         Rows(root, 52, 43, 0, 53, 106, 55);
@@ -73,7 +83,7 @@ internal sealed class BuilderEditor : Form
         search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
         search.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         search.Controls.Add(Caption("Поиск · Ctrl+F", Body), 0, 0);
-        search.Controls.Add(new InputField(query, "Поиск по текущей вкладке")
+        search.Controls.Add(new InputField(query, "Поиск по текущей вкладке", "Название или текст")
             { Margin = new Padding(0, 5, 10, 5) }, 1, 0);
         search.Controls.Add(found, 2, 0);
         search.Controls.Add(nextMatch, 3, 0);
@@ -82,7 +92,8 @@ internal sealed class BuilderEditor : Form
         root.Controls.Add(search, 0, 1);
         foreach (var view in new[] { fields, rules })
         {
-            var page = new TabPage(view.AccessibleName) { BackColor = Surface, Padding = new Padding(5) };
+            var page = new TabPage(view.AccessibleName) { BackColor = Surface, Padding = new Padding(5),
+                UseVisualStyleBackColor = false, Font = Body, Tag = view == fields ? Symbol.Filter : Symbol.Requirements };
             page.Controls.Add(view);
             tabs.TabPages.Add(page);
             view.DoubleClick += (_, _) => Edit(false, false);
@@ -125,7 +136,7 @@ internal sealed class BuilderEditor : Form
                 dirty = false;
                 DialogResult = DialogResult.OK;
             }
-            catch (Exception ex) { ContentDialog.Inform(this, "Сохранение каталога", ex.Message); }
+            catch (Exception ex) { ContentDialog.Fail(this, "Сохранение каталога", ex); }
         };
         FormClosing += (_, e) =>
         {
@@ -143,7 +154,7 @@ internal sealed class BuilderEditor : Form
             query.SelectAll();
             return true;
         }
-        if (query.Focused && keyData == Keys.Escape)
+        if (keyData == Keys.Escape && query.TextLength != 0)
         {
             query.Clear();
             Current.Focus();
@@ -234,7 +245,7 @@ internal sealed class BuilderEditor : Form
     private void ApplyDraft(RuleBook next, int select)
     {
         try { next.Validate(); }
-        catch (UserInputException ex) { ContentDialog.Inform(this, "Проверьте связи", ex.Message); return; }
+        catch (UserInputException ex) { ContentDialog.Fail(this, "Проверьте связи", ex); return; }
         draft = next;
         save.Enabled = dirty = true;
         query.Clear();
@@ -290,7 +301,9 @@ internal sealed class BuilderEditor : Form
         if (i < 0) return;
         var next = draft.Copy();
         string name = OnRules ? next.Rules[i].Name : next.Filters[i].Name;
-        if (!ContentDialog.Ask(this, OnRules ? "Удалить правило?" : "Удалить фильтр?", name, "Удалить")) return;
+        if (!ContentDialog.Ask(this,OnRules ? "Удалить правило?" : "Удалить фильтр?",
+            "Изменение вступит в силу после сохранения каталога.","Удалить",
+            new DialogSubject(name,OnRules ? "Правило" : "Фильтр",Symbol.Filter))) return;
         if (OnRules) next.Rules.RemoveAt(i);
         else next.Filters.RemoveAt(i);
         ApplyDraft(next, i);

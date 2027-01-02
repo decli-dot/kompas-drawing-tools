@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -36,11 +37,48 @@ internal sealed class ChoicePopup : NativeWindow
     internal static int TextWidth(string text, Font font) => TextRenderer.MeasureText(text, font,
         Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
 
+    // One directory can feed several fields. Measure it once, on first use
+    // with the final font, and invalidate the result on a monitor change.
+    internal static Func<ComboBox,int> SharedTextWidth(IEnumerable<string> values)
+    {
+        Font? font = null;
+        int dpi = 0, width = 0;
+        return combo =>
+        {
+            int current = DisplayScale.Dpi(combo);
+            if (dpi == current && combo.Font.Equals(font)) return width;
+            font = combo.Font;
+            dpi = current;
+            width = 0;
+            foreach (string value in values) width = Math.Max(width, TextWidth(value, font));
+            return width;
+        };
+    }
+
+    // The native edit rectangle and the arrow have different DPI behaviour.
+    // Use the actual insets so the viewport clips only the chrome, not the caret.
+    internal static (int Left,int Right) TextInsets(ComboBox combo)
+    {
+        var info = new ComboInfo { Size = Marshal.SizeOf<ComboInfo>() };
+        if (combo.IsHandleCreated && GetComboBoxInfo(combo.Handle, ref info) &&
+            info.Item.Left >= 0 && info.Item.Right > info.Item.Left && info.Item.Right <= combo.Width)
+            return (info.Item.Left, combo.Width - info.Item.Right);
+        // A first layout can precede HWND creation. HandleCreated measures again.
+        return (0, SystemInformation.VerticalScrollBarWidth);
+    }
+
     internal static ChoicePopup? Open(InputField field, ComboBox combo)
     {
         var info = new ComboInfo { Size = Marshal.SizeOf<ComboInfo>() };
         if (!GetComboBoxInfo(combo.Handle, ref info) || info.List == IntPtr.Zero) return null;
         return new ChoicePopup(field, combo, info.List);
+    }
+
+    internal static void ThemeList(object? sender, EventArgs args)
+    {
+        var info = new ComboInfo { Size = Marshal.SizeOf<ComboInfo>() };
+        if (sender is ComboBox combo && GetComboBoxInfo(combo.Handle, ref info) && info.List != IntPtr.Zero)
+            ThemeScrollBar(info.List);
     }
 
     private ChoicePopup(InputField field, ComboBox combo, IntPtr list)
@@ -52,10 +90,12 @@ internal sealed class ChoicePopup : NativeWindow
         var area = Screen.FromRectangle(anchor).WorkingArea;
         int count = combo.Items.Count;
         int width = combo.DropDownWidth > combo.Width ? combo.DropDownWidth : 0;
+        int extra = 2 * pad + field.Dp(TextInset + MarkSpace + 6);
+        if (field.MeasureListText != null)
+            width = Math.Max(width, extra + field.MeasureListText(combo));
         // Catalogs with hundreds of ready variants supply their own width.
-        if (count <= 100)
+        else if (count <= 100)
         {
-            int extra = 2 * pad + field.Dp(TextInset + MarkSpace + 6);
             foreach (object item in combo.Items)
                 width = Math.Max(width, extra + (item is IconChoice ? field.Dp(IconSpace) : 0) +
                     TextWidth(combo.GetItemText(item), combo.Font));

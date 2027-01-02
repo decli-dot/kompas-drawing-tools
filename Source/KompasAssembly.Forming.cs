@@ -120,6 +120,64 @@ internal sealed partial class KompasAssembly
         return clean;
     }
 
+    // Test both sides of each native edge. A narrow slot or an
+    // unsupported curve must never be removed by its shape alone.
+    private static bool InteriorEdge(CuttingDxf.Curve curve,Func<double,double,double,double,bool> inside,double offset)
+    {
+        var p=curve.Points;
+        bool Probe(double t)
+        {
+            double x,y,nx,ny;
+            if (curve.Kind=="LINE")
+            {
+                double dx=p[2]-p[0],dy=p[3]-p[1],length=Math.Sqrt(dx*dx+dy*dy);
+                if (length<.001) return false;
+                x=p[0]+t*dx; y=p[1]+t*dy;
+                nx=-dy/length; ny=dx/length;
+            }
+            else if (curve.Kind is "ARC" or "CIRCLE")
+            {
+                double degrees=curve.Kind=="CIRCLE" ? 360*t : p[3]+((p[4]-p[3])%360+360)%360*t;
+                nx=Math.Cos(degrees*Math.PI/180); ny=Math.Sin(degrees*Math.PI/180);
+                x=p[0]+p[2]*nx; y=p[1]+p[2]*ny;
+            }
+            else return false;
+            return inside(x-offset*nx,y-offset*ny,x+offset*nx,y+offset*ny);
+        }
+        if (curve.Kind=="CIRCLE") return Enumerable.Range(0,8).All(i=>Probe((i+.5)/8));
+        return Probe(.5) && Probe(.25) && Probe(.75);
+    }
+
+    // A double bevel can project an entire second ring, with no junction
+    // to the other edges. Preserve it as a thin curve only when the native
+    // chamfer borders material on both sides AND the solid independently
+    // confirms the number of remaining through openings.
+    internal static CuttingDxf CheckClosedChamfers(CuttingDxf flat,
+        Func<double,double,double,double,bool> inside,Func<int?> openings,bool checkFormingsNext=false)
+    {
+        const string error="Не удалось отделить замкнутую фаску от реза. Проверьте кромки и сквозные отверстия.";
+        var rings=new List<FlatArea.Loop>();
+        if (!flat.Closed || FlatArea.Measure(flat,rings)==null || rings.Count<2) return flat;
+        // Face picking can miss the entire rim. Never accept a second cut
+        // just because the first (or every) probe failed. An exact count
+        // also avoids probing the edges of ordinary through holes.
+        int? count=openings();
+        if (count==rings.Count-1) return flat;
+        if (count==null || count<0 || count>rings.Count-1 || rings.Count(r=>r.Depth==0)!=1)
+            throw new UserInputException(error);
+        var seams=rings.Where(r=>r.Depth>0 && r.Curves.All(c=>InteriorEdge(c,inside,.001))).ToArray();
+        // A closed forming is verified independently in the very next pass.
+        // Its visible rim is not evidence of a bevel or of a through cut.
+        if (seams.Length==0 && checkFormingsNext) return flat;
+        if (count!=rings.Count-1-seams.Length) throw new UserInputException(error);
+        var clean=flat.Route(Array.Empty<CuttingDxf.Curve>(),Array.Empty<CuttingDxf.Curve>(),
+            new HashSet<CuttingDxf.Curve>(seams.SelectMany(r=>r.Curves)));
+        rings.Clear();
+        if (FlatArea.Measure(clean,rings)==null || rings.Count!=count+1 || rings.Count(r=>r.Hole)!=count)
+            throw new UserInputException(error);
+        return clean;
+    }
+
     internal static CuttingDxf CheckFormingContours(CuttingDxf flat,int? openings,
         Func<double,double,double,double,bool> formed)
     {
@@ -133,33 +191,7 @@ internal sealed partial class KompasAssembly
             return flat;
         }
 
-        // Test both sides of each native edge. A narrow slot or an
-        // unsupported curve must never be removed by its shape alone.
-        bool Interior(CuttingDxf.Curve curve)
-        {
-            var p=curve.Points;
-            bool Probe(double t)
-            {
-                double x,y,nx,ny;
-                if (curve.Kind=="LINE")
-                {
-                    double dx=p[2]-p[0],dy=p[3]-p[1],length=Math.Sqrt(dx*dx+dy*dy);
-                    if (length<.001) return false;
-                    x=p[0]+t*dx; y=p[1]+t*dy;
-                    nx=-dy/length; ny=dx/length;
-                }
-                else if (curve.Kind is "ARC" or "CIRCLE")
-                {
-                    double degrees=curve.Kind=="CIRCLE" ? 360*t : p[3]+((p[4]-p[3])%360+360)%360*t;
-                    nx=Math.Cos(degrees*Math.PI/180); ny=Math.Sin(degrees*Math.PI/180);
-                    x=p[0]+p[2]*nx; y=p[1]+p[2]*ny;
-                }
-                else return false;
-                return formed(x-.01*nx,y-.01*ny,x+.01*nx,y+.01*ny);
-            }
-            return Probe(.5) && Probe(.25) && Probe(.75);
-        }
-        var remove=rings.Where(r=>r.Depth>0 && r.Curves.All(Interior)).ToArray();
+        var remove=rings.Where(r=>r.Depth>0 && r.Curves.All(c=>InteriorEdge(c,formed,.01))).ToArray();
         if (remove.Length!=rings.Count-1-openings) throw new UserInputException(error);
         var clean=flat.Route(Array.Empty<CuttingDxf.Curve>(),remove.SelectMany(r=>r.Curves));
         rings.Clear();

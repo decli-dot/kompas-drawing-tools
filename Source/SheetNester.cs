@@ -341,7 +341,7 @@ internal static partial class SheetNester
                 return true;
         }
         if (source.Items.Sum(i=>i.Area!.Value*i.Row.Quantity)*1e6>width*length+Eps) return false;
-        var trial=new StockGroup(source.Name,format.Width,format.Length);
+        var trial=new StockGroup(source.Material,format.Width,format.Length);
         trial.Items.AddRange(source.Items);
         Arrange(trial,plan,new List<StockNote>(),token,singleSheet:true);
         return trial.Boards.Count==1;

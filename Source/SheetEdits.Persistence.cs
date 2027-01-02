@@ -11,6 +11,19 @@ internal sealed partial class SheetEdits
 {
     private SheetLayoutFile? project;
     private Change? savedChange;
+    private string? recoveryRevision;
+    private readonly List<(string Path,string Revision)> retired=new();
+    internal bool SavedSeparately { get; private set; }
+    internal bool HasVerifiedRecovery
+    {
+        get
+        {
+            if (AutosavedAt==null || RecoveryPath==null || recoveryRevision==null) return false;
+            try { return SheetLayoutStorage.Revision(RecoveryPath)==recoveryRevision; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
     private readonly Dictionary<ProductionItem,string> fingerprints=new();
     internal string? FileName { get; private set; }
     internal string? RecoveryPath { get; private set; }
@@ -86,7 +99,9 @@ internal sealed partial class SheetEdits
     internal string? Save(string path,ComponentRow product,IEnumerable<SheetEdits>? variants=null)
     {
         var file=Snapshot(product);
-        file.Write(path);
+        if (UsesPath(path)) file.Write(path,project!.Revision);
+        else if (string.Equals(RecoveryPath,path,StringComparison.OrdinalIgnoreCase)) file.Write(path,recoveryRevision);
+        else file.Write(path);
         project=file;
         savedChange=Last;
         FileName=path;
@@ -105,22 +120,67 @@ internal sealed partial class SheetEdits
     internal void Autosave(string? directory,ComponentRow product)
     {
         AutosavedAt=null;
+        SavedSeparately=false;
         if (directory==null) return;
+        // Undo can land on a saved state whose file has since been replaced.
+        if (IsSaved) CheckSavedFile();
         if (!Unsaved) { RemoveRecovery();return; }
-        Directory.CreateDirectory(directory);
-        string path=RecoveryPath ?? Path.Combine(directory,Guid.NewGuid().ToString("N")+Extension);
-        Snapshot(product).Write(path);
+        SheetLayoutStorage.EnsureFolder(directory);
+        string path=RecoveryPath ?? SheetLayoutStorage.NewPath(directory);
+        var file=Snapshot(product);
+        try { file.Write(path,recoveryRevision); }
+        catch (Exception ex) when (RecoveryPath!=null && ex is IOException or UnauthorizedAccessException)
+        {
+            // A locked or superseded draft is not a reason to lose this move.
+            // Do not relinquish it until the fallback is verified on disk.
+            path=SheetLayoutStorage.NewPath(directory);
+            file.Write(path,null);
+            RetireRecovery();
+            SavedSeparately=true;
+            SessionDiagnostics.Note("Раскрой · отдельная автокопия проверена");
+        }
         RecoveryPath=path;
+        recoveryRevision=file.Revision;
         AutosavedAt=DateTime.Now;
+        if (!SavedSeparately) CleanRetired(retry:false);
     }
+
+    private void RetireRecovery()
+    {
+        if (RecoveryPath!=null && recoveryRevision!=null && !UsesPath(RecoveryPath))
+            retired.Add((RecoveryPath,recoveryRevision));
+        RecoveryPath=null;
+        recoveryRevision=null;
+    }
+
+    // Old copies may still be locked. Retry on a later checkpoint or Save As,
+    // and abandon ownership permanently if a different editor changed a file.
+    private Exception? CleanRetired(bool retry=true)
+    {
+        Exception? failure=null;
+        for (int i=retired.Count-1;i>=0;i--)
+        {
+            var copy=retired[i];
+            try
+            {
+                if (!UsesPath(copy.Path)) SheetLayoutStorage.Delete(copy.Path,copy.Revision,retry);
+                retired.RemoveAt(i);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { failure=ex; }
+        }
+        return failure;
+    }
+
+    internal bool RetryCleanup() => retired.Count==0 ||
+        IsSaved && FileName!=null && project!.MatchesFile(FileName) && CleanRetired(retry:false)==null;
 
     private void RemoveRecovery()
     {
         AutosavedAt=null;
-        if (RecoveryPath==null) return;
-        if (!string.Equals(RecoveryPath,FileName,StringComparison.OrdinalIgnoreCase))
-            File.Delete(RecoveryPath);
-        RecoveryPath=null;
+        SavedSeparately=false;
+        RetireRecovery();
+        if (CleanRetired() is Exception error) throw error;
     }
 
     private static bool ValidSelection(int[] indices,int count) =>
@@ -164,11 +224,12 @@ internal sealed partial class SheetEdits
         {
             // Ctrl+S must ask for a real project file after a crash.
             edits.RecoveryPath=path;
+            edits.recoveryRevision=file.Revision;
             edits.AutosavedAt=File.GetLastWriteTime(path);
         }
         else
         {
-            edits.savedChange=edits.Last;
+            if (!file.FormatsChanged) edits.savedChange=edits.Last;
             edits.FileName=path;
         }
         target.Edits=edits;

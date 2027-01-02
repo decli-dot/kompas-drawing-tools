@@ -41,6 +41,7 @@ internal sealed class DrawingPreferences
     [DataMember] public int Sign { get; set; }
     [DataMember] public bool Brackets { get; set; }
     [DataMember(EmitDefaultValue = false)] public string? SelectedTemplate { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? VariantFingerprint { get; set; }
 
     internal void Validate()
     {
@@ -64,13 +65,14 @@ internal sealed class TransferSettings
     [DataMember(Order = 6, EmitDefaultValue = false)] public BuilderPreset? LastBuilder { get; set; }
     [DataMember(Order = 7, EmitDefaultValue = false)] public FilterPreset? LastPreset { get; set; }
     [DataMember(Order = 8)] public DrawingPreferences Drawing { get; set; } = new DrawingPreferences();
+    [DataMember(Order = 9, EmitDefaultValue = false)] public TransferProduction? Production { get; set; }
 
     internal string Summary => $"Наборов ТТ — {BuilderPresets.Count}, шаблонов — {Templates.Count}, " +
         $"фильтров — {Rules.Filters.Count}, правил — {Rules.Rules.Count}.";
 
     internal void Validate()
     {
-        if (Format != "KompasDrawingTools.Settings" || Version != 1 || Rules == null ||
+        if (Format != "KompasDrawingTools.Settings" || Version is not (1 or 2) || Rules == null ||
             Drawing == null || BuilderPresets == null || Presets == null)
             throw new InvalidDataException("Выберите файл настроек программы поддерживаемой версии.");
         bool Bad(BuilderPreset? p) => p?.Valid != true || p.Schema < 0 || p.Schema > BuilderPreset.CurrentSchema;
@@ -83,6 +85,18 @@ internal sealed class TransferSettings
         CatalogData.ValidateTemplates(Templates);
         Rules.Validate();
         Drawing.Validate();
+        if ((Version == 2) != (Production != null))
+            throw new InvalidDataException("Состав производственных параметров не соответствует версии файла настроек.");
+        Production?.Validate();
+    }
+
+    // Older installations reject a file with production settings instead of silently dropping the group.
+    internal TransferSettings WithProduction(TransferProduction? production)
+    {
+        var settings = (TransferSettings)MemberwiseClone();
+        settings.Production = production;
+        settings.Version = production == null ? 1 : 2;
+        return settings;
     }
 
     internal bool ChangesCatalog(CatalogData catalog) =>
@@ -96,6 +110,7 @@ internal sealed class TransferSettings
         next.LastBuilder = LastBuilder;
         next.LastPreset = LastPreset;
         next.Drawing = Drawing;
+        Production?.Apply(next);
         if (!managed)
         {
             next.Templates = Templates;

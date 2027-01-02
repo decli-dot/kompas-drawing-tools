@@ -111,9 +111,9 @@ internal static partial class Program
             BitConverter.GetBytes((ushort)full.Length).CopyTo(pageInfo, 36);
             BitConverter.GetBytes((long)full.Length).CopyTo(pageInfo, 38);
             BitConverter.GetBytes((ushort)next.Length).CopyTo(pageInfo, 46);
-            string pages = Path.Combine(folder, "Страницы.m3d");
             NetworkLinks ScanPages(byte[] records)
             {
+                string pages = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".m3d");
                 Write(pages, pageInfo, "<doc/>", new byte[] { 75, 70 }.Concat(records).ToArray());
                 return NetworkLinks.Scan(new[] { pages }, false, default);
             }
@@ -136,6 +136,13 @@ internal static partial class Program
             try { NetworkLinks.Scan(new[] { path }, false, stop.Token, (_, _) => stop.Cancel()); }
             catch (OperationCanceledException) { stopped = true; }
             Check(stopped, "Cancel before opening first file");
+            const string oldAssembly = @"\\server\project\unit.A3D";
+            Check(new NetworkLinks.Finding("unit.a3d", NetworkLinks.Kind.FormerLocation, oldAssembly).PossibleAssemblyContext &&
+                new NetworkLinks.Finding("unit.a3d", NetworkLinks.Kind.External, oldAssembly).PossibleAssemblyContext &&
+                !new NetworkLinks.Finding("nested-unit.a3d", NetworkLinks.Kind.External, oldAssembly).PossibleAssemblyContext &&
+                !new NetworkLinks.Finding("unit.m3d", NetworkLinks.Kind.FormerLocation, oldAssembly).PossibleAssemblyContext &&
+                !new NetworkLinks.Finding("unit.a3d", NetworkLinks.Kind.Skipped, oldAssembly).PossibleAssemblyContext,
+                "The assembly context hint requires a matching A3D filename, including the extension");
             using var window = new NetworkLinksDialog(null) { Opacity = 0 };
             window.Show();
             Application.DoEvents();
@@ -168,6 +175,20 @@ internal static partial class Program
             Check(grid.RowCount == 4 && grid.Height > 68 && grid.Width > 390, "Result after clearing a filter");
             Check((string)grid[2,0].Value == parent && (string)grid[2,0].FormattedValue == @"…\Узел.A3D",
                 "Narrow view preserves the target file name and original value");
+            var read = Descendants(window).OfType<CommandButton>().Single(b => b.Text == "Прочитать с диска");
+            Check(!read.Visible, "An external part link must never launch a network document");
+            var local = Path.Combine(folder, "Узел.a3d");
+            info[28] = 0;
+            Write(local, info, "<doc><v id='fullFileName' value='" + parent + "'/></doc>");
+            task = window.CheckAsync(new[] { local }, false);
+            timer.Restart();
+            while (!task.IsCompleted && timer.Elapsed.TotalSeconds < 10) { Application.DoEvents(); Thread.Sleep(2); }
+            query.Text = "Прежний путь";
+            Application.DoEvents();
+            Check(task.IsCompleted && !task.IsFaulted && read.Visible && read.Parent!.ClientRectangle.Contains(read.Bounds),
+                "A possible self-link offers the disk reader on narrow screens");
+            read.PerformClick();
+            Check(window.RequestedModel == local, "Pass the local file, never the recorded share, to the saved reader");
             window.Close();
         }
         finally { Directory.Delete(folder, true); }

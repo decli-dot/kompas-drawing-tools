@@ -14,6 +14,7 @@ internal sealed partial class KompasAssembly
     internal static double? ProfileMillimetres(string raw)
     {
         string text=raw.Trim().ToLowerInvariant().Replace('m','м');
+        if (text.EndsWith("м.",StringComparison.Ordinal)) text=text.Substring(0,text.Length-1);
         bool mm=text.EndsWith("мм",StringComparison.Ordinal);
         bool metres=!mm && text.EndsWith("м",StringComparison.Ordinal);
         if (mm || metres) text=text.Substring(0,text.Length-(mm ? 2 : 1)).TrimEnd();
@@ -25,9 +26,42 @@ internal sealed partial class KompasAssembly
 
     internal static double? HoseCaption(string text)
     {
-        var match=Regex.Match(text,@"(?<![\p{L}\d])(?:L|длина)\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*(?:мм|mm|м|m)?)(?=$|@/|[\s;,)])",
+        // Consume the entire decimal and unit before validating them. Never
+        // retry an unknown unit as bare millimetres or a shorter integer.
+        const string number=@"(?>\d+(?:[.,]\d+)?)";
+        const string unit=@"\s*\p{L}+\.?(?=$|@/|[;,)]|\s(?!\s*[/²³^]))";
+        const string bareEnd=@"(?=\s*(?:$|\.\s*$|@/|[;)]|,(?!\s*\d)))";
+        var match=Regex.Match(text,@"(?<![\p{L}\d])(?:L|длина)\s*[:=]?\s*("+number+"(?:"+unit+"|"+bareEnd+"))",
             RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
         return match.Success ? ProfileMillimetres(match.Groups[1].Value) : null;
+    }
+
+    // Only an unambiguous pair of nominal dimensions identifies a hose
+    // section. Do not infer a diameter or wall thickness from its length.
+    private static readonly Regex HoseSize=new(
+        @"(?<![\p{L}\d.,])(?<length>(?:L|длина)\s*[:=]?\s*)?(?:[Ø⌀Ф]\s*)?(?<n>(?>\d+(?:[.,]\d+)?))"+
+        @"(?:\s*[xх×*]\s*(?<n>(?>\d+(?:[.,]\d+)?)))+"+
+        @"(?<end>\s*(?:мм|mm)(?![\p{L}\d])|(?=\s*(?:$|@/|[;)·]|[.,](?!\d)|(?:L|длина|ГОСТ|ТУ|DIN|ISO)\b)))?",
+        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+
+    internal static string HoseSection(params string[] captions)
+    {
+        string section="";
+        foreach (string caption in captions)
+        foreach (Match match in HoseSize.Matches(caption))
+        {
+            // Reject a malformed first candidate even if another pair follows.
+            if (match.Groups["length"].Success || !match.Groups["end"].Success) return "";
+            var values=match.Groups["n"].Captures;
+            bool Read(int n,out decimal value)=>decimal.TryParse(values[n].Value.Replace(',','.'),
+                NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out value) && value>0;
+            if (values.Count!=2 || !Read(0,out var a) || !Read(1,out var b)) return "";
+            string Mm(decimal value)=>value.ToString("0.############################",CultureInfo.GetCultureInfo("ru-RU"));
+            string pair=Mm(a)+" × "+Mm(b)+" мм";
+            if (section!="" && section!=pair) return "";
+            section=pair;
+        }
+        return section;
     }
 
     private void ReadHoseLength(ComDispatch source,ComponentRow row,ComDispatch? length)

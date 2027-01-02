@@ -83,16 +83,62 @@ internal static partial class Program
             draft=editing.RecoveryPath!;
             var copy=File.ReadAllBytes(draft);
             Check(editing.Move(0,0,1,0,0,out _),"Second move");
-            using (File.Open(draft,FileMode.Open,FileAccess.Read,FileShare.Read))
+            // A brief lock should clear within the automatic retry window.
+            using (var fileLock=File.Open(draft,FileMode.Open,FileAccess.Read,FileShare.Read))
             {
-                try { editing.Autosave(recovery,autosaved.Tree.Product);throw new InvalidOperationException("Locked draft replaced"); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                Check(File.ReadAllBytes(draft).SequenceEqual(copy),"Previous draft survived interrupted write");
+                var release=new System.Threading.Thread(()=>{ System.Threading.Thread.Sleep(35); fileLock.Dispose(); });
+                release.Start();
+                try { editing.Autosave(recovery,autosaved.Tree.Product); }
+                finally { release.Join(); }
             }
+            Check(editing.RecoveryPath==draft && editing.HasVerifiedRecovery && !editing.SavedSeparately &&
+                !File.ReadAllBytes(draft).SequenceEqual(copy),"Transient lock retries the original path");
+            editing.Step(false);
+            editing.Autosave(recovery,autosaved.Tree.Product);
+            copy=File.ReadAllBytes(draft);
+            editing.Step(true);
+            string previous=draft;
+            using (File.Open(previous,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                editing.Autosave(recovery,autosaved.Tree.Product);
+                draft=editing.RecoveryPath!;
+                Check(draft!=previous && editing.SavedSeparately && editing.HasVerifiedRecovery &&
+                    Guid.TryParseExact(Path.GetFileNameWithoutExtension(draft),"N",out _) &&
+                    File.ReadAllBytes(previous).SequenceEqual(copy),"A locked draft forks to a discoverable verified copy");
+            }
+            var log=SessionDiagnostics.Snapshot();
+            Check(log.Contains("отдельная автокопия проверена") && log.Contains("Windows 32") &&
+                !log.Contains(recovery) && !log.Contains(Path.GetFileName(previous)) &&
+                !log.Contains(autosaved.Tree.Product.Description),"Diagnostic codes only, no recovery path or product");
             editing.Autosave(recovery,autosaved.Tree.Product);
             Check(Directory.GetFiles(recovery).Single()==draft && !File.ReadAllBytes(draft).SequenceEqual(copy),
-                "Retry replaces just the live draft");
+                "Keep the new name and retire only the original draft");
+            var second=Fixture();
+            SheetEdits.Open(second.Plan,SheetLayoutFile.Read(draft),draft,default,recovery:true);
+            var concurrent=second.Plan.Edits!;
+            Check(editing.Move(0,0,1,0,0,out _),"First editor changed the draft");
+            editing.Autosave(recovery,autosaved.Tree.Product);
+            Check(!concurrent.HasVerifiedRecovery,"Existing path alone cannot prove recovery");
+            concurrent.Autosave(recovery,second.Tree.Product);
+            Check(concurrent.SavedSeparately && concurrent.HasVerifiedRecovery && concurrent.RecoveryPath!=draft &&
+                editing.HasVerifiedRecovery,"Two editors cannot overwrite one another");
+            var alternate=Path.Combine(folder,"Вариант.kdtcut");
+            Check(concurrent.Save(alternate,second.Tree.Product)==null && editing.HasVerifiedRecovery &&
+                Directory.GetFiles(recovery).Single()==draft,"Save As cannot delete another editor's draft");
+            File.Delete(alternate);
+            editing.Step(false);
+            editing.Autosave(recovery,autosaved.Tree.Product);
+            File.SetAttributes(draft,File.GetAttributes(draft)|FileAttributes.ReadOnly);
+            try
+            {
+                editing.Autosave(recovery,autosaved.Tree.Product);
+                Check(editing.RecoveryPath!=draft && editing.SavedSeparately && editing.HasVerifiedRecovery &&
+                    File.Exists(draft),"Read-only draft falls back to another name");
+            }
+            finally { File.SetAttributes(draft,File.GetAttributes(draft)&~FileAttributes.ReadOnly); }
+            draft=editing.RecoveryPath!;
+            editing.Autosave(recovery,autosaved.Tree.Product);
+            Check(Directory.GetFiles(recovery).Single()==draft,"Clean up only a matching obsolete copy");
             var restored=Fixture();
             SheetEdits.Open(restored.Plan,SheetLayoutFile.Read(draft),draft,default,recovery:true);
             var recovered=restored.Plan.Edits!;
@@ -110,6 +156,20 @@ internal static partial class Program
             Check(recovered.Save(final,restored.Tree.Product)==null,"Retry draft cleanup");
             Check(!File.Exists(draft) && recovered.IsSaved && File.ReadAllBytes(path).SequenceEqual(original),
                 "Manual save after recovery must leave the older project intact");
+            Check(recovered.Move(0,0,1,0,0,out _),"Undo cleanup fixture");
+            recovered.Autosave(recovery,restored.Tree.Product);
+            string obsolete=recovered.RecoveryPath!;
+            using (File.Open(obsolete,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                recovered.Step(false);
+                try { recovered.Autosave(recovery,restored.Tree.Product);throw new InvalidOperationException("Locked cleanup"); }
+                catch (IOException) { }
+                Check(recovered.IsSaved && !recovered.HasVerifiedRecovery,"Undo kept manual state");
+            }
+            File.WriteAllBytes(obsolete,original);
+            Check(recovered.RetryCleanup() && File.ReadAllBytes(obsolete).SequenceEqual(original),
+                "A delayed cleanup must check the version again");
+            File.Delete(obsolete);
             Directory.Delete(recovery);
 
             var storage=new PreferencesStore(Path.Combine(folder,"autosave-settings.json"));
@@ -141,6 +201,10 @@ internal static partial class Program
             Check(resumed.IsSaved && resumed.Move(0,0,8,10,0,out _) && !resumed.IsSaved && !resumed.CanRedo,
                 "Edit and branch after load");
             resumed.Save(path,b.Tree.Product);
+            var committed=File.ReadAllBytes(path);
+            try { edits.Save(path,a.Tree.Product);throw new InvalidOperationException("Overwrote a changed manual file"); }
+            catch (IOException) { }
+            Check(committed.SequenceEqual(File.ReadAllBytes(path)),"Manual save must respect the last known revision");
             Check(!edits.CheckSavedFile() && edits.FileName==null && edits.Unsaved && edits.CanUndo &&
                 resumed.CheckSavedFile(),"External replacement must not be overwritten by quick save");
             CheckRefreshSafety(a.Tree,a.Plan);

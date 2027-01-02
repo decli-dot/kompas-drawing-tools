@@ -51,14 +51,21 @@ internal sealed partial class KompasAssembly
         }
         if (row.RolledShell)
             return UnrollShell(doc, parameters, bodyId, row);
+        bool created=parameters.GetBool("IsCreated");
+        var savedMatrix=created ? UnfoldMatrix(doc) : null;
+        // UpdateParam can persist a fixed face without creating ksVPUnfold.
+        // Only recover a single flat solid with a unique pair of sheet skins.
+        bool missingView=created && savedMatrix==null;
+        if (missingView && (row.HasBends || bodyId!=null || row.ModelThickness is not (>0 and <double.PositiveInfinity)))
+            throw new UserInputException("В модели нет ориентации «Развёртка». Задайте её в КОМПАСе.");
         double[] matrix;
-        bool savedView=parameters.GetBool("IsCreated");
-        if (savedView)
-            matrix = UnfoldMatrix(doc);
+        if (savedMatrix!=null && (row.HasBends || !(row.ModelThickness>0)))
+            matrix=savedMatrix;
         else
         {
-            matrix = CreateUnfold(doc, feature, parameters, bodyId);
-            SaveCopy(doc, source);
+            matrix=CreateUnfold(doc,feature,parameters,bodyId,row,token,savedMatrix,requireSkin:missingView);
+            if (matrix!=savedMatrix) SaveCopy(doc,source);
+            if (missingView) result.Notes.Add("Ориентация развёртки восстановлена по плоскостям листа.");
         }
 
         using var versions = As(part, "IEmbodimentsManager");
@@ -68,14 +75,33 @@ internal sealed partial class KompasAssembly
         var dxf=Project();
         // A saved view tilted to the sheet can project both skins, omit the
         // bend axes and turn round holes into ellipses. Reorient only the copy.
-        if (savedView && row.HasBends && !dxf.Closed && !dxf.Geometry.Any(c=>c.Style==CuttingDxf.Fold))
+        bool MissingAxes() => !dxf.Geometry.Any(c=>c.Style==CuttingDxf.Fold);
+        int count=row.HasBends && MissingAxes() ? FoldCount(feature,bodyId) : 0;
+        if (count>0)
         {
-            matrix=CreateUnfold(doc,feature,parameters,bodyId);
-            SaveCopy(doc,source);
-            splines.Clear();
-            dxf=Project();
-            if (!dxf.Geometry.Any(c=>c.Style==CuttingDxf.Fold))
-                throw new UserInputException("Не подтверждены оси гибов на развёртке.");
+            if (savedMatrix!=null)
+            {
+                matrix=CreateUnfold(doc,feature,parameters,bodyId,row,token);
+                SaveCopy(doc,source);
+                splines.Clear();
+                dxf=Project();
+            }
+            if (MissingAxes())
+            {
+                // A closed end view is just as unsafe as an open projection.
+                // An alternative must prove the area and every expected axis.
+                if (bodyId!=null || row.ModelThickness is not double thickness || !(thickness>0))
+                    throw new UserInputException(PlaneIssue);
+                CreateUnfold(doc,feature,parameters,bodyId,row,token,matrix);
+                var plane=RebuiltSheetPlane(doc,parameters,thickness,token);
+                matrix=plane.Matrix;
+                SaveCopy(doc,source);
+                splines.Clear();
+                dxf=Project();
+                if (!dxf.Closed || dxf.Geometry.Count(c=>c.Style==CuttingDxf.Fold)!=count ||
+                    FlatArea.Measure(dxf) is not double area || !SameSheetArea(area*1e6,plane.Area))
+                    throw new UserInputException(PlaneIssue);
+            }
             result.Notes.Add("Ориентация развёртки уточнена по неподвижной грани.");
         }
         int gaps = dxf.GapCount;
@@ -176,10 +202,14 @@ internal sealed partial class KompasAssembly
                 // Pick the same side for the viewer, DXF, FRW and stock layouts, even without annotations.
                 {
                     using var model = As(doc, "IKompasDocument3D");
-                    if (body == null && splines.Count == 0 && dxf.HasBranches)
-                        dxf = CheckChamferLines(projection, model, part, dxf);
-                    if (dxf.Closed && splines.Count==0 && ClosedFormingFaces(sheet) is { } faces)
-                        dxf=CheckClosedFormings(faces,part,projection,model,row,dxf,result);
+                    if (splines.Count==0 && (dxf.Closed || dxf.HasBranches))
+                    {
+                        var faces=ClosedFormingFaces(sheet);
+                        if (body==null && (dxf.HasBranches || row.HasSheetChamfers))
+                            dxf=CheckChamferLines(projection,model,part,dxf,row,result,token,faces!=null);
+                        if (dxf.Closed && faces!=null)
+                            dxf=CheckClosedFormings(faces,part,projection,model,row,dxf,result);
+                    }
                     foreach (var line in dxf.Geometry.Where(c => c.Style == CuttingDxf.Fold))
                     {
                         try { bends.Add(LocateBend(projection, model, line.Points, row.ModelThickness)); }
@@ -206,7 +236,7 @@ internal sealed partial class KompasAssembly
     private static bool SameMatrix(double[] actual, double[] expected) =>
         actual.Length == expected.Length && actual.Zip(expected, (a, b) => Math.Abs(a - b) < 1e-8).All(equal => equal);
 
-    private double[] UnfoldMatrix(ComDispatch doc)
+    private double[]? UnfoldMatrix(ComDispatch doc)
     {
         // In v23 setting ProjectionName alone can silently select the front
         // view. Use the transform saved for ksVPUnfold, in any UI language.
@@ -218,7 +248,7 @@ internal sealed partial class KompasAssembly
             using var view = views.RequireObject("ViewProjection", i);
             if (view.GetInt("ViewProjectonType") == 9) return Matrix(view);
         }
-        throw new UserInputException("В модели нет ориентации «Развёртка». Задайте её в КОМПАСе.");
+        return null;
     }
 
     private static double[] Matrix(ComDispatch obj)
@@ -233,37 +263,6 @@ internal sealed partial class KompasAssembly
         if (id == null) return true;
         using var owner = face.RequireObject("Body");
         return owner.GetInt("BodyId") == id;
-    }
-
-    private double[] CreateUnfold(ComDispatch doc, ComDispatch feature, ComDispatch parameters, int? bodyId)
-    {
-        // Called only on an isolated M3D. KOMPAS calculates bend allowances
-        // from the sheet model. Keep the largest flat face stationary.
-        ComDispatch? fixedFace = null;
-        double area = 0;
-        try
-        {
-            foreach (var item in Objects(feature.Get<object>("ModelObjects", 6))) // o3d_face
-            {
-                using var face = As(item, "IFace");
-                if (!face.GetBool("IsPlanar") || !MatchesBody(face, bodyId)) continue;
-                double value = Convert.ToDouble(face.Call("GetArea", 1));
-                if (value <= area) continue;
-                fixedFace?.Dispose();
-                fixedFace = face.Retain();
-                area = value;
-            }
-            if (fixedFace == null) throw new UserInputException("Не найдена плоская грань для развёртки.");
-            using var surface = fixedFace.RequireObject("MathSurface");
-            var matrix = Matrix(surface);
-            parameters.Set("FixedFaces", fixedFace);
-            using var model = As(doc, "IKompasDocument3D");
-            if (!Convert.ToBoolean(parameters.Call("UpdateParam")) || !Convert.ToBoolean(model.Call("RebuildDocument")) ||
-                !parameters.GetBool("IsCreated"))
-                throw new UserInputException("Задайте параметры развёртки в модели и обновите состав.");
-            return matrix;
-        }
-        finally { fixedFace?.Dispose(); }
     }
 
     private CuttingDxf ReadCurves(ComDispatch geometry, List<CuttingDxf.Curve>? deferred = null, CancellationToken token = default)
@@ -342,7 +341,8 @@ internal sealed partial class KompasAssembly
         return chamfers;
     }
 
-    private CuttingDxf CheckChamferLines(ComDispatch projection, ComDispatch model, ComDispatch part, CuttingDxf flat)
+    private CuttingDxf CheckChamferLines(ComDispatch projection, ComDispatch model, ComDispatch part,
+        CuttingDxf flat,ComponentRow row,ExportResult result,CancellationToken token,bool checkFormingsNext)
     {
         var chamfers = ActiveChamfers(part);
         if (chamfers.Count == 0) return flat;
@@ -355,13 +355,17 @@ internal sealed partial class KompasAssembly
             using var operation = As(owner,"IModelObject");
             return chamfers.Contains(operation.GetInt("Reference"));
         }
-        return flat.FilterChamfers((x1,y1,x2,y2) =>
+        bool Inside(double x1,double y1,double x2,double y2)
         {
+            token.ThrowIfCancellationRequested();
             using var left = projection.Call("FindFace",x1,y1,model) as ComDispatch;
             if (left == null) return false;
             using var right = projection.Call("FindFace",x2,y2,model) as ComDispatch;
-            return right != null && (Chamfer(left) || Chamfer(right));
-        });
+            return right!=null && !left.IsSameObject(right) && (Chamfer(left) || Chamfer(right));
+        }
+        var joined=flat.FilterChamfers(Inside);
+        return CheckClosedChamfers(joined,Inside,()=>(result.Solid ?? SolidMesh(part,row,token)).ThroughOpenings(),
+            checkFormingsNext);
     }
 
     // Work in model coordinates on the actual trimmed edge, not the preview

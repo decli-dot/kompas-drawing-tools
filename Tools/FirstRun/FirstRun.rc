@@ -1,0 +1,22 @@
+#pragma code_page(65001)
+#include <winresrc.h>
+#include "Resources.h"
+
+1 ICON "DrawingTools.ico"
+
+IDD_RUNTIME DIALOGEX 0, 0, 340, 179
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "Первый запуск · KOMPAS Engineering Tools"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", IDC_HEADING, 36, 13, 295, 20, SS_NOPREFIX
+    LTEXT "", IDC_SUMMARY, 14, 39, 312, 34, SS_NOPREFIX
+    LTEXT "Microsoft .NET Framework 4.8", IDC_SUBJECT, 31, 87, 186, 14
+    LTEXT "", IDC_DETAIL, 31, 103, 184, 16, SS_NOPREFIX
+    LTEXT "", IDC_EXPLAIN, 14, 38, 312, 68, SS_NOPREFIX
+    PUSHBUTTON "Как установить", IDC_HELP_LINK, 222, 88, 96, 23, BS_OWNERDRAW
+    PUSHBUTTON "Открыть сайт Microsoft", IDC_WEBSITE, 14, 108, 142, 22, BS_OWNERDRAW
+    PUSHBUTTON "Все компоненты", IDC_MORE, 13, 146, 96, 22, BS_OWNERDRAW
+    PUSHBUTTON "Проверить снова", IDRETRY, 158, 146, 99, 22, BS_OWNERDRAW
+    PUSHBUTTON "Закрыть", IDCANCEL, 262, 146, 65, 22, BS_OWNERDRAW
+END

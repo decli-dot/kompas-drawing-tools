@@ -28,6 +28,7 @@ internal sealed class GitHubRelease
         [DataMember(Name="draft", IsRequired=true)] public bool Draft { get; set; }
         [DataMember(Name="prerelease", IsRequired=true)] public bool Preview { get; set; }
         [DataMember(Name="assets")] public Asset[]? Assets { get; set; }
+        [DataMember(Name="body")] public string? Body { get; set; }
     }
 
     [DataContract]
@@ -42,11 +43,18 @@ internal sealed class GitHubRelease
 
     internal readonly Version Version;
     internal readonly string Digest;
+    internal readonly string Notes;
     internal readonly int Size;
     private readonly string url;
 
-    private GitHubRelease(Version version, string url, string digest, int size) =>
+    private GitHubRelease(Version version, string url, string digest, int size, string? notes)
+    {
         (Version, this.url, Digest, Size) = (version, url, digest, size);
+        // Display only. Never resolve links, assets or checksums from release notes.
+        string text = (notes ?? "").Trim().Replace("\0", "").Replace("**", "");
+        if (text.Length > 6000) text = text.Substring(0, char.IsHighSurrogate(text[5999]) ? 5999 : 6000) + "…";
+        Notes = string.Join("\r\n", text.Replace("\r\n", "\n").Split('\n').Select(line => line.TrimStart('#', ' ')));
+    }
 
     internal static async Task<GitHubRelease?> CheckAsync(HttpClient client, CancellationToken token)
     {
@@ -69,7 +77,7 @@ internal sealed class GitHubRelease
         if (asset.Size <= 0 || asset.Size > ReleaseUpdates.MaxPackageBytes ||
             asset.Digest == null || !Regex.IsMatch(asset.Digest, @"\Asha256:[A-Fa-f0-9]{64}\z"))
             throw new InvalidDataException("Не удалось подтвердить размер или SHA-256 файла на GitHub.");
-        return new GitHubRelease(version, expected, asset.Digest.Substring(7), asset.Size);
+        return new GitHubRelease(version, expected, asset.Digest.Substring(7), asset.Size, data.Body);
     }
 
     internal async Task<byte[]> DownloadAsync(HttpClient client, IProgress<int>? progress, CancellationToken token)

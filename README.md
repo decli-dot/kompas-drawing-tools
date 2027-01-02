@@ -8,13 +8,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.13.0/KompasDrawingTools.exe"><picture><source media="(max-width: 560px)" srcset="docs/images/product/exe-small.svg"><img src="docs/images/product/exe.svg" alt="Скачать EXE для Windows x64"></picture></a>
+<a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.14.0/KompasDrawingTools.exe"><picture><source media="(max-width: 560px)" srcset="docs/images/product/exe-small.svg"><img src="docs/images/product/exe.svg" alt="Скачать EXE для Windows x64"></picture></a>
   <a href="#трейлер"><picture><source media="(max-width: 560px)" srcset="docs/images/product/trailer-small.svg"><img src="docs/images/product/trailer.svg" alt="KOMPAS Engineering Tools в работе. Трейлер с музыкой, 2 мин 8 с, MP4"></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.13.0"><strong>Версия 0.13.0</strong></a> для КОМПАС-3D&nbsp;v23 &nbsp; Windows&nbsp;x64&nbsp;·&nbsp;.NET&nbsp;Framework&nbsp;4.8<br>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.13.0/KompasDrawingTools-0.13.0-win-x64.zip" title="Скачать ZIP с инструкцией">ZIP</a> · <a href="#первый-запуск">Запуск</a> · <a href="CHANGELOG.md">Что&nbsp;нового</a> · <a href="#руководства-и-поддержка">Помощь</a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/tag/v0.14.0"><strong>Версия 0.14.0</strong></a> для КОМПАС-3D&nbsp;v23 &nbsp; Windows&nbsp;x64&nbsp;·&nbsp;.NET&nbsp;Framework&nbsp;4.8<br>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.14.0/KompasDrawingTools-0.14.0-win-x64.zip" title="Скачать ZIP с проверкой компонентов и инструкцией">ZIP с проверкой компонентов</a> · <a href="#первый-запуск">Запуск</a> · <a href="CHANGELOG.md">Что&nbsp;нового</a> · <a href="#руководства-и-поддержка">Помощь</a>
 </p>
 
 ## Один лист на 22 детали
@@ -133,15 +133,15 @@ https://github.com/user-attachments/assets/ec247e89-e35b-43f3-bea3-72422ded776c
 ## Первый запуск
 
 <p align="center">
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.13.0/KompasDrawingTools.exe"><picture><source media="(max-width: 560px)" srcset="docs/images/product/exe-small.svg"><img src="docs/images/product/exe.svg" alt="Скачать EXE для Windows x64"></picture></a>
-  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.13.0/KompasDrawingTools-0.13.0-win-x64.zip"><picture><source media="(max-width: 560px)" srcset="docs/images/product/zip-small.svg"><img src="docs/images/product/zip.svg" alt="Скачать ZIP с инструкцией"></picture></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.14.0/KompasDrawingTools.exe"><picture><source media="(max-width: 560px)" srcset="docs/images/product/exe-small.svg"><img src="docs/images/product/exe.svg" alt="Скачать EXE для Windows x64"></picture></a>
+  <a href="https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.14.0/KompasDrawingTools-0.14.0-win-x64.zip"><picture><source media="(max-width: 560px)" srcset="docs/images/product/zip-small.svg"><img src="docs/images/product/zip.svg" alt="Скачать ZIP с проверкой компонентов и инструкцией"></picture></a>
 </p>
 
 <details>
 <summary><strong>Как запустить программу без установки</strong></summary>
 
-1. Сохраните EXE или распакуйте ZIP в папку с правом записи. [Проверить SHA-256](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.13.0/SHA256SUMS.txt).
-2. Запустите КОМПАС-3D v23 и `KompasDrawingTools.exe` с одинаковыми правами.
+1. Сохраните EXE или распакуйте ZIP в папку с правом записи. [Проверить SHA-256](https://github.com/decli-dot/kompas-drawing-tools/releases/download/v0.14.0/SHA256SUMS.txt).
+2. Запустите КОМПАС-3D v23 и `KompasDrawingTools.exe` с одинаковыми правами. Если не уверены, что установлен .NET Framework 4.8, сначала откройте `Первый запуск.exe` из распакованного ZIP. Повторная проверка доступна в программе через **F1 → Компоненты…**.
 3. На вкладке **«Технологическая проработка»** нажмите <kbd>Ctrl</kbd>+<kbd>O</kbd>, выберите сборку или деталь и нажмите **«Проверить» → «Проверить изделие»**.
 
 </details>

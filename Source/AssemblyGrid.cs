@@ -17,16 +17,19 @@ internal sealed class AssemblyGrid : WorkshopGrid
     internal int LabelOffset(DataGridViewColumn column) => column.HeaderCell.Tag is string ? GroupHeaderHeight : 0;
     internal int HeaderPixels(int value) => this.Dp(value);
     internal int CheckHeight => HeaderPixels(27);
-    internal readonly ContextMenuStrip RowMenu = new() { Renderer = new ChoiceMenuRenderer() };
+    internal readonly ContextMenuStrip RowMenu = new WorkshopMenu();
     private DataGridViewRow? menuRow;
     internal event Action<string>? CopyFailed;
     internal event Action<ComponentNode>? OpenModelRequested;
+    internal event Action? DetailsRequested;
 
     internal AssemblyGrid()
     {
         var open = new ToolStripMenuItem("Открыть в КОМПАСе", null, (_, _) => OpenCurrentModel())
             { ShortcutKeyDisplayString = "Ctrl+Enter" };
         RowMenu.Items.Add(open);
+        RowMenu.Items.Add(new ToolStripMenuItem("Сведения…",null,(_,_)=>ShowCurrentDetails())
+            { ShortcutKeyDisplayString="Ctrl+I" });
         RowMenu.Items.Add(new ToolStripSeparator());
         var copyMark = new ToolStripMenuItem("Копировать обозначение", null, (_, _) =>
         {
@@ -100,6 +103,13 @@ internal sealed class AssemblyGrid : WorkshopGrid
     private void OpenCurrentModel()
     {
         if (Enabled && CurrentRow?.Tag is ComponentNode node) OpenModelRequested?.Invoke(node);
+    }
+
+    private void ShowCurrentDetails()
+    {
+        if (!Enabled || CurrentRow?.Tag is not ComponentNode) return;
+        DetailsRequested?.Invoke();
+        if (CanFocus) Focus();
     }
 
     internal void UpdateHeaderHeight()
@@ -235,7 +245,7 @@ internal sealed class AssemblyGrid : WorkshopGrid
             if (cell.OwningColumn.Name == "name" && cell.OwningRow.Tag is ComponentNode node)
                 return node.Item.DisplayName;
             if (cell is DataGridViewCheckBoxCell)
-                return cell.ReadOnly ? "" : cell.Value is true ? "Да" : "Нет";
+                return AssemblyPage.ParameterMode(cell) ?? (cell.ReadOnly ? "" : cell.Value is true ? "Да" : "Нет");
             return Convert.ToString(cell.Value) ?? "";
         }
         string RowValue(DataGridViewColumn column)
@@ -264,6 +274,11 @@ internal sealed class AssemblyGrid : WorkshopGrid
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData==(Keys.Control|Keys.I))
+        {
+            ShowCurrentDetails();
+            return true;
+        }
         if (keyData == (Keys.Control | Keys.Enter))
         {
             OpenCurrentModel();

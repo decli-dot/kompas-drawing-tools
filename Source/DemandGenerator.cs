@@ -4,12 +4,31 @@ using System.Linq;
 
 namespace KompasDrawingTools;
 
+// UI links refer to the generated paragraph ranges, never to their editable text.
+// Identical subtrees can originate from more than one connection.
+internal sealed class BuilderBlock
+{
+    internal int Start { get; }
+    internal int Count { get; }
+    internal List<(string Field, int Index)> Sources { get; } = new();
+    internal BuilderBlock(int start, int count) { Start = start; Count = count; }
+}
+
 internal sealed class BuilderResult
 {
     internal BuilderPreset Active { get; } = new BuilderPreset();
     internal List<(DemandFilter Field, int Index)> Fields { get; } = new List<(DemandFilter, int)>();
     internal HashSet<(FilterValue Choice, int Index)> HiddenChoices { get; } = new HashSet<(FilterValue, int)>();
     internal List<string> Errors { get; } = new List<string>();
+    internal List<BuilderBlock> Blocks { get; } = new();
+    internal List<(string Message, string Field, int Index, bool Missing)> Issues { get; } = new();
+
+    internal void Report(string message, string field, int index, bool missing = false)
+    {
+        Errors.Add(message);
+        Issues.Add((message, field, index, missing));
+    }
+
     internal DemandTemplate? Template { get; set; }
     internal List<string> Origins { get; } = new List<string>();
     internal bool Ready => Errors.Count == 0 && Template != null;
@@ -17,10 +36,20 @@ internal sealed class BuilderResult
     internal string MarkedPreview(bool explain)
     {
         if (Template == null) return "";
-        return string.Concat(Template.GetParagraphs()
-            .Select((line, i) => (i == 0 ? "" : line.Number == null && line.Level > 0 ? Environment.NewLine :
-                Environment.NewLine + Environment.NewLine) + new string(' ', line.Level * 3) + line.MarkedText +
-                (explain ? Environment.NewLine + "    → " + Origins[i] : "")));
+        var lines = Template.GetParagraphs().ToArray();
+        return MarkedRange(lines, 0, lines.Length, explain);
+    }
+
+    internal string MarkedRange(DemandParagraph[] lines, int start, int count, bool explain)
+    {
+        return string.Concat(Enumerable.Range(start, count).Select(i =>
+        {
+            var line = lines[i];
+            var gap = i == start ? "" : line.Number == null && line.Level > 0 ? Environment.NewLine :
+                Environment.NewLine + Environment.NewLine;
+            return gap + new string(' ', line.Level * 3) + line.MarkedText +
+                (explain ? Environment.NewLine + "    → " + Origins[i] : "");
+        }));
     }
 }
 
@@ -49,7 +78,7 @@ internal static class DemandGenerator
                 {
                     if (!TemplateFields.Number(value, out string number))
                     {
-                        if (f.Required || value.Length > 0) result.Errors.Add("Введите положительное число в поле «" + f.Name + "»" + suffix + ".");
+                        if (f.Required || value.Length > 0) result.Report("Введите положительное число в поле «" + f.Name + "»" + suffix + ".", f.Id, index, value.Length == 0);
                         value = "";
                     }
                     else value = number;
@@ -67,7 +96,7 @@ internal static class DemandGenerator
                     else if (!f.Values.Any(v => v.Id == value && !result.HiddenChoices.Contains((v, index))))
                         value = f.Toggle ? "no" : "";
                     if (value.Length == 0 && f.Required)
-                        result.Errors.Add((f.Multiple ? "Выберите хотя бы один вариант в поле «" : "Выберите «") + f.Name + "»" + suffix + ".");
+                        result.Report((f.Multiple ? "Выберите хотя бы один вариант в поле «" : "Выберите «") + f.Name + "»" + suffix + ".", f.Id, index, true);
                 }
                 active.Set(f.Id, value, index);
                 result.Fields.Add((f, index));
@@ -80,7 +109,7 @@ internal static class DemandGenerator
             bool chosen = result.Fields.Any(x => x.Index == index && x.Field.When?.Field == parent.Id &&
                 (x.Field.Toggle ? active.Get(x.Field.Id, index) == "yes" : active.Get(x.Field.Id, index).Length != 0));
             if (!chosen && result.Errors.Count == 0)
-                result.Errors.Add("«" + parent.Name + "» — выберите хотя бы один вариант или отключите этот параметр.");
+                result.Report("«" + parent.Name + "» — выберите хотя бы один вариант или отключите этот параметр.", parent.Id, index, true);
         }
     }
 
@@ -95,7 +124,7 @@ internal static class DemandGenerator
         bool missingSelections = result.Errors.Count != 0;
         var active = result.Active;
         var entries = new List<DemandEntry>();
-        var seen = new HashSet<string>();
+        var seen = new Dictionary<string, BuilderBlock>();
         var slots = new List<(string Slot, string Scope, int Index, DemandRule Rule)>();
         var required = new List<(string Slot, string Scope, int Index, DemandRule Rule)>();
         // Global variants also apply to a connection. Two separate instances
@@ -106,14 +135,16 @@ internal static class DemandGenerator
             (a.Scope.Length == 0 || b.Scope.Length == 0 || a.Scope == b.Scope && a.Index == b.Index);
         var groupMap = book.Filters.ToDictionary(f => f.Id, f => book.GroupOf(f.Id));
         string Origin(DemandRule r) => r.Name + " · " + book.Explain(r);
-        void Error(string message)
+        void Error(string message, string field = "", int index = 0)
         {
-            if (!result.Errors.Contains(message)) result.Errors.Add(message);
+            if (!result.Errors.Contains(message)) result.Report(message, field, index);
         }
 
         foreach (var root in DimensionRules.OrderedPoints(book, active))
         {
             string scope = book.Scope(root) ?? "";
+            string source = scope.Length != 0 ? scope : root.Conditions.FirstOrDefault()?.Field ??
+                TemplateFields.Keys(root.Text).FirstOrDefault() ?? "";
             int count = scope == "" ? 1 : Math.Max(1, active.Picks.Count(p => p.Field == scope));
             for (int index = 0; index < count; index++)
             {
@@ -137,7 +168,7 @@ internal static class DemandGenerator
                     var candidate = (r.Slot, scope, index, r);
                     var other = slots.FirstOrDefault(item => Overlap(item, candidate)).Rule;
                     if (other != null)
-                        Error(context + "Конфликт «" + r.Slot + "». Подходят «" + other.Name + "» и «" + r.Name + "».");
+                        Error(context + "Конфликт «" + r.Slot + "». Подходят «" + other.Name + "» и «" + r.Name + "».", source, index);
                     slots.Add(candidate);
                 }
 
@@ -148,7 +179,7 @@ internal static class DemandGenerator
                     {
                         void Missing(string field)
                         {
-                            if (!missingSelections) Error(context + "Для «" + rule.Name + "» нужно значение фильтра «" + field + "».");
+                            if (!missingSelections) Error(context + "Для «" + rule.Name + "» нужно значение фильтра «" + field + "».", source, index);
                         }
                         var key = rule.Action == RuleAction.ListItem ?
                             TemplateFields.Keys(line).FirstOrDefault(k => fields[k].Multiple) : null;
@@ -183,10 +214,10 @@ internal static class DemandGenerator
                             .Select(s => new DemandEntry(s, level, numbered).WithSentenceEnding().Text);
                         var text = string.Join(" ", sentences);
                         try { KompasTextRuns.ValidateRoughness(text); }
-                        catch (UserInputException ex) { Error(context + "«" + r.Name + "». " + ex.Message); return; }
+                        catch (UserInputException ex) { Error(context + "«" + r.Name + "». " + ex.Message, source, index); return; }
                         if (text.Length == 0)
                         {
-                            if (!missingSelections) Error(context + "Нет текста для пункта «" + r.Name + "».");
+                            if (!missingSelections) Error(context + "Нет текста для пункта «" + r.Name + "».", source, index);
                             return;
                         }
                         string why = string.Join(Environment.NewLine + "    → ", new[] { r }.Concat(expanded.Select(pair => pair.Rule)).Select(Origin));
@@ -215,11 +246,15 @@ internal static class DemandGenerator
                     while (end < section.Count && section[end].Row.Level > 0) end++;
                     var subtree = section.GetRange(start, end - start);
                     string identity = string.Concat(subtree.Select(s => $"{s.Row.Level}/{s.Row.Numbered}/{s.Row.Text.Length}/{s.Row.Text}"));
-                    if (seen.Add(identity))
+                    if (!seen.TryGetValue(identity, out var block))
                     {
+                        block = new BuilderBlock(entries.Count, subtree.Count);
+                        seen.Add(identity, block);
+                        result.Blocks.Add(block);
                         entries.AddRange(subtree.Select(s => s.Row));
                         result.Origins.AddRange(subtree.Select(s => s.Origin));
                     }
+                    if (!block.Sources.Contains((source, index))) block.Sources.Add((source, index));
                     start = end;
                 }
             }
@@ -228,7 +263,7 @@ internal static class DemandGenerator
         {
             string prefix = check.Scope.Length == 0 ? "" :
                 book.Filters.First(f => f.Id == check.Scope).Name + " " + (check.Index + 1) + " · ";
-            Error(prefix + check.Rule.Text);
+            Error(prefix + check.Rule.Text, check.Rule.Conditions.FirstOrDefault()?.Field ?? check.Scope, check.Index);
         }
         if (entries.Count == 0) Error("Для этих условий нет подходящих требований.");
         else result.Template = new DemandTemplate { Name = active.Name.Length == 0 ? "Конструктор ТТ" : active.Name,

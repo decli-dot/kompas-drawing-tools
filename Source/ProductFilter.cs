@@ -52,6 +52,8 @@ internal sealed class FilterPreset
 {
     [DataMember] public ProductFilter Filter { get; set; } = new ProductFilter();
     [DataMember(EmitDefaultValue = false)] public string? Variant { get; set; }
+    [DataMember(EmitDefaultValue = false)] public string? VariantFingerprint { get; set; }
+    [DataMember(EmitDefaultValue = false)] public bool? InsertDemand { get; set; }
     [DataMember(EmitDefaultValue = false)] public List<CatalogComponent>? Components { get; set; }
     internal bool Valid => Filter?.Valid == true && Filter.Complete && (Components == null ||
         Filter.Type == ProductFilter.Combined && Components.All(c => c?.Filter?.Valid == true && c.Filter.Complete &&

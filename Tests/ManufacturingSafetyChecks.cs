@@ -11,6 +11,8 @@ internal static partial class Program
     private static void CheckManufacturingSafety(string folder)
     {
         CheckScratchModels(folder);
+        CheckSavedAssemblyContext(folder);
+        CheckScratchImages(folder);
         CheckCutReview(folder);
         CheckClosedForming();
         CheckMeasuredBeam();
@@ -19,6 +21,71 @@ internal static partial class Program
         CheckStockResolution(folder);
         CheckPrismComparison();
         Console.WriteLine("PASS: cut layers, bore decisions, beam stock, source conflicts and comparison of flat bodies.");
+    }
+
+    private static void CheckScratchImages(string folder)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(folder,"image-input")).FullName;
+        string part = Path.Combine(root,"part.m3d");
+        string picture = Path.Combine(Directory.CreateDirectory(Path.Combine(root,"images")).FullName,"stamp.png");
+        string other = Path.Combine(root,"stamp.png");
+        File.WriteAllText(part,"model");
+        File.WriteAllText(picture,"linked");
+        File.WriteAllText(other,"unrelated");
+        const string prefix = @"\\server\project\";
+        var history = new NetworkLinks.Finding(part,NetworkLinks.Kind.FormerLocation,prefix+"part.m3d");
+        NetworkLinks.Finding Image(string path) => new(part,NetworkLinks.Kind.Image,prefix+path);
+        var image = Image(@"images\stamp.png");
+        var links = new[] { history, image, image, Image(@"..\stamp.png"), Image(@".\stamp.png"),
+            Image(@"extra\..\stamp.png"), Image(@"\stamp.png"), Image("stamp.png:stream"),
+            new NetworkLinks.Finding(part,NetworkLinks.Kind.Image,@"\\other\share\stamp.png"),
+            new NetworkLinks.Finding("other.m3d",NetworkLinks.Kind.Image,prefix+"stamp.png") };
+        var confirmed = new[] { other,picture };
+        var images = KompasAssembly.AssemblyScratch.ImageFiles(part,links,confirmed);
+        Check(images.SequenceEqual(new[] { picture }) &&
+            KompasAssembly.AssemblyScratch.ImageFiles(part,links,new[] { other }).Length == 0 &&
+            KompasAssembly.AssemblyScratch.ImageFiles(part,new[] { image },confirmed).Length == 0,
+            "Resolve only the original relative image confirmed by the local CAD reference");
+        string area;
+        using (var mirror = new KompasAssembly.AssemblyScratch())
+        {
+            area = mirror.PartFolder(part,images,default);
+            string name = "KDT-" + Guid.NewGuid().ToString("N") + ".m3d";
+            string nested = Path.Combine(area,name), flat = Path.Combine(Path.GetTempPath(),name);
+            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { flat,part,Path.Combine(root,name) };
+            Check(KompasAssembly.AssemblyScratch.CanSavePart(flat,owned) &&
+                !KompasAssembly.AssemblyScratch.CanSavePart(nested,owned) &&
+                !KompasAssembly.AssemblyScratch.CanSavePart(Path.Combine(root,name),owned) &&
+                !KompasAssembly.AssemblyScratch.CanSavePart(part,owned),"Guard the exact temporary copy");
+            owned.Add(nested);
+            Check(KompasAssembly.AssemblyScratch.CanSavePart(nested,owned) && owned.Remove(nested) &&
+                !KompasAssembly.AssemblyScratch.CanSavePart(nested,owned),"Only save a nested part while owned");
+            Check(area != Path.GetTempPath() && File.ReadAllText(Path.Combine(area,"images","stamp.png")) == "linked" &&
+                Directory.GetFiles(area,"*",SearchOption.AllDirectories).Length == 1, "Preserve the relative raster only");
+        }
+        Check(!Directory.Exists(area) && File.ReadAllText(picture) == "linked" &&
+            File.ReadAllText(other) == "unrelated" && File.ReadAllText(part) == "model", "Clean only our scratch images");
+        using (var mirror = new KompasAssembly.AssemblyScratch())
+        {
+            bool cancelled = false;
+            try { mirror.PartFolder(part,images,new System.Threading.CancellationToken(true)); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Check(cancelled,"Cancellation must not fall through to the original export");
+        }
+        using (var mirror = new KompasAssembly.AssemblyScratch())
+            Check(mirror.PartFolder(part,new[] { part },default) == Path.GetTempPath(),"Do not mirror non-image files");
+        using (var large = new FileStream(picture, FileMode.Open, FileAccess.Write))
+            large.SetLength(16 * Workload.MiB + 1);
+        using (var mirror = new KompasAssembly.AssemblyScratch())
+            Check(mirror.PartFolder(part,images,default) == Path.GetTempPath(),"Bound the optional scratch image size");
+        File.Delete(picture);
+        using (var mirror = new KompasAssembly.AssemblyScratch())
+            Check(mirror.PartFolder(part,images,default) == Path.GetTempPath(),"Missing optional raster cannot block export");
+        File.Delete(other);
+        File.Delete(part);
+        Directory.Delete(Path.GetDirectoryName(picture)!);
+        Directory.Delete(root);
+        Console.WriteLine("PASS: local raster matching, traversal, duplicate names, cancellation, fallback and cleanup.");
     }
 
     private static void CheckScratchModels(string folder)

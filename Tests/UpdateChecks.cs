@@ -22,6 +22,7 @@ internal static partial class Program
         internal string? Redirect;
         internal int Calls;
         internal bool Block;
+        internal bool HoldDownload;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Interlocked.Increment(ref Calls);
@@ -29,6 +30,7 @@ internal static partial class Program
             Check(request.Headers.Authorization == null && request.Headers.UserAgent.Count>0, "Anonymous GitHub requests");
             if (request.RequestUri.AbsoluteUri == GitHubRelease.Latest)
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Json, Encoding.UTF8, "application/json") };
+            if (HoldDownload) await Task.Delay(Timeout.Infinite, token);
             if (Redirect != null && request.RequestUri.Host=="github.com")
                 return new HttpResponseMessage(HttpStatusCode.Redirect) { Headers = { Location = new Uri(Redirect) } };
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(File) };
@@ -67,6 +69,7 @@ internal static partial class Program
             ReleaseUpdates.FileName+"\",\"state\":\"uploaded\",\"size\":"+file.Length+",\"digest\":\"sha256:"+digest+
             "\",\"browser_download_url\":\""+url+"\"}]}";
         var server=new ReleaseServer { Json=json, File=file };
+        CheckStartup(folder, target, json, file, v);
         using var client=new HttpClient(server);
         GitHubRelease? Read(string value)
         {
@@ -180,8 +183,15 @@ internal static partial class Program
             Check(session.Error && !session.UpToDate && !meter.Visible,"A failed check clears the success state");
             CheckCard(Symbol.Refresh);
             server.Json=json;
-            Wait(session.CheckAsync());
+            var transfer=session.CheckAsync();
+            var down=new MouseEventArgs(MouseButtons.Left,1,4,4,0);
+            var binding=BindingFlags.Instance|BindingFlags.NonPublic;
+            typeof(CommandButton).GetMethod("OnMouseDown",binding)!.Invoke(button,new object[]{ down });
+            Wait(transfer);
             CheckCard(Symbol.Restart);
+            button.PerformClick();
+            typeof(CommandButton).GetMethod("OnMouseUp",binding)!.Invoke(button,new object[]{ down });
+            Check(about.DialogResult!=DialogResult.OK,"An in-flight cancellation gesture must not install the release");
             Check(session.Ready && session.Available==v && button.Text=="Установить и перезапустить" &&
                 button.Parent!.ClientRectangle.Contains(button.Bounds),"Verified restart command inside About");
             about.Close();
@@ -211,7 +221,7 @@ internal static partial class Program
             staged.Replace(()=>null);
             Check(File.ReadAllBytes(Path.Combine(dir,"previous.tmp")).SequenceEqual(file),
                 "Slow startup must not discard the rollback image or overwrite a running app");
-            ShowAndCloseUpdatedWindow(target,ticket,delayed:true);
+            ShowAndCloseUpdatedWindow(target,ticket,delayed:true,expectUpdate:true);
             Check(Contents().SequenceEqual(beforeNext) && File.ReadAllBytes(target).SequenceEqual(newer),
                 "A second update with a slow launch and immediate close left files behind");
         }
@@ -219,11 +229,12 @@ internal static partial class Program
         Console.WriteLine("PASS: GitHub stable updates, redirect policy, digest, cancellation, About, in-place restart, legacy EXE backup cleanup and rollback.");
     }
 
-    private static void ShowAndCloseUpdatedWindow(string target, string ticket, bool delayed=false)
+    private static void ShowAndCloseUpdatedWindow(string target, string ticket, bool delayed=false, bool expectUpdate=false)
     {
         using var signal=new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\KompasDrawingTools.Started."+ticket);
         using var form=TestWindow(240,150);
-        UpdateInstaller.TrackStartup(form,ticket,target);
+        bool newVersion=UpdateInstaller.TrackStartup(form,ticket,target);
+        Check(newVersion==expectUpdate,"Only a verified first start should announce an installed update");
         if (delayed) signal.Dispose(); // The helper timed out before the window opened.
         form.Shown+=(_,_)=>form.Close();
         form.ShowDialog();
@@ -272,12 +283,19 @@ internal static partial class Program
             (target+".00.8.0.11111111.bak",older),
             (Path.Combine(folder,"Другая.exe.0.8.0.0123abcd.bak"),older)
         };
-        foreach (var backup in keep) File.WriteAllBytes(backup.Path,backup.Contents);
+        foreach (var backup in keep)
+            if (backup.Path != locked) File.WriteAllBytes(backup.Path,backup.Contents);
         try
         {
             File.SetAttributes(readOnly,FileAttributes.ReadOnly);
-            using (File.Open(locked,FileMode.Open,FileAccess.Read,FileShare.None))
+            // Keep the fixture locked from its creation. Closing and immediately
+            // reopening the file exclusively races other readers on Windows.
+            using (var hold = File.Open(locked,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                hold.Write(older,0,older.Length);
+                hold.Flush();
                 ShowAndCloseUpdatedWindow(target,ticket);
+            }
             Check(!Directory.Exists(dir) && !File.Exists(recent) && !File.Exists(first) && !File.Exists(second),
                 "Remove this and earlier update backups after successful startup");
             foreach (var backup in keep)

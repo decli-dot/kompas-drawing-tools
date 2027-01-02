@@ -14,12 +14,15 @@ internal sealed class ReportView : UserControl
     private readonly TableLayoutPanel root=Grid(2,3);
     private readonly WorkshopGrid grid=new();
     private readonly TableLayoutPanel side=Grid(1,5);
+    private readonly SurfacePanel left=new(Surface) {Dock=DockStyle.Fill,Padding=new Padding(2)};
+    private readonly ComboBox groupPicker=Choice();
+    private readonly InputField groupField;
     private readonly ReportDiagram drawing=new();
     private readonly ListBox groups=new() { Dock=DockStyle.Fill, BorderStyle=BorderStyle.None,
         BackColor=Surface,ForeColor=Ink,IntegralHeight=false,DrawMode=DrawMode.OwnerDrawFixed,AccessibleName="Разделы ПДО" };
     private readonly Label heading=Caption("",Strong);
     private readonly Label sectionSummary=Caption("",Small,Muted);
-    private readonly TableLayoutPanel header=Grid(1,2);
+    private readonly TableLayoutPanel header=Grid(1,3);
     private readonly Label position=Caption("",Strong);
     private readonly Label type=Caption("",Small,Blue);
     private readonly Panel badge=new() { Dock=DockStyle.Fill,Margin=Padding.Empty };
@@ -39,7 +42,7 @@ internal sealed class ReportView : UserControl
     private readonly CommandButton edit=new("Редактор раскроя…",style:CommandStyle.Quiet);
     private readonly CommandButton sections=new("Разделы…",style:CommandStyle.Quiet);
     private readonly TableLayoutPanel toolbar=Grid(6,1),footer=Grid(3,1),navigation=Grid(3,1);
-    private readonly ContextMenuStrip filter=new() { Font=Body, Renderer = new ChoiceMenuRenderer() };
+    private readonly ContextMenuStrip filter=new WorkshopMenu();
     private readonly ToolTip tips=new();
     private readonly Dictionary<BlankReportRow,int> numbers=new();
     private readonly ProductionOptions settings;
@@ -53,12 +56,14 @@ internal sealed class ReportView : UserControl
         if (grid.Columns.Count>0) ShowPage(page);
         SectionsChanged?.Invoke();
     }
-    private string[] sectionTotals;
+    private RequirementGroup[] pdoGroups=Array.Empty<RequirementGroup>();
+    private string[] sectionTotals=Array.Empty<string>();
+    private readonly Label emptyPdo=Caption("Для этого изделия нет данных ПДО.",Body,Muted);
     private string? material,operation;
     private BlankReportRow? current;
     private ReportLayout? board,bar;
     private Page page,blankPage;
-    private bool binding;
+    private bool binding,compactColumns;
     internal event Action<StockPlan,int,int>? EditLayout;
     internal event Action? SetFormats;
     internal event Action? ChooseStock;
@@ -68,7 +73,6 @@ internal sealed class ReportView : UserControl
         data=reports;
         settings=options ?? new ProductionOptions();
         ApplySections(settings.Sections);
-        sectionTotals=data.Groups.Select(Summary).ToArray();
         board=data.Sheets.FirstOrDefault();
         bar=data.Tubes.FirstOrDefault();
         AutoScaleMode=AutoScaleMode.None;
@@ -105,20 +109,25 @@ internal sealed class ReportView : UserControl
                 data.Plan.Supplies.Concat(data.Lines.Keys.Select(i=>i.CuttingRow)),data.Plan.Volume);
             if (selected!=null) ApplySections(selected);
         };
-        Rows(header,0,1);
+        groupField=new InputField(groupPicker,"Раздел ПДО");
+        Rows(header,0,1,1);
         header.Controls.Add(toolbar,0,0);
         header.Controls.Add(sectionSummary,0,1);
+        header.Controls.Add(groupField,0,2);
         root.Controls.Add(header,0,0);
         root.SetColumnSpan(header,2);
         FillBar(footer,0,summary,formatWarning,reset);
-        formatWarning.Click+=(_,_)=>ContentDialog.Inform(this,"Проверка формата листа",
-            string.Join("\r\n\r\n",data.Plan.FormatWarnings.Select(n=>n.Note)));
+        formatWarning.Click+=(_,_)=>ContentDialog.SheetWarnings(this,"Проверка формата листа",
+            data.Plan.FormatWarnings.Select(n=>n.Note));
         root.Controls.Add(footer,0,2);
         root.SetColumnSpan(footer,2);
-        var left=new SurfacePanel(Surface) {Dock=DockStyle.Fill,Padding=new Padding(2)};
         root.Controls.Add(left,0,1);
         left.Controls.Add(side);
         left.Controls.Add(groups);
+        emptyPdo.TextAlign=ContentAlignment.MiddleCenter;
+        emptyPdo.Visible=false;
+        left.Controls.Add(emptyPdo);
+        ThemeScrollBar(groups);
         Rows(side,58,40,0,84,43);
         side.BackColor=Surface;
         var choose=new InputField(picker,"Лист или хлыст");
@@ -200,9 +209,21 @@ internal sealed class ReportView : UserControl
         picker.SelectedIndexChanged+=(_,_)=>{ if(!binding) PickLayout(); };
         drawing.Pick+=SelectCut;
         groups.DrawItem+=DrawGroup;
-        foreach (var section in data.Groups) groups.Items.Add(section.Title);
-        groups.SelectedIndex=Math.Max(0,data.Groups.FindIndex(g=>g.Rows.Count!=0));
-        groups.SelectedIndexChanged+=(_,_)=>{if (!binding && page==Page.Pdo) ShowPage(page);};
+        BindPdoGroups();
+        groups.SelectedIndexChanged+=(_,_)=>{
+            if (binding || groups.SelectedIndex<0) return;
+            groupPicker.SelectedIndex=groups.SelectedIndex;
+            if (page==Page.Pdo) ShowPage(page);
+        };
+        // Browsing an open list must not rebuild the table or lose its current row on Esc.
+        void SelectGroup()
+        {
+            int index=groupPicker.SelectedIndex;
+            if (!binding && index>=0 && index!=groups.SelectedIndex) groups.SelectedIndex=index;
+        }
+        groupPicker.SelectedIndexChanged+=(_,_)=>{ if (!groupPicker.DroppedDown) SelectGroup(); };
+        groupPicker.SelectionChangeCommitted+=(_,_)=>SelectGroup();
+        groupPicker.DropDownClosed+=(_,_)=>groupPicker.SelectedIndex=groups.SelectedIndex;
         tips.SetToolTip(edit,board==null?"Задать размеры доступных листов":
             "Открыть текущий лист для ручной правки и сохранения в DXF");
         SizeChanged+=(_,_)=>ResizeReport();
@@ -224,11 +245,37 @@ internal sealed class ReportView : UserControl
 
     internal void SwitchTo(ReportTab tab)=>ShowPage(tab==ReportTab.Pdo?Page.Pdo:blankPage);
 
+    private void BindPdoGroups()
+    {
+        string? selected=groups.SelectedItem as string;
+        bool previous=binding;
+        binding=true;
+        groups.BeginUpdate();
+        groupPicker.BeginUpdate();
+        try
+        {
+            groups.Items.Clear();
+            groupPicker.Items.Clear();
+            pdoGroups=data.Groups.Where(group=>group.Rows.Count!=0).ToArray();
+            sectionTotals=pdoGroups.Select(Summary).ToArray();
+            for (int i=0;i<pdoGroups.Length;i++)
+            {
+                var section=pdoGroups[i];
+                groups.Items.Add(section.Title);
+                string total="  ·  "+sectionTotals[i];
+                groupPicker.Items.Add(new IconChoice(GroupIcon(section.Title).Icon,section.Title+total,
+                    section.ShortTitle==null ? null : section.ShortTitle+total));
+            }
+            if (pdoGroups.Length!=0)
+                groupPicker.SelectedIndex=groups.SelectedIndex=Math.Max(0,Array.FindIndex(pdoGroups,g=>g.Title==selected));
+        }
+        finally { groupPicker.EndUpdate();groups.EndUpdate();binding=previous; }
+    }
+
     internal void RefreshLayout(ProductionReports updated)
     {
         data=updated;
-        sectionTotals=data.Groups.Select(Summary).ToArray();
-        groups.Invalidate();
+        BindPdoGroups();
         board=data.Sheets.ElementAtOrDefault(data.Plan.Edits?.ActiveSheet??0)??data.Sheets.FirstOrDefault();
         bar=data.Tubes.ElementAtOrDefault((bar?.Number??1)-1);
         ShowPage(page,page==Page.Sheets?data.Plan.Edits?.ActiveParts.FirstOrDefault():null);
@@ -246,15 +293,35 @@ internal sealed class ReportView : UserControl
         sectionSummary.Visible = separate;
         sectionSummary.Font = this.UiFont(Small);
         sectionSummary.Margin = new Padding(pad,0,0,0);
-        root.RowStyles[0].Height=this.Dp(shortView?40:54) + noteHeight;
+        bool compact=pdo && pdoGroups.Length>0 && Width<this.Dp(760);
+        bool chooseGroup=compact && pdoGroups.Length>1;
+        // With several columns at their minimum WinForms can leave a few
+        // extra pixels and show a redundant horizontal scrollbar.
+        bool fitColumns=Width<this.Dp(550);
+        if (pdo && (binding || fitColumns!=compactColumns))
+        {
+            compactColumns=fitColumns;
+            foreach (DataGridViewColumn column in grid.Columns)
+                if (column.Tag is int weight)
+                    column.FillWeight=fitColumns ? column.MinimumWidth : weight;
+        }
+        int barHeight=this.Dp(shortView?40:54);
+        root.RowStyles[0].Height=barHeight+noteHeight;
+        header.RowStyles[2].Height=chooseGroup ? barHeight : 0;
+        toolbar.Visible=!chooseGroup;
+        groupField.Visible=chooseGroup;
+        groupField.Margin=new Padding(0,(barHeight-this.Dp(34))/2,0,(barHeight-this.Dp(34))/2);
+        groupPicker.Font=this.UiFont(Body);
+        if (pdo && pdoGroups.Length>0)
+            heading.Text=compact ? groupPicker.Text : "Потребность на изделие     /     "+groups.SelectedItem;
         root.RowStyles[2].Height=this.Dp(shortView?31:39);
         int max=this.Dp(page is Page.Sheets or Page.Tubes ? 650 : 355);
         double ratio=page==Page.List || pdo ? .28 : .46;
-        root.ColumnStyles[0].Width=Math.Max(this.Dp(tiny?175:220),Math.Min(max,(int)(Width*ratio)));
-        grid.Margin=new Padding(pad,0,0,0);
+        left.Visible=!compact;
+        root.ColumnStyles[0].Width=compact ? 0 : pdo && pdoGroups.Length==0 ? Math.Max(0,Width-2*pad) :
+            Math.Max(this.Dp(tiny?175:220),Math.Min(max,(int)(Width*ratio)));
+        grid.Margin=compact ? Padding.Empty : new Padding(pad,0,0,0);
         groups.ItemHeight=this.Dp(56);
-        groups.HorizontalScrollbar=tiny;
-        groups.HorizontalExtent=tiny ? this.Dp(215):0;
         side.Padding=new Padding(pad,0,pad,pad);
         side.RowStyles[0].Height=this.Dp(shortView ? 40 : tiny ? 86 : 70);
         identity.ColumnStyles[0].Width=this.Dp(tiny?30:42);
@@ -302,7 +369,6 @@ internal sealed class ReportView : UserControl
         (kg.HasValue ? $"Известная масса {Kg(kg)} кг · " : "")+$"без массы {unknown} шт.";
     private static string Summary(RequirementGroup group)
     {
-        if (group.Rows.Count==0) return "Нет позиций";
         if (group.Supply) return group.SupplySummary;
         string unit=group.Unit;
         if (unit is "лист" or "хлыст" && group.Quantity is double q)
@@ -317,28 +383,30 @@ internal sealed class ReportView : UserControl
         return qty+" · "+Kg(group.Mass)+" кг"+(group.Missed>0?" *":"");
     }
 
+    private static (Symbol Icon,Color Color) GroupIcon(string title)=>title switch
+    {
+        "Листовой прокат"=>(Symbol.Sheets,Blue),
+        "Трубы" or "Фасонный прокат"=>(Symbol.Pipe,Tube),
+        "Круг"=>(Symbol.Round,Violet),
+        "Стандартные изделия"=>(Symbol.Bolt,Warning),
+        "Прочие изделия"=>(Symbol.Assembly,Positive),
+        _=>(Symbol.Layers,Muted)
+    };
+
     private void DrawGroup(object sender,DrawItemEventArgs e)
     {
-        if (e.Index<0 || e.Index>=data.Groups.Count) return;
+        if (e.Index<0 || e.Index>=pdoGroups.Length) return;
         bool active=(e.State&DrawItemState.Selected)!=0;
         var b=e.Bounds;
         using var fill=new SolidBrush(active?SelectedRow:Surface);
         e.Graphics.FillRectangle(fill,b);
         int x=this.Dp(10),icon=this.Dp(21);
-        var (symbol,color)=data.Groups[e.Index].Title switch
-        {
-            "Листовой прокат"=>(Symbol.Sheets,Blue),
-            "Трубы" or "Фасонный прокат"=>(Symbol.Pipe,Tube),
-            "Круг"=>(Symbol.Round,Violet),
-            "Стандартные изделия"=>(Symbol.Bolt,Warning),
-            "Прочие изделия"=>(Symbol.Assembly,Positive),
-            _=>(Symbol.Layers,Muted)
-        };
+        var (symbol,color)=GroupIcon(pdoGroups[e.Index].Title);
         bool contrast=active && SystemInformation.HighContrast;
         WorkshopIcons.Draw(e.Graphics,symbol,new Rectangle(b.X+x,b.Y+(b.Height-icon)/2,icon,icon),contrast?SelectedInk:color);
         var area=new Rectangle(b.X+2*x+icon,b.Y+this.Dp(5),b.Width-x*3-icon,b.Height/2-this.Dp(4));
         var flags=TextFormatFlags.EndEllipsis|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix;
-        var group=data.Groups[e.Index];
+        var group=pdoGroups[e.Index];
         string title=group.ShortTitle ?? group.Title;
         TextRenderer.DrawText(e.Graphics,title,this.UiFont(b.Width<this.Dp(230)?Small:Strong),area,contrast?SelectedInk:active?Blue:Ink,flags);
         area.Offset(0,b.Height/2-this.Dp(3));
@@ -397,6 +465,7 @@ internal sealed class ReportView : UserControl
             column.DefaultCellStyle.Padding=new Padding(this.Dp(34),this.Dp(5),this.Dp(3),this.Dp(5));
             column.DefaultCellStyle.SelectionForeColor=SystemInformation.HighContrast?SelectedInk:Blue;
         }
+        if (page==Page.Pdo) column.Tag=width;
         grid.Columns.Add(column);
     }
 
@@ -431,7 +500,10 @@ internal sealed class ReportView : UserControl
             page=next;
             bool pdo=page==Page.Pdo,blanks=page==Page.List;
             if (!pdo) blankPage=page;
-            groups.Visible=pdo;
+            bool noSections=pdo && pdoGroups.Length==0;
+            emptyPdo.Visible=noSections;
+            grid.Visible=!noSections;
+            groups.Visible=pdo && !noSections;
             side.Visible=!pdo;
             edit.Visible=page==Page.Sheets;
             sections.Visible=blanks;
@@ -446,7 +518,12 @@ internal sealed class ReportView : UserControl
             grid.AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.None;
             grid.Rows.Clear();
             grid.Columns.Clear();
-            if (pdo) ShowSection(data.Groups[groups.SelectedIndex]);
+            if (noSections)
+            {
+                heading.Text="Потребность на изделие";
+                summary.Text="";
+            }
+            else if (pdo) ShowSection(pdoGroups[groups.SelectedIndex]);
             else if (blanks) ShowBlanks();
             else ShowPlacements();
             grid.AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.AllCellsExceptHeaders;
@@ -457,11 +534,12 @@ internal sealed class ReportView : UserControl
                     row=grid.Rows.Cast<DataGridViewRow>().FirstOrDefault(r=>r.Tag==current)?.Index??0;
                 grid.CurrentCell=grid[blanks?1:0,Math.Min(row,grid.Rows.Count-1)];
             }
-            tips.SetToolTip(heading,heading.Text);
+            if (pdo) tips.SetToolTip(groupPicker,groupPicker.Text);
             if (data.Plan.MissingModels>0)
                 summary.Text=StockPlan.Incomplete(data.Plan.MissingModels)+" · "+summary.Text;
             tips.SetToolTip(summary,summary.Text);
             ResizeReport();
+            tips.SetToolTip(heading,pdo && pdoGroups.Length==1 ? groupPicker.Text : heading.Text);
         }
         finally { root.ResumeLayout();grid.ResumeLayout();binding=false; }
         RevealSelection();
@@ -550,15 +628,14 @@ internal sealed class ReportView : UserControl
 
     private void ShowSection(RequirementGroup group)
     {
-        heading.Text="Потребность на изделие     /     "+group.Title+(group.Rows.Count==0?" · нет позиций":"");
         if (group.Supply)
         {
             Column("name","Наименование",64,186);
             Column("quantity","Потребность",18,104,true);
             Column("unit","Ед.",12,55);
-            foreach (var r in group.Rows)
+            foreach (var (r,_) in group.SupplyLines)
             {
-                Add(r,(r.Code.Length>0?r.Code+" - ":"")+r.Name,MaterialAmount.Number(r.Quantity,r.Unit),r.Unit);
+                Add(r,(r.Code.Length>0?r.Code+" - ":"")+r.SupplyName,MaterialAmount.Number(r.Quantity,r.Unit),r.Unit);
                 var cell=grid.Rows[grid.Rows.Count-1].Cells[0];
                 if (r.Kind!=BlankKind.Unknown)
                 {
@@ -566,23 +643,23 @@ internal sealed class ReportView : UserControl
                     cell.ToolTipText=BlankIcons.Caption(r.Kind)+Environment.NewLine+cell.ToolTipText;
                     cell.AccessibilityObject.Name=BlankIcons.Caption(r.Kind)+" · "+cell.Value;
                 }
-                if (r.Note!="") cell.ToolTipText+=Environment.NewLine+r.Note;
+                if (r.SupplyNote!="") cell.ToolTipText+=Environment.NewLine+r.SupplyNote;
             }
         }
         else if (group.ShortTitle!=null)
         {
-            Column("stock","Позиция и материал",43,172);
-            Column("qty","Кол-во, "+group.Unit,14,86,true);
-            Column("info","Сведения",43,225);
+            Column("stock","Позиция и материал",43,145);
+            Column("qty","Кол-во, "+group.Unit,14,82,true);
+            Column("info","Сведения",43,144);
             foreach (var r in group.Rows)
                 Add(r,r.Name,MaterialAmount.Number(r.Quantity,group.Unit),r.Information);
         }
         else
         {
-            Column("stock","Материал и стандарт",47,195);
-            Column("format","Формат или длина, мм",22,100);
-            Column("qty",group.Unit=="лист"?"Листы, шт.":group.Unit=="хлыст"?"Хлысты, шт.":"Нужно, "+group.Unit,14,80,true);
-            Column("mass","Масса заготовок, кг",17,100,true);
+            Column("stock","Материал и стандарт",47,122);
+            Column("format","Формат или длина, мм",22,87);
+            Column("qty",group.Unit=="лист"?"Листы, шт.":group.Unit=="хлыст"?"Хлысты, шт.":"Нужно, "+group.Unit,14,70,true);
+            Column("mass","Масса заготовок, кг",17,94,true);
             foreach (var r in group.Rows)
             {
                 Add(r,r.Name,r.Unplaced==0?r.Format:$"Вне раскроя {r.Unplaced} шт.",Num(r.Quantity),Kg(r.Mass));
@@ -632,7 +709,7 @@ internal sealed class ReportView : UserControl
                 start+=length+data.Plan.Kerf;
             }
         }
-        summary.Text=layout.Label+" · "+layout.Items.Length+" шт. · "+layout.Group.Name;
+        summary.Text=layout.Label+" · "+layout.Items.Length+" шт. · "+layout.Group.Material;
     }
 
     private void SetPicker(List<ReportLayout> layouts,ReportLayout? selected)
@@ -703,7 +780,8 @@ internal sealed class ReportView : UserControl
         string size=layout==null?"":layout.Bar is { } stock ? $"{stock.Length} мм · остаток {Num((double)stock.Remaining)} мм" :
             layout.Group.Format+" мм";
         meta.Text=line==null?"":(size!=""?size+Environment.NewLine:"")+(blanks ?
-            $"{line.Quantity} шт. × {Kg(line.MassKg)} кг"+Environment.NewLine+"Всего   "+Kg(line.Quantity*line.MassKg)+" кг" : line.Material);
+            $"{line.Quantity} шт. × {Kg(line.MassKg)} кг"+Environment.NewLine+"Всего   "+Kg(line.Quantity*line.MassKg)+" кг" :
+            layout?.Board!=null ? layout.Group.Material : line.Material);
         string info=line?.Information(data.Plan) ?? "";
         if (blanks && line!=null && !line.MassKg.HasValue)
             meta.Text=$"Количество   {line.Quantity} шт." + (line.LengthMm.HasValue ?
@@ -754,7 +832,7 @@ internal sealed class ReportView : UserControl
         else if (layout!=null) board=layout;
         if (line!=null && !numbers.ContainsKey(line))
         {
-            ContentDialog.Inform(this,"Позиция вне ведомости","Откройте «Ведомость → Разделы…» и добавьте остальные детали.");
+            ContentDialog.Warn(this,"Позиция вне ведомости","Откройте «Ведомость → Разделы…» и добавьте остальные детали.");
             return;
         }
         if (line!=null && !Matches(line)) material=operation=null;

@@ -56,34 +56,30 @@ internal static partial class ProductionDialog
 {
     internal static Form Alternatives(AssemblyComposition data,List<SpecificationAlternative> pairs)
     {
-        var form=Window("Замены по спецификации",820,412);
-        Caption(form,"Комплектация · "+data.Product.Description,12,Section,36);
-        Caption(form,"Выберите, что включить в отчёты и файлы. Исключение подсборки уберёт её дочерние позиции.",48,Small);
-        var grid=new WorkshopGrid
-        {
-            BackgroundColor=Surface, ForeColor=Ink, GridColor=Border,
-            AllowUserToAddRows=false,AllowUserToDeleteRows=false,AllowUserToResizeRows=false,
-            RowHeadersVisible=false,AccessibleName="Замены по спецификации",
-            ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.AutoSize,EnableHeadersVisualStyles=false,EditMode=DataGridViewEditMode.EditOnEnter,
-            DefaultCellStyle=new DataGridViewCellStyle { BackColor=Surface,ForeColor=Ink,Font=Body,
-                SelectionBackColor=Selection,SelectionForeColor=SelectionInk,
-                Padding=new Padding(4,6,4,6),WrapMode=DataGridViewTriState.True }
-        };
-        grid.SetBounds(22,88,776,217);
-        foreach (string title in new[]{"Основная позиция","Допустимая замена"})
-            grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText=title,ReadOnly=true,
-                AutoSizeMode=DataGridViewAutoSizeColumnMode.Fill,SortMode=DataGridViewColumnSortMode.NotSortable });
-        var choice=new DataGridViewComboBoxColumn { HeaderText="Учесть",Width=178,FlatStyle=FlatStyle.Flat,
+        var form=new Form { StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,ShowInTaskbar=false };
+        Configure(form,"Замены по спецификации",new Size(820,460),new Size(610,435));
+        var body=DialogLayout.Body(44,44,0,54);
+        body.Controls.Add(DialogLayout.Heading("Комплектация · "+data.Product.Description,Symbol.Assembly,Blue),0,0);
+        body.Controls.Add(Caption("Выберите позиции для отчётов и выгрузки. Вместе с подсборкой исключаются все её детали.",Small,Muted),0,1);
+        var grid=DialogLayout.Table(form,"Замены по спецификации",wrap:true);
+        grid.ReadOnly=false;
+        grid.SelectionMode=DataGridViewSelectionMode.CellSelect;
+        grid.EditMode=DataGridViewEditMode.EditOnEnter;
+        DialogLayout.Column(grid,"source","Основная позиция",36);
+        DialogLayout.Column(grid,"replacement","Допустимая замена",36);
+        grid.Columns[0].ReadOnly=grid.Columns[1].ReadOnly=true;
+        var choice=new DataGridViewComboBoxColumn { HeaderText="Учесть",FillWeight=28,FlatStyle=FlatStyle.Flat,
             SortMode=DataGridViewColumnSortMode.NotSortable };
         choice.Items.AddRange("Обе позиции","Основную","Замену");
         grid.Columns.Add(choice);
-        form.Controls.Add(grid);
+        body.Controls.Add(grid,0,2);
         foreach (var pair in pairs)
             grid.Rows.Add(pair.Position+" · "+pair.Part.Description,pair.Other+" · "+pair.Replacement.Description,
                 choice.Items[data.Omitted.Contains(pair.Replacement.Key) ? 1 : data.Omitted.Contains(pair.Part.Key) ? 2 : 0]);
         grid.SizeContent();
-        Caption(form,"Файлы сборки и спецификации останутся без изменений. «Обновить» вернёт полный состав.",313,Small);
-        var apply=Actions(form,"Применить",130,result:DialogResult.None);
+        body.Controls.Add(Caption("Файлы сборки и спецификации останутся без изменений. «Обновить» вернёт полный состав.",Small,Muted),0,3);
+        var apply=new CommandButton("Применить",style:CommandStyle.Accent);
+        DialogLayout.Editor(form,body,apply);
         apply.Click+=(_,_)=>{
             if (!grid.EndEdit()) return;
             var skip=new List<string>();
@@ -96,6 +92,6 @@ internal static partial class ProductionDialog
             form.Tag=skip.ToArray();
             form.DialogResult=DialogResult.OK;
         };
-        return ScaleWindow(form);
+        return form;
     }
 }

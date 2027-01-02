@@ -28,7 +28,7 @@ internal sealed class TicketDialog : Form
     private readonly Panel timeline = new() { Dock = DockStyle.Fill, Margin = Padding.Empty, AccessibleName = "Этапы обращения" };
     private readonly TextBox text = Readable("Исходный отчёт", Surface);
     private readonly TextBox reply = Readable("Ответ разработчика", Canvas);
-    private readonly CommandButton refresh = new("Обновить") { Icon = Symbol.Refresh, IconColor = Blue, Name = "checkTickets" };
+    private readonly CommandButton refresh = new("Обновить все") { Icon = Symbol.Refresh, IconColor = Blue, Name = "checkTickets" };
     private readonly CommandButton update = new("Обновить программу", style: CommandStyle.Accent) { Icon = Symbol.Download };
     private readonly CommandButton follow = new("Дополнить отчёт") { Icon = Symbol.Pen, Name = "addToReport" };
     private readonly ToolTip tips = new();
@@ -41,15 +41,18 @@ internal sealed class TicketDialog : Form
         Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 6), TabStop = true
     };
 
-    internal TicketDialog(SupportPage context, Func<AssemblyAnalysis>? analyze, UpdateSession updates, TicketClient? service = null)
+    internal IssueDialog.Draft? PendingDraft { get; private set; }
+
+    internal TicketDialog(SupportPage context, Func<AssemblyAnalysis>? analyze, UpdateSession updates,
+        TicketClient? service = null, bool canNavigate = false)
     {
         this.updates = updates;
         client = service ?? TicketClient.Shared;
         Configure(this, "Мои обращения", new Size(960, 603), new Size(792, 532));
         ShowInTaskbar = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        var grid = Grid(1, 3);
-        Rows(grid, 66, 0, 56);
+        var grid = Grid(1, 4);
+        Rows(grid, 56, 32, 0, 56);
         Controls.Add(grid);
         var header = Grid(3, 1);
         header.Padding = new Padding(18, 0, 18, 0);
@@ -63,6 +66,11 @@ internal sealed class TicketDialog : Form
         header.Controls.Add(refresh, 1, 0);
         header.Controls.Add(add, 2, 0);
         grid.Controls.Add(header, 0, 0);
+        var disclosure = Caption("Ответы проверяются вручную. Google получает ключи всех обращений без текста и вложений.", Small, Muted);
+        tips.SetToolTip(refresh, "Запросить ответы через Google по ключам всех обращений на этом компьютере.");
+        disclosure.BackColor = Surface;
+        disclosure.Padding = new Padding(18, 0, 18, 4);
+        grid.Controls.Add(disclosure, 0, 1);
         var body = Grid(2, 1);
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 67));
@@ -99,7 +107,7 @@ internal sealed class TicketDialog : Form
         actions.Controls.Add(follow);
         panel.Controls.Add(actions, 0, 8);
         body.Controls.Add(panel, 1, 0);
-        grid.Controls.Add(body, 0, 1);
+        grid.Controls.Add(body, 0, 2);
         var bottom = Grid(2, 1);
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -107,29 +115,37 @@ internal sealed class TicketDialog : Form
         var close = new CommandButton("Закрыть") { DialogResult = DialogResult.Cancel };
         bottom.Controls.Add(footer, 0, 0);
         bottom.Controls.Add(close, 1, 0);
-        grid.Controls.Add(bottom, 0, 2);
+        grid.Controls.Add(bottom, 0, 3);
         CancelButton = close;
 
         void Compose(SupportTicket? old)
         {
-            using var form = new IssueDialog(context, analysis: analyze, parentTicket: old);
+            using var form = new IssueDialog(context, analysis: analyze, parentTicket: old, canNavigate: canNavigate);
             form.ShowDialog(this);
+            if (form.Suspended != null)
+            {
+                PendingDraft = form.Suspended;
+                DialogResult = DialogResult.Retry;
+                return;
+            }
             Reload(form.TicketHash ?? Selected?.Hash);
         }
         add.Click += (_, _) => Compose(null);
         follow.Click += (_, _) => { if (Selected != null) Compose(Selected); };
         update.Click += async (_, _) =>
         {
-            if (updates.Ready) DialogResult = DialogResult.OK;
+            if (updates.Ready)
+            {
+                if (updates.RefreshSource()) DialogResult = DialogResult.OK;
+            }
             else if (!updates.Busy) await updates.CheckAsync(this);
         };
         refresh.Click += async (_, _) => await RefreshTickets();
         updates.Changed += ShowUpdate;
-        Shown += async (_, _) =>
+        Shown += (_, _) =>
         {
             list.ItemHeight = Math.Min(255, list.Dp(92));
             Reload(null);
-            if (refresh.Enabled) await RefreshTickets();
         };
         Disposed += Release;
         void Release(object? sender, EventArgs args)

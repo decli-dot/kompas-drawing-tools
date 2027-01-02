@@ -50,7 +50,7 @@ internal static partial class Program
         Check(candidate.Path == unique && candidate.Current(search.Root) && link.Markings.Count == 3 &&
             !link.HasAllMarkings(new[] { "Т.001" }) && link.HasAllMarkings(new[] { "Т.001", "Т.001-01" }),
             "Nested file, spelling or embodiment mismatch");
-        CommandButton Apply(Form form) => form.Controls.OfType<CommandButton>().Single(b => b.Text != "Отмена");
+        CommandButton Apply(Form form) => Descendants(form).OfType<CommandButton>().Single(b => b.Text != "Отмена");
         using (var dialog = ProductionDialog.Links(product, search))
         {
             dialog.Opacity = 0;
@@ -66,11 +66,16 @@ internal static partial class Program
         {
             dialog.Opacity = 0;
             dialog.Show();
-            var grid = dialog.Controls.OfType<DataGridView>().Single();
-            Check(!Apply(dialog).Enabled, "Ambiguous paths must not be preselected");
+            var grid = Descendants(dialog).OfType<DataGridView>().Single();
+            Check(!Apply(dialog).Enabled && dialog.AcceptButton==null, "Ambiguous paths must not be preselected");
+            dialog.Size=dialog.MinimumSize;
             var row = grid.Rows.Cast<DataGridViewRow>().Single(r => r.Tag == ambiguous);
             row.Cells[1].Value = ambiguous.Matches.Single(f => f.Path == duplicate).Relative;
-            Check(Apply(dialog).Enabled, "Choice not enabled");
+            grid.CurrentCell=row.Cells[0];
+            var target=Descendants(dialog).OfType<TextBox>().Single(t=>t.AccessibleName=="Новый путь");
+            target.Focus();
+            Check(Apply(dialog).Enabled && target.Text==duplicate && target.SelectedText==duplicate,
+                "Full replacement path must be available for copying before confirmation");
             Apply(dialog).PerformClick();
             Check(dialog.Tag is Dictionary<LostModel, ModelCandidate> selected && selected.Count == 1 &&
                 selected[ambiguous].Path == duplicate, "Did not keep explicit choice");

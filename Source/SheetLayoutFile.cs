@@ -69,9 +69,12 @@ internal sealed class SheetLayoutFile
     [DataMember] internal Edit[] History=Array.Empty<Edit>();
     [DataMember(EmitDefaultValue=false)] private string? checksum;
 
+    private string? sourcePath;
+    internal string Revision { get; private set; }="";
+
     internal bool MatchesFile(string path)
     {
-        try { return checksum!=null && checksum==Read(path).checksum; }
+        try { return Revision==SheetLayoutStorage.Revision(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or UserInputException)
         {
             return false;
@@ -126,7 +129,13 @@ internal sealed class SheetLayoutFile
         groups.Where(g=>g.Sheet).SelectMany(g=>g.Items)
             .Concat(plan.Notes.Where(n=>n.Omitted && n.Item.Row.CanDxf).Select(n=>n.Item)).Distinct();
 
-    internal Dictionary<ComponentRow,ExportOptions> Resolve(AssemblyComposition data)
+    internal bool FormatsChanged { get; private set; }
+
+    private static UserInputException MixedSheet(int number) =>
+        new($"Лист {number} содержит разные материалы или толщины. Рассчитайте раскрой заново.");
+
+    internal Dictionary<ComponentRow,ExportOptions> Resolve(AssemblyComposition data,
+        Func<ComponentRow[],SheetFormat[]?>? askFormats=null)
     {
         if (ProductId!=Id(data.Product))
             throw new UserInputException("Раскрой относится к другой сборке или исполнению. Откройте "+Product+".");
@@ -159,6 +168,28 @@ internal sealed class SheetLayoutFile
             if (added!=null) throw new UserInputException("В сборке появилась новая листовая деталь. "+added.Description);
             foreach (var row in data.Rows.Where(r=>r.IsItem && r.Spec.Sheet && !r.CanDxf))
                 choices.Add(row,ExportOptions.None);
+        }
+        // A mixed board cannot be recovered by choosing another sheet size.
+        // Reject it before asking the user or obtaining new geometry.
+        var parts=Items.Select(entry=>rows[entry.Id].Single()).ToArray();
+        var placed=new HashSet<ComponentRow>();
+        for (int i=0;i<Original.Length;i++)
+        {
+            string? stock=null;
+            foreach (var blank in Original[i].Blanks)
+            {
+                var part=parts[blank.Item];
+                stock??=part.Spec.StockKey;
+                if (part.Spec.StockKey!=stock) throw MixedSheet(i+1);
+                placed.Add(part);
+            }
+        }
+        var original=Formats ?? Array.Empty<SheetFormat>();
+        var updated=SheetFormat.Upgrade(original,data.Rows,placed,askFormats);
+        if (!ReferenceEquals(updated,original))
+        {
+            FormatsChanged=true;
+            Formats=updated;
         }
         return choices;
     }
@@ -198,8 +229,9 @@ internal sealed class SheetLayoutFile
                 var blank=sheet.Blanks[i];
                 var part=items[blank.Item];
                 if (!byItem.TryGetValue(part,out var stock) || --remaining[part]<0 ||
-                    stock.Width!=sheet.Width || stock.Length!=sheet.Length || group!=null && group!=stock)
+                    stock.Width!=sheet.Width || stock.Length!=sheet.Length)
                     throw new UserInputException(part.Row.Description+" · изменился формат проката или состав листа.");
+                if (group!=null && group!=stock) throw MixedSheet(restored.Count+1);
                 group=stock;
                 var key=(blank.Item,blank.Angle);
                 if (!shapes.TryGetValue(key,out var shape)) shapes[key]=shape=new Shape(part,blank.Angle);
@@ -229,6 +261,13 @@ internal sealed class SheetLayoutFile
 
     internal void Write(string path)
     {
+        string full=Path.GetFullPath(path);
+        Write(full,string.Equals(full,sourcePath,StringComparison.OrdinalIgnoreCase)
+            ? Revision : SheetLayoutStorage.Revision(full));
+    }
+
+    internal void Write(string path,string? expectedRevision)
+    {
         if (!string.Equals(Path.GetExtension(path),Extension,StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("Укажите файл раскроя с расширением "+Extension+".");
         Validate();
@@ -236,23 +275,16 @@ internal sealed class SheetLayoutFile
         checksum=Hash(Serialize());
         var bytes=Serialize();
         if (bytes.Length>MaxBytes) throw new UserInputException("Файл раскроя превышает 16 МБ.");
-        string tmp=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,Guid.NewGuid().ToString("N")+".tmp");
-        try
-        {
-            using (var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {
-                stream.Write(bytes,0,bytes.Length);
-                stream.Flush(true);
-            }
-            if (File.Exists(path)) File.Replace(tmp,path,null);
-            else File.Move(tmp,path);
-        }
-        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        string full=Path.GetFullPath(path);
+        Revision=SheetLayoutStorage.Write(full,bytes,expectedRevision);
+        sourcePath=full;
     }
 
-    internal static SheetLayoutFile Read(string path)
+    internal static SheetLayoutFile Read(string path) => SheetLayoutStorage.Retry(()=>ReadFile(path),"чтение файла");
+
+    private static SheetLayoutFile ReadFile(string path)
     {
-        using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        using var input=SheetLayoutStorage.OpenRead(path);
         if (input.Length>MaxBytes) throw new UserInputException("Файл раскроя превышает 16 МБ.");
         try
         {
@@ -264,6 +296,9 @@ internal sealed class SheetLayoutFile
             data.checksum=null;
             if (expected!=Hash(data.Serialize())) throw Invalid();
             data.checksum=expected;
+            input.Position=0;
+            data.Revision=SheetLayoutStorage.Digest(input);
+            data.sourcePath=Path.GetFullPath(path);
             return data;
         }
         catch (Exception ex) when (ex is SerializationException or System.Xml.XmlException or FormatException or OverflowException or ArgumentException)

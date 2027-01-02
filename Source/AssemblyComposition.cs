@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace KompasDrawingTools;
 
@@ -261,7 +263,8 @@ internal sealed class ComponentRow
     internal bool SameSupply(ComponentRow other) => Section == SpecificationSection.Materials &&
         other.Section == SpecificationSection.Materials && (this == other || SupplyKey == other.SupplyKey);
     internal string CountText(int count, bool volume) =>
-        Section == SpecificationSection.Materials ? Amount.Format(count, Measure(volume)) : count.ToString();
+        Section != SpecificationSection.Materials ? count.ToString() :
+        MissingLink ? "н/д" : Amount.Format(count, Measure(volume));
     internal ComponentKind Kind;
     internal string FileName = "", Name = "", Problem = "", BodyName = "";
     private string marking = "";
@@ -352,6 +355,14 @@ internal sealed class ComponentRow
         !MissingLink && !PartiallyLoaded && BodyId>0 && Amount.M3.HasValue &&
         FileName.EndsWith(".a3d",StringComparison.OrdinalIgnoreCase);
     internal bool UsesCheckedBody => HasBodyEvidence && Problem=="";
+    // A parametric sheet can have different inputs in two occurrences of
+    // the same file and execution. One cut must describe every counted item.
+    internal bool HasSheetVolume => Kind==ComponentKind.Part && Sheet && !FromSolid &&
+        Occurrence.HasValue && !HasBodies && !Preform && !RolledShell &&
+        Amount.M3 is >0 and <double.PositiveInfinity;
+    internal bool SameSheetVolume(ComponentRow other) =>
+        HasSheetVolume==other.HasSheetVolume &&
+        (!HasSheetVolume || FlatParameters.SameVolume(Amount.M3,other.Amount.M3));
     // Display only. A fault in a descendant cannot enable a rebuild on
     // this row or change the source used for export.
     internal (string Source,string Reason,bool Part)? ModelHint;
@@ -416,6 +427,16 @@ internal sealed class ComponentRow
     internal bool Standard, Sheet, Unfold, HasBodies;
     internal double? ModelThickness;
     internal int BodyId;
+    // A solid's shape is known before aggregation. A cross-file conflict
+    // belongs to the inspected composition, never to a cached occurrence.
+    internal const string DifferentGeometry = "Одинаковое обозначение, разная геометрия. Выгрузка и раскрой остановлены. " +
+        "Задайте разные обозначения в модели и обновите состав";
+    internal string BodyShape = "", BodyConflict = "", ReviewConflict = "";
+    internal string GeometryConflict => BodyConflict.Length!=0 ? BodyConflict : ReviewConflict;
+    internal void RequireExportableGeometry()
+    {
+        if (GeometryConflict.Length!=0) throw new UserInputException(GeometryConflict);
+    }
     internal (int Chamfers, int Threads) TubeFeatures;
     internal string FeatureProblem = "";
     internal bool RoundPart => CanIges && Kind == ComponentKind.Part && Spec.RoundPipe;
@@ -484,6 +505,7 @@ internal sealed class ComponentRow
         var copy=(ComponentRow)MemberwiseClone();
         copy.Quantity=quantity;
         copy.PreviewProblem="";
+        copy.ReviewConflict="";
         return copy;
     }
     internal string TypeName => Kind switch
@@ -527,14 +549,19 @@ internal sealed class ComponentRow
 
     // Equal planar contours can come from different thicknesses of the same
     // material. Include the measured stock before aggregating occurrences.
-    internal string Key => SourceKeyFor(GroupMarking) + (CreatedByEasySteel ? "\0EasySteel" : "") + (Section == SpecificationSection.Materials
+    internal string Key => SourceKeyFor(GroupMarking) + (CreatedByEasySteel ? "\0EasySteel" : "") +
+        (Kind==ComponentKind.Body && IsItem
+            ? FormattableString.Invariant($"\0{TubeLengthMm:R}\0{BarLengthMm:R}\0{BodyShape}") : "") +
+        (Section == SpecificationSection.Materials
         ? FormattableString.Invariant($"\0{BodyId}\0{Amount.Kg:R}\0{Amount.M3:R}") +
             (Amount.Metres.HasValue ? FormattableString.Invariant($"\0{Amount.Metres:R}") : "")
         : Turned!=null ? "\0Turned\0" + Turned.Key :
             Seal!=null ? "\0Seal\0" + Seal.Key :
             CuttingTube!=null ? FormattableString.Invariant($"\0{CuttingTube.Material}\0{CuttingTube.LocalProfile}\0{TubeLengthMm:R}") :
             Beam!=null ? FormattableString.Invariant($"\0{Spec.StockKey}\0{Beam.Length:R}") :
-            Spec.MeasuredSheet ? "\0" + Spec.StockKey : "");
+            Spec.MeasuredSheet ? "\0" + Spec.StockKey : "") +
+        // Keep the count requiring link recovery separate even for the same file.
+        (MissingLink && (Purchased || Section==SpecificationSection.Materials) ? "\0MissingSupply" : "");
 }
 
 // Occurrences under one parent form a branch. Different branches can point
@@ -594,6 +621,7 @@ internal sealed partial class AssemblyComposition
         foreach (var row in Rows.Where(r => r.Section == SpecificationSection.Materials))
         {
             if (!row.SameSupply(selected)) continue;
+            if (row.MissingLink) return default;
             kg += row.Amount.Kg * row.Quantity;
             m3 += row.Amount.M3 * row.Quantity;
             metres += row.Amount.Metres * row.Quantity;
@@ -626,7 +654,10 @@ internal sealed partial class AssemblyComposition
             }
             if (existing.CheckedAssemblyBody)
                 existing.CheckedAssemblyBody=row.CheckedAssemblyBody && existing.Amount.SameVolume(row.Amount);
+            if (existing.Problem.Length==0 && !existing.SameSheetVolume(row))
+                existing.Problem="Разный объём листовых деталей с одним обозначением. Проверьте переменные вхождений.";
             existing.MissingLink |= row.MissingLink;
+            existing.PartiallyLoaded |= row.PartiallyLoaded;
             existing.AssemblyMachining |= row.AssemblyMachining;
             if (existing.StockIssue.Length==0) existing.StockIssue=row.StockIssue;
             existing.Unfold &= row.Unfold;
@@ -775,6 +806,7 @@ internal sealed partial class AssemblyComposition
                 (row.SourceDigest == null || other.SourceDigest == null || row.SourceDigest == other.SourceDigest) &&
                 row.BodyId == other.BodyId && row.UsesCheckedBody == other.UsesCheckedBody &&
                 (!row.UsesCheckedBody || row.Amount.SameVolume(other.Amount)) &&
+                row.SameSheetVolume(other) &&
                 row.Section == other.Section && row.ModelThickness == other.ModelThickness &&
                 row.TubeFeatures == other.TubeFeatures && row.FeatureProblem == other.FeatureProblem &&
                 row.ConfirmedProfile == other.ConfirmedProfile && row.CaptionIssue == other.CaptionIssue &&
@@ -819,6 +851,26 @@ internal sealed class ExportChoice
     internal bool Selected => Iges || Dxf;
 }
 
+internal sealed class ExportRecovery
+{
+    internal readonly string FileName;
+    internal readonly string? Backup;
+    internal readonly string Reason;
+    internal string Format => ExportFiles.Label(Path.GetExtension(FileName));
+    internal string Location => Backup ?? FileName;
+
+    internal ExportRecovery(string path,string? backup,Exception error)
+    {
+        FileName=path;
+        Backup=backup;
+        string action=backup==null ? "убрать новый" : "вернуть прежний";
+        Reason=error is UserInputException ? error.Message :
+            (error.GetBaseException().HResult & 65535) is 32 or 33 or 1175
+                ? $"Файл занят. Не удалось {action} {Format}."
+                : $"Не удалось {action} {Format}. Проверьте доступ к папке.";
+    }
+}
+
 internal sealed class ExportResult
 {
     internal CuttingDxf? Preview;
@@ -845,13 +897,52 @@ internal sealed class ExportResult
     }
     internal string Dimensions = "";
     internal readonly List<string> Files = new(), Errors = new(), Notes = new(), Warnings = new();
+    // Filled only during a staged publication. Keys are private output paths.
+    internal Dictionary<string,byte[]>? Staged;
+    internal readonly List<string> SkippedCards=new();
+    internal readonly List<ExportRecovery> Recovery=new();
+    internal void RequireRecovery(string path,string? backup,Exception error)
+    {
+        if (backup!=null && !File.Exists(backup))
+        {
+            backup=null;
+            error=new UserInputException("Не удалось найти резервную копию. Проверьте папку.");
+        }
+        var issue=new ExportRecovery(path,backup,error);
+        Recovery.Add(issue);
+        // Keep paths in the local log and the recovery view, out of the issue column.
+        Errors.Add(issue.Reason);
+        Notes.Add("Файл выгрузки\r\n"+path+(backup==null ? "" : "\r\nРезервная копия\r\n"+backup));
+    }
+
     internal string Summary => string.Join(" · ", Files.Select(Path.GetExtension)
         .Select(e => ExportFiles.Label(e) + " готов").Concat(Warnings).Concat(Errors));
-    internal string Details => string.Join(Environment.NewLine, Files.Concat(Notes).Concat(Warnings).Concat(Errors));
+    internal string Details => string.Join(Environment.NewLine, SkippedCards.Concat(Files).Concat(Notes).Concat(Warnings).Concat(Errors));
 }
 
 internal static class ExportFiles
 {
+    internal static byte[] Digest(string path,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,FileOptions.SequentialScan);
+        return Digest(stream,token);
+    }
+
+    internal static byte[] Digest(Stream stream,CancellationToken token)
+    {
+        using var hash=SHA256.Create();
+        var buffer=new byte[(int)Math.Min(65536,Math.Max(1,stream.Length))];
+        int n;
+        while ((n=stream.Read(buffer,0,buffer.Length))!=0)
+        {
+            token.ThrowIfCancellationRequested();
+            hash.TransformBlock(buffer,0,n,null,0);
+        }
+        hash.TransformFinalBlock(Array.Empty<byte>(),0,0);
+        return hash.Hash!;
+    }
+
     // Body designations and free-form component properties can contain the
     // suffix as plain text. Keep unknown suffixes and execution numbers intact.
     private static readonly Regex DocumentCode = new(
@@ -882,11 +973,9 @@ internal static class ExportFiles
     };
     internal static string Stem(ComponentRow row,string? grade=null)
     {
-        string name = row.IsItem ? string.Join(" _ ", new[]{row.Spec.Stock, grade ?? row.Spec.Grade, row.ExportMarking,
-            row.DisplayName, row.Quantity + " шт"}.Where(s=>!string.IsNullOrWhiteSpace(s))) :
-            (row.ExportMarking + " " + row.DisplayName).Trim();
-        if (name.Length == 0 && row.FileName.Length > 0) name = Path.GetFileNameWithoutExtension(row.FileName);
-        return SafeName(name);
+        if (!row.IsItem) return ProductName(row);
+        return SafeName(string.Join(" _ ", new[]{row.Spec.Stock, grade ?? row.Spec.Grade, row.ExportMarking,
+            row.DisplayName, row.Quantity + " шт"}.Where(s=>!string.IsNullOrWhiteSpace(s))));
     }
 
     private static readonly char[] InvalidNameChars=Path.GetInvalidFileNameChars();
@@ -901,16 +990,26 @@ internal static class ExportFiles
         }
         name=name.Trim().TrimEnd('.', ' ');
         if (name.Length == 0) name = "Компонент";
-        string device = name.Split('.')[0].TrimEnd().ToUpperInvariant();
-        if (device == "CON" || device == "PRN" || device == "AUX" || device == "NUL" ||
-            device.Length == 4 && (device.StartsWith("COM") || device.StartsWith("LPT")) && char.IsDigit(device[3]))
-            name = "_" + name;
-        return name;
+        return IsDeviceName(name) ? "_" + name : name;
+    }
+
+    internal static bool IsDeviceName(string name)
+    {
+        string device=name.Split('.')[0].TrimEnd().ToUpperInvariant();
+        return device is "CON" or "PRN" or "AUX" or "NUL" ||
+            device.Length==4 && (device.StartsWith("COM") || device.StartsWith("LPT")) && char.IsDigit(device[3]);
+    }
+
+    internal static string ProductName(ComponentRow product)
+    {
+        string name=(product.ExportMarking+" "+product.DisplayName).Trim();
+        if(name.Length==0 && product.FileName.Length>0) name=Path.GetFileNameWithoutExtension(product.FileName);
+        return SafeName(name);
     }
 
     internal static string ProductFolder(string parent, ComponentRow product)
     {
-        string name = Stem(product);
+        string name = ProductName(product);
         return Path.GetFileName(parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
             .Equals(name, StringComparison.OrdinalIgnoreCase) ? parent : Path.Combine(parent, name);
     }
@@ -924,6 +1023,25 @@ internal static class ExportFiles
         return path;
     }
 
+    internal static void RequireContent(string path,byte[] expected,CancellationToken token=default)
+    {
+        if ((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0 ||
+            !Digest(path,token).SequenceEqual(expected))
+            throw new IOException("Файл изменён во время выгрузки. Проверьте его перед повтором.");
+    }
+
+    internal static void Discard(ExportResult result,string file,byte[]? expected)
+    {
+        try
+        {
+            if (expected!=null) RequireContent(file,expected);
+            File.Delete(file);
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) { result.RequireRecovery(file,null,ex); }
+    }
+
     // Never hand a user file to a converter. Publish only a completed file,
     // with an atomic no-replace move even if another export won the race.
     internal static void Write(ExportResult result, string path, Action<string> convert, Action? beforePublish = null,
@@ -931,13 +1049,22 @@ internal static class ExportFiles
     {
         string ext = Path.GetExtension(path);
         string temp = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N") + ext);
+        bool moved=false;
+        byte[]? original=null;
         try
         {
             convert(temp);
             if (ext == ".igs") IgesFile.Prepare(temp, requireSolid);
             if (new FileInfo(temp).Length == 0) throw new InvalidDataException("Получен пустой файл.");
-            beforePublish?.Invoke();
+            if (result.Staged!=null || beforePublish!=null) original=Digest(temp);
+            if (beforePublish!=null)
+            {
+                beforePublish();
+                RequireContent(temp,original!);
+            }
             File.Move(temp, path);
+            moved=true;
+            if (result.Staged!=null) result.Staged[path]=original!;
             result.Files.Add(path);
         }
         catch (Exception error) when (error is not (OperationCanceledException or AssemblySourceException))
@@ -946,8 +1073,7 @@ internal static class ExportFiles
         }
         finally
         {
-            try { File.Delete(temp); }
-            catch (Exception ex) { result.Errors.Add("Временный файл — " + ex.Message); }
+            if (!moved) Discard(result,temp,original);
         }
     }
 

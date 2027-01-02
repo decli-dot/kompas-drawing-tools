@@ -18,6 +18,7 @@ internal sealed class DrawingWorkspace : Panel
         Dock = DockStyle.Fill;
         Margin = Padding.Empty;
         AutoScroll = true;
+        InterfaceStyle.ThemeScrollBar(this);
         content.Controls.AddRange(new[] { stamp, roughness, demands });
         Controls.Add(content);
     }
@@ -29,8 +30,8 @@ internal sealed class DrawingWorkspace : Panel
         try
         {
             int gap = this.Dp(12);
-            int stampHeight = this.Dp(245);
-            int roughHeight = this.Dp(300);
+            int stampHeight = this.Dp(334);
+            int roughHeight = this.Dp(238);
             int demandsHeight = this.Dp(425);
             bool wide = Width >= this.Dp(816);
             int required = wide ? stampHeight + gap + roughHeight : stampHeight + gap + roughHeight + gap + demandsHeight;
@@ -40,10 +41,11 @@ internal sealed class DrawingWorkspace : Panel
             content.Size = new Size(width, height);
             if (wide)
             {
-                // Keep both stamp commands visible when the signature count is shown.
-                int left = Math.Max(this.Dp(392), (int)Math.Round((width - gap) * .41));
+                // Tall windows have room for one full-width field per signature.
+                if (height>=this.Dp(382)+gap+roughHeight) stampHeight=this.Dp(382);
+                int left = Math.Max(this.Dp(405), (int)Math.Round((width - gap) * .42));
                 stamp.SetBounds(0, 0, left, stampHeight);
-                roughness.SetBounds(0, stampHeight + gap, left, height - stampHeight - gap);
+                roughness.SetBounds(0, stampHeight + gap, left, Math.Min(this.Dp(268),height - stampHeight - gap));
                 demands.SetBounds(left + gap, 0, width - left - gap, height);
             }
             else

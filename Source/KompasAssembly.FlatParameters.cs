@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -53,6 +54,12 @@ internal sealed class FlatParameters
         expected is >0 and <double.PositiveInfinity && actual is >0 and <double.PositiveInfinity &&
         Math.Abs(actual.Value-expected.Value) <= expected.Value*1e-7;
 
+    internal (bool Plane,double Area)[]? Faces;
+    internal bool MatchesFaces((bool Plane,double Area)[] actual) =>
+        Faces is { Length: >0 } expected && expected.Length==actual.Length &&
+        expected.Zip(actual,(a,b)=>a.Plane==b.Plane && a.Area>0 && b.Area>0 &&
+            Math.Abs(a.Area-b.Area)<.0001).All(same=>same);
+
     internal int Count => values.Count;
 }
 
@@ -95,12 +102,16 @@ internal sealed partial class KompasAssembly
             try
             {
                 if (!part.GetBool("Detail") || part.GetBool("IsLocal") ||
-                    !string.Equals(part.Get<string>("FileName"),row.FileName,StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(part.Get<string>("FileName"),WorkingModel(row.FileName),StringComparison.OrdinalIgnoreCase) ||
                     part.Call("IsLocalResultExist",false) is not false || !OneExecution(part) ||
                     !FlatParameters.SameVolume(row.Amount.M3,ReadAmount(part).M3)) return;
                 using var feature=As(part,"IFeature7");
                 if (feature.GetBool("Valid") && feature.GetInt("ObjectError")==0)
-                    result=ReadFlatInputs(feature,token);
+                {
+                    var inputs=ReadFlatInputs(feature,token);
+                    if (row.Sheet && inputs!=null) inputs.Faces=SheetFaces(feature,token);
+                    result=inputs;
+                }
             }
             catch (COMException ex) when (!AssemblyUnavailableException.Shared(ex)) { }
             catch (InvalidCastException) { }
@@ -127,15 +138,55 @@ internal sealed partial class KompasAssembly
         return flat;
     }
 
-    private CuttingDxf? FitPrivateFlat(ComDispatch doc,ComDispatch model,ComDispatch part,ComDispatch feature,
-        string source,FlatParameters inputs,ComponentRow row,ExportResult result,bool details,CancellationToken token)
+    private (bool Plane,double Area)[] SheetFaces(ComDispatch feature,CancellationToken token)
     {
-        bool SafeCopy() => !doc.GetBool("Visible") && !doc.GetBool("ReadOnly") &&
+        var faces=new List<(bool Plane,double Area)>();
+        foreach (var item in Objects(feature.Get<object>("ModelObjects",6)))
+        {
+            token.ThrowIfCancellationRequested();
+            using var face=As(item,"IFace");
+            faces.Add((face.GetBool("IsPlanar"),Convert.ToDouble(face.Call("GetArea",1))));
+        }
+        return faces.OrderBy(f=>f.Plane).ThenBy(f=>f.Area).ToArray();
+    }
+
+    private const string SheetMismatch =
+        "Геометрия листовой вставки отличается от файла детали. Проверьте исполнение и внешние переменные.";
+
+    private void FitPrivateSheet(ComDispatch doc,ComDispatch model,ComDispatch part,ComDispatch feature,
+        string source,FlatParameters inputs,ComponentRow row,ExportResult result,CancellationToken token)
+    {
+        if (!ApplyFlatInputs(doc,model,part,feature,source,inputs,row,token))
+            throw new UserInputException(SheetMismatch);
+        SaveCopy(doc,source);
+        using var rebuilt=model.RequireObject("TopPart");
+        using var updated=As(rebuilt,"IFeature7");
+        var check=row.ForBranch(1);
+        check.ModelThickness=null;
+        ReadSheet(rebuilt,check,token);
+        if (!check.Sheet || check.ModelThickness is not double gauge || Math.Abs(gauge-row.ModelThickness!.Value)>.0001 ||
+            !MatchesFlatInputs(rebuilt,updated,inputs,row,token) ||
+            !inputs.MatchesFaces(SheetFaces(updated,token)))
+            throw new UserInputException(SheetMismatch);
+        result.Notes.Add("Копия листовой детали перестроена по переменным вставки. Толщина, объём и площади граней проверены.");
+    }
+
+    private bool MatchesFlatInputs(ComDispatch rebuilt,ComDispatch updated,FlatParameters inputs,
+        ComponentRow row,CancellationToken token) =>
+        OneExecution(rebuilt) && updated.GetBool("Valid") && updated.GetInt("ObjectError")==0 &&
+        rebuilt.GetBool("LeftHandedCS")==row.Occurrence?.LeftHanded &&
+        inputs.Matches(ReadFlatInputs(updated,token)) &&
+        FlatParameters.SameVolume(row.Amount.M3,ReadAmount(rebuilt).M3);
+
+    private bool ApplyFlatInputs(ComDispatch doc,ComDispatch model,ComDispatch part,ComDispatch feature,
+        string source,FlatParameters inputs,ComponentRow row,CancellationToken token)
+    {
+        bool SafeCopy() => AssemblyScratch.CanSavePart(source,ownedPartCopies) && !doc.GetBool("Visible") && !doc.GetBool("ReadOnly") &&
             !string.Equals(source,row.FileName,StringComparison.OrdinalIgnoreCase) &&
             string.Equals(source,doc.Get<string>("PathName"),StringComparison.OrdinalIgnoreCase);
-        if (!SafeCopy() || !OneExecution(part)) return null;
+        if (!SafeCopy() || !OneExecution(part)) return false;
         bool left=part.GetBool("LeftHandedCS");
-        if (row.Occurrence?.LeftHanded!=left) return null;
+        if (row.Occurrence?.LeftHanded!=left) return false;
         var seen=new HashSet<string>(StringComparer.Ordinal);
         int changes=0;
         // Edit the definition in the private document. The array of exposed
@@ -147,25 +198,28 @@ internal sealed partial class KompasAssembly
             if (!variable.GetBool("External")) continue;
             string name=variable.Get<string>("Name");
             if (!seen.Add(name) || !inputs.TryValue(name,variable.GetInt("VariableType"),
-                variable.Get<double>("Value"),out var update)) return null;
+                variable.Get<double>("Value"),out var update)) return false;
             if (!update.HasValue) continue;
             if (variable.GetBool("ReadOnly") || variable.GetBool("Information") ||
                 variable.GetOptional("LinkDocumentName") is not (null or "") ||
                 variable.GetOptional("LinkVariableName") is not (null or "") ||
-                !FlatParameters.Literal(variable.GetOptional("Expression") as string)) return null;
+                !FlatParameters.Literal(variable.GetOptional("Expression") as string)) return false;
             variable.Set("Expression",update.Value.ToString("R",CultureInfo.InvariantCulture));
             changes++;
         }
         token.ThrowIfCancellationRequested();
         if (changes==0 || seen.Count!=inputs.Count || !SafeCopy() ||
-            !Convert.ToBoolean(model.Call("RebuildDocument")) || !SafeCopy()) return null;
+            !Convert.ToBoolean(model.Call("RebuildDocument")) || !SafeCopy()) return false;
+        return true;
+    }
 
+    private CuttingDxf? FitPrivateFlat(ComDispatch doc,ComDispatch model,ComDispatch part,ComDispatch feature,
+        string source,FlatParameters inputs,ComponentRow row,ExportResult result,bool details,CancellationToken token)
+    {
+        if (!ApplyFlatInputs(doc,model,part,feature,source,inputs,row,token)) return null;
         using var rebuilt=model.RequireObject("TopPart");
         using var updated=As(rebuilt,"IFeature7");
-        if (!OneExecution(rebuilt) || !updated.GetBool("Valid") || updated.GetInt("ObjectError")!=0 ||
-            rebuilt.GetBool("LeftHandedCS")!=left ||
-            !inputs.Matches(ReadFlatInputs(updated,token)) ||
-            !FlatParameters.SameVolume(row.Amount.M3,ReadAmount(rebuilt).M3)) return null;
+        if (!MatchesFlatInputs(rebuilt,updated,inputs,row,token)) return null;
         var check=row.ForBranch(1);
         var flat=ReadSingleFlat(rebuilt,updated,check,out double? volume,token);
         if (flat==null || check.ProfileKey!=row.ProfileKey || check.Rectangle || check.Blank!=null ||

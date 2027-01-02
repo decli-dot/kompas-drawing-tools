@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Numerics;
@@ -9,140 +10,85 @@ namespace KompasDrawingTools;
 
 internal sealed partial class AssemblyPreview
 {
-    private readonly CommandButton ruler = new("Линейка");
-    private readonly CommandButton viewTools = new("Вид ▾");
-    private readonly ContextMenuStrip tools = new() { Renderer = new ChoiceMenuRenderer() };
     internal enum Instrument { None, Measure, Base }
     private Instrument tool;
-    private bool overall = true, bends = true, holes;
-    private int turns;
-    private ExportOptions? previewOverride;
-    private ExportOptions PreviewOptions => Flat ? previewOverride ?? sheetOptions : sheetOptions;
-
-    private void ConfigureSheetTools()
-    {
-        Controls.Add(ruler);
-        Controls.Add(viewTools);
-        Disposed += (_, _) => tools.Dispose();
-        ruler.Click += (_, _) => SetTool(tool == Instrument.Measure ? Instrument.None : Instrument.Measure);
-        viewTools.Click += (_, _) =>
-        {
-            tools.Items.Clear();
-            void Add(string label, bool active, Action change)
-            {
-                var entry = new ToolStripMenuItem(label) { Checked = active };
-                entry.Click += (_, _) => change();
-                tools.Items.Add(entry);
-            }
-            void Layer(Action change)
-            {
-                change();
-                ApplySheetTools();
-                showDimensions.Checked = true;
-                Redraw();
-            }
-            void Annotation(ExportOptions option)
-            {
-                previewOverride = AssemblyPage.SetAnnotation(PreviewOptions,option,!AssemblyPage.EnabledFor(PreviewOptions,option));
-                sheet = null;
-                SetTool(Instrument.None);
-                turns = 0;
-                SwitchPreview();
-            }
-            Add("Повернуть на 90°", false, () =>
-            {
-                if (sheet == null) return;
-                turns = (turns + 1) % 4;
-                sheet = sheet.Rotate(turns);
-                ApplySheetTools();
-                Fit();
-            });
-            Add("Выбрать базу по кромке", tool == Instrument.Base, () => SetTool(Instrument.Base));
-            Add("Ближайший край", sheet?.Datum == null, () => { sheet?.SetDatum(null); SetTool(Instrument.None); Fit(); });
-            tools.Items.Add(new ToolStripSeparator());
-            Add("Габаритные размеры", overall, () => Layer(() => overall = !overall));
-            Add("Размеры гибов", bends, () => Layer(() => bends = !bends));
-            Add("Диаметры отверстий", holes, () => Layer(() => holes = !holes));
-            tools.Items.Add(new ToolStripSeparator());
-            if (item!=null && item.AvailableOptions.HasFlag(ExportOptions.BendAngles))
-            {
-                Add("Стрелки и углы гиба", PreviewOptions.HasFlag(ExportOptions.BendAngles), () => Annotation(ExportOptions.BendAngles));
-                Add("Подписывать также 90°", PreviewOptions.HasFlag(ExportOptions.RightAngles), () => Annotation(ExportOptions.RightAngles));
-            }
-            if (item!=null && item.AvailableOptions.HasFlag(ExportOptions.HideChamferLines))
-                Add("Линии фасок", AssemblyPage.EnabledFor(PreviewOptions,ExportOptions.HideChamferLines),
-                    () => Annotation(ExportOptions.HideChamferLines));
-            Add("Маркировка в предпросмотре", PreviewOptions.HasFlag(ExportOptions.Mark), () => Annotation(ExportOptions.Mark));
-            if (previewOverride.HasValue)
-                Add("Как при выгрузке", false, () => { sheet = null; ResetSheetTools(); SwitchPreview(); });
-            tools.Show(viewTools, 0, viewTools.Height);
-        };
-    }
-
-    private void LocateSheetTools()
-    {
-        viewTools.Visible = ruler.Visible = Flat;
-        if (!Flat) return;
-        bool stack = Width < Px(342);
-        int buttons = Math.Min(Width - Px(8), Px(153));
-        int w = Math.Min(Width - (stack ? Px(4) : buttons + Px(12)), Px(192));
-        int x = (Width - (stack ? w : w + buttons + Px(8))) / 2;
-        int y = Area.Top - DimensionRowHeight - Px(2);
-        showDimensions.Font = this.UiFont(w < Px(185) ? Small : Body);
-        showDimensions.SetBounds(x, y, w, Px(28));
-        x = stack ? (Width - buttons) / 2 : x + w + Px(8);
-        if (stack) y += Px(31);
-        ruler.Font = viewTools.Font = this.UiFont(Small);
-        ruler.SetBounds(x, y, buttons * 55 / 100, Px(28));
-        viewTools.SetBounds(ruler.Right + Px(3), y, buttons - ruler.Width - Px(3), Px(28));
-    }
-
-    private void ApplySheetTools()
-    {
-        if (sheet == null) return;
-        sheet.Overall = overall;
-        sheet.Bends = bends;
-        sheet.Holes = holes;
-    }
-
-    private void ResetSheetTools()
-    {
-        turns = 0;
-        previewOverride = null;
-        SetTool(Instrument.None);
-    }
 
     private void SetTool(Instrument next)
     {
-        tool = next;
-        ruler.CurrentTab = next == Instrument.Measure;
+        bool changed=tool!=next;
+        tool=next;
         sheet?.ClearMeasure();
-        Cursor = next == Instrument.None ? Cursors.Hand : Cursors.Cross;
+        Cursor = !Ready ? Cursors.Default : next == Instrument.None ? Cursors.Hand : Cursors.Cross;
+        if (next != Instrument.None) Focus();
+        if (changed) LocateButtons();
+        AnnounceTool();
         Invalidate();
+    }
+
+    private void ChooseEdge(double[]? edge)
+    {
+        if (sheet==null) return;
+        if (sheet.Datum!=edge) sheet.SetDatum(edge);
+        showSizes=bends=true;
+        ApplySheetTools();
+        SetTool(Instrument.None);
+        datum.Focus();
+        Fit();
+    }
+
+    private void AnnounceTool()
+    {
+        string text = tool == Instrument.None ? item?.Description ?? "" :
+            sheet?.ToolCaption(tool) ?? "Дождитесь загрузки развёртки.";
+        if (text == AccessibleDescription) return;
+        AccessibleDescription = text;
+        if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.DescriptionChange, -1);
+    }
+
+    internal bool CancelSheetTool()
+    {
+        if (tool == Instrument.None || !Flat) return false;
+        var previous=tool;
+        SetTool(Instrument.None);
+        (previous==Instrument.Base ? datum : ruler).Focus();
+        return true;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Escape && CancelSheetTool()) return true;
+        if (Focused && Flat && tool != Instrument.None && sheet != null &&
+            keyData is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.Enter)
+        {
+            if (sheet.SelectSnap(tool, keyData) && keyData == Keys.Enter) PickSheetPoint();
+            AnnounceTool();
+            Invalidate();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (Flat && sheet != null && sheet.Hover(Point.Empty, Area, tool)) Invalidate();
+        if (Flat && sheet != null && !sheet.KeyboardSnap && sheet.Hover(Point.Empty, Area, tool)) Invalidate();
     }
 
     private bool HandleSheetClick(MouseEventArgs e)
     {
         if (!Flat || sheet == null || !Area.Contains(e.Location)) return false;
-        if (e.Button == MouseButtons.Right) { SetTool(Instrument.None); return true; }
+        if (e.Button == MouseButtons.Right) { CancelSheetTool(); return true; }
         if (tool == Instrument.None || e.Button != MouseButtons.Left) return false;
         sheet.Hover(e.Location, Area, tool);
-        if (sheet.Pick(tool))
-        {
-            showDimensions.Checked = true;
-            bends = true;
-            ApplySheetTools();
-            SetTool(Instrument.None);
-            Fit();
-        }
-        Invalidate();
+        PickSheetPoint();
         return true;
+    }
+
+    private void PickSheetPoint()
+    {
+        if (sheet?.Pick(tool)==true) ChooseEdge(sheet.Datum);
+        AnnounceTool();
+        Invalidate();
     }
 
     internal sealed partial class SheetPicture
@@ -151,12 +97,64 @@ internal sealed partial class AssemblyPreview
         private readonly CuttingDxf.Curve[] curves;
         private Vector2 mapOrigin;
         private float mapScale, mapDpi;
-        internal bool Overall = true, Bends = true, Holes;
+        internal bool Overall = true, Bends = true;
         internal double[]? Datum { get; private set; }
+
+        // Quick choices must be straight outer cut edges parallel to a bend.
+        // A slot or the edge of a hole must never become a suggested base.
+        internal double[]? StartEdge { get; private set; }
+        internal double[]? EndEdge { get; private set; }
+        internal bool HorizontalEdges { get; private set; }
+        internal string DatumName => Datum==null ? "Ближайший край" :
+            Datum==StartEdge ? StartName : Datum==EndEdge ? EndName : "По кромке";
+        internal string StartName => HorizontalEdges ? "Сверху" : "Слева";
+        internal string EndName => HorizontalEdges ? "Снизу" : "Справа";
+
+        private void FindOuterEdges(double left,double right,double top,double bottom)
+        {
+            const double epsilon=1e-6;
+            bool searchedX=false,searchedY=false;
+            foreach (var axis in curves.Where(c=>c.Style==CuttingDxf.Fold && c.Kind=="LINE"))
+            {
+                var p=axis.Points;
+                bool horizontal=Math.Abs(p[1]-p[3])<epsilon;
+                if (horizontal ? searchedY : searchedX || Math.Abs(p[0]-p[2])>=epsilon) continue;
+                if (horizontal) searchedY=true;
+                else searchedX=true;
+                int coord=horizontal ? 1 : 0;
+                double Length(double[]? e)=>e==null ? 0 : Math.Abs(e[1-coord]-e[3-coord]);
+                foreach (var c in curves)
+                {
+                    if (c.Style!=CuttingDxf.Cut || c.Kind!="LINE") continue;
+                    var e=c.Points;
+                    if (Math.Abs(e[coord]-e[coord+2])>=epsilon) continue;
+                    if (Math.Abs(e[coord]-(horizontal ? top : left))<epsilon && Length(e)>Length(StartEdge)) StartEdge=e;
+                    if (Math.Abs(e[coord]-(horizontal ? bottom : right))<epsilon && Length(e)>Length(EndEdge)) EndEdge=e;
+                }
+                HorizontalEdges=horizontal;
+                if (StartEdge!=null || EndEdge!=null) break;
+            }
+        }
+
+        private void RestoreDatum(double[] edge)
+        {
+            // Marking and arrows can change the order of the curves. Match
+            // both endpoints in the rotated view, never the old curve index.
+            bool Same(double[] p,int i,int j)=>Math.Abs(p[i]-edge[j])<1e-6 && Math.Abs(p[i+1]-edge[j+1])<1e-6;
+            foreach (var c in curves)
+            {
+                if (c.Style!=CuttingDxf.Cut || c.Kind!="LINE") continue;
+                if (Same(c.Points,0,0) && Same(c.Points,2,2) || Same(c.Points,0,2) && Same(c.Points,2,0))
+                {
+                    SetDatum(c.Points);
+                    break;
+                }
+            }
+        }
 
         internal SheetPicture Rotate(int quarterTurns)
         {
-            var next = new SheetPicture(source, quarterTurns, report) { IssueIndex = IssueIndex };
+            var next = new SheetPicture(source, quarterTurns, report, faces) { IssueIndex = IssueIndex };
             var index = Array.FindIndex(curves,c => ReferenceEquals(c.Points,Datum));
             if (index >= 0) next.SetDatum(next.curves[index].Points);
             return next;
@@ -187,6 +185,9 @@ internal sealed partial class AssemblyPreview
         }
 
         private Snap? cursor, start, finish;
+        private Snap[]? keyboardPoints;
+        private int keyboardIndex = -1;
+        internal bool KeyboardSnap => keyboardIndex >= 0;
         private int hotBend = -1;
         private Vector2 Map(Vector2 p) => mapOrigin + p * mapScale;
         private static Vector2 At(double[] p, int n = 0) => new((float)p[n], -(float)p[n + 1]);
@@ -199,6 +200,7 @@ internal sealed partial class AssemblyPreview
 
         internal bool Hover(Point location, Rectangle area, Instrument mode)
         {
+            keyboardIndex = -1;
             int old = hotBend;
             var previous = cursor;
             hotBend = -1;
@@ -237,7 +239,7 @@ internal sealed partial class AssemblyPreview
                         var center = At(p);
                         if (c.Kind == "CIRCLE" && pt != center)
                             Candidate(center + Vector2.Normalize(pt - center) * (float)p[2], "Окружность");
-                        Candidate(center, "Центр · Ø" + ProductMaterial.Dimension(p[2] * 2));
+                        Candidate(center, "Центр");
                     }
                 }
                 if (mode == Instrument.Measure && cursor == null) cursor = new Snap(pt, "Точка");
@@ -247,7 +249,63 @@ internal sealed partial class AssemblyPreview
             return old != hotBend || cursor.HasValue || previous.HasValue;
         }
 
-        internal void ClearMeasure() { start = finish = cursor = null; hotBend = -1; }
+        private IEnumerable<Snap> Snaps(Instrument mode)
+        {
+            var points = new HashSet<Vector2>();
+            foreach (var curve in curves)
+            {
+                if (curve.Style == CuttingDxf.Thin || mode == Instrument.Base && curve.Style != CuttingDxf.Cut) continue;
+                var p = curve.Points;
+                if (curve.Kind == "LINE")
+                {
+                    var a = At(p);
+                    var b = At(p, 2);
+                    if (a == b) continue;
+                    var middle = (a + b) / 2;
+                    if (mode == Instrument.Measure)
+                    {
+                        if (points.Add(a)) yield return new Snap(a, "Конец");
+                        if (points.Add(b)) yield return new Snap(b, "Конец");
+                        if (points.Add(middle)) yield return new Snap(middle, "Середина");
+                    }
+                    yield return new Snap(middle, curve.Style == CuttingDxf.Fold ? "Ось гиба" : "Кромка", p);
+                }
+                else if (mode == Instrument.Measure && curve.Kind is "CIRCLE" or "ARC")
+                {
+                    var center = At(p);
+                    yield return new Snap(center, "Центр");
+                    bool arc = curve.Kind == "ARC";
+                    for (int i = 0; i < (arc ? 2 : 4); i++)
+                    {
+                        double angle = (arc ? p[i + 3] : 90 * i) * Math.PI / 180;
+                        var point = center + new Vector2((float)Math.Cos(angle), -(float)Math.Sin(angle)) * (float)p[2];
+                        if (points.Add(point)) yield return new Snap(point, arc ? "Конец дуги" : "Окружность");
+                    }
+                }
+            }
+        }
+
+        internal bool SelectSnap(Instrument mode, Keys key)
+        {
+            keyboardPoints ??= Snaps(mode).ToArray();
+            int count = keyboardPoints.Length;
+            if (count == 0) return false;
+            if (finish != null) start = finish = null;
+            bool back = key is Keys.Left or Keys.Up;
+            if (key == Keys.Home || keyboardIndex < 0 && !back && key != Keys.End) keyboardIndex = 0;
+            else if (key == Keys.End || keyboardIndex < 0) keyboardIndex = count - 1;
+            else if (key != Keys.Enter) keyboardIndex = (keyboardIndex + count + (back ? -1 : 1)) % count;
+            cursor = keyboardPoints[keyboardIndex];
+            hotBend = -1;
+            return true;
+        }
+
+        internal void ClearMeasure()
+        {
+            start = finish = cursor = null;
+            keyboardPoints = null;
+            keyboardIndex = hotBend = -1;
+        }
         internal bool Pick(Instrument mode)
         {
             if (cursor is not Snap current) return false;
@@ -284,16 +342,21 @@ internal sealed partial class AssemblyPreview
 
         internal string? ToolCaption(Instrument tool)
         {
-            if (tool == Instrument.Base) return "Укажите прямую кромку. ПКМ — отмена";
+            const string keys = "Стрелки · Enter — выбор · Esc — выход";
+            string selection = KeyboardSnap && cursor is Snap snap ?
+                $"{snap.Label} {keyboardIndex+1}/{keyboardPoints!.Length} · X {ProductMaterial.Dimension(snap.Point.X)} · Y {ProductMaterial.Dimension(-snap.Point.Y)}" :
+                cursor?.Label ?? "";
+            if (tool == Instrument.Base) return (keyboardPoints?.Length == 0 ? "Нет прямых кромок" :
+                selection.Length == 0 ? "Укажите прямую кромку" : selection) + "\n" + keys;
             if (tool == Instrument.Measure)
             {
                 if (Measurement() is { } pair)
                 {
                     var d = Vector2.Abs(pair.A - pair.B);
                     return $"{ProductMaterial.Dimension(d.Length())} мм · ΔX {ProductMaterial.Dimension(d.X)} · ΔY {ProductMaterial.Dimension(d.Y)}\n" +
-                        (finish == null ? cursor?.Label : "Новая пара — щелчок · ПКМ — выход");
+                        (finish == null ? selection : "Новая пара — щелчок или стрелки · Esc — выход");
                 }
-                return (cursor?.Label ?? "Линейка") + "\nВыберите две точки, кромки или центры";
+                return (selection.Length == 0 ? "Выберите две точки, кромки или центры" : selection) + "\n" + keys;
             }
             if (hotBend >= 0 && report?.Locations[hotBend] is { } b)
             {
@@ -301,13 +364,43 @@ internal sealed partial class AssemblyPreview
                 return report.RollDiameters[hotBend] is double d
                     ? caption + $"\nВальцовка · внутренний Ø{ProductMaterial.Mm(d)} мм" : caption;
             }
-            return Datum != null ? "Выбрана базовая кромка · Сброс через «Вид»" : null;
+            return null;
         }
 
         internal static string Radius(KompasAssembly.BendLocation b) =>
             b.InnerRadius is double r ? ProductMaterial.Mm(r) : "н/д";
 
-        private void DrawTools(Graphics g, Rectangle area, float dpi, bool dimensionsVisible, bool printing)
+        // Slide the printed number along its own axis so the white background
+        // of a nearby number does not erase it.
+        internal static Vector2 BendTag(Vector2 a,Vector2 b,SizeF size,float dpi,List<RectangleF> placed)
+        {
+            float width=size.Width+6*dpi, height=size.Height+4*dpi;
+            var anchor=Vector2.Lerp(a,b,.3f);
+            RectangleF Box(Vector2 p) => new(p.X-width/2,p.Y-height/2,width,height);
+            var box=Box(anchor);
+            if(placed.Any(r=>r.IntersectsWith(box)))
+            {
+                float length=Vector2.Distance(a,b);
+                float step=Math.Max(1,Math.Min(width,height)/2);
+                var direction=(b-a)/Math.Max(1,length);
+                for(float shift=step;shift<length*.66f;shift+=step)
+                {
+                    var candidate=Box(anchor+direction*shift);
+                    if(placed.Any(r=>r.IntersectsWith(candidate)))
+                    {
+                        if(shift>=length*.26f) continue;
+                        candidate=Box(anchor-direction*shift);
+                        if(placed.Any(r=>r.IntersectsWith(candidate))) continue;
+                    }
+                    box=candidate;
+                    break;
+                }
+            }
+            placed.Add(box);
+            return new Vector2(box.X+width/2,box.Y+height/2);
+        }
+
+        private void DrawTools(Graphics g, Rectangle area, float dpi, bool printing)
         {
             using var highlight = new Pen(Color.FromArgb(229, 88, 26), 2.6f * dpi);
             using var fill = new SolidBrush(printing ? Color.White : Subtle);
@@ -322,12 +415,13 @@ internal sealed partial class AssemblyPreview
                 var x = Map(p);
                 g.DrawEllipse(highlight, x.X - 4*dpi, x.Y - 4*dpi, 8*dpi, 8*dpi);
             }
+            var tagFont=printing ? Small : ScaledFont(Small,(int)Math.Round(dpi*96));
             void Tag(string text, Vector2 center)
             {
-                var size = g.MeasureString(text, Small);
+                var size = g.MeasureString(text, tagFont);
                 var pt = new PointF(center.X - size.Width/2, center.Y - size.Height/2);
                 g.FillRectangle(fill, pt.X, pt.Y, size.Width, size.Height);
-                g.DrawString(text, Small, ink, pt);
+                g.DrawString(text, tagFont, ink, pt);
             }
             if (Datum != null) Line(At(Datum), At(Datum, 2));
             if (cursor?.Line is double[] edge) Line(At(edge), At(edge, 2));
@@ -338,60 +432,7 @@ internal sealed partial class AssemblyPreview
                 Line(m.A, m.B); Spot(m.A); Spot(m.B);
                 Tag(ProductMaterial.Dimension(Vector2.Distance(m.A, m.B)) + " мм", Map((m.A+m.B)/2) - new Vector2(0, 14*dpi));
             }
-            if (Holes && dimensionsVisible)
-            {
-                var occupied = new System.Collections.Generic.List<RectangleF>();
-                using var leader = new Pen(Muted,dpi);
-                // Keep a small hole visible even when its diameter is shorter
-                // than the text. Prefer a free space inside the blank.
-                var first = Map(new Vector2(bounds.Left,bounds.Top));
-                var last = Map(new Vector2(bounds.Right,bounds.Bottom));
-                var limits = RectangleF.Intersect(area,RectangleF.FromLTRB(first.X,first.Y,last.X,last.Y));
-                bool Clear(RectangleF rect)
-                {
-                    if (!limits.Contains(rect) || occupied.Any(x=>x.IntersectsWith(rect))) return false;
-                    foreach (var stroke in strokes)
-                    for (int j=1;j<stroke.Points.Length;j++)
-                    {
-                        var a = Map(new Vector2(stroke.Points[j-1].X,stroke.Points[j-1].Y));
-                        var b = Map(new Vector2(stroke.Points[j].X,stroke.Points[j].Y));
-                        if (Math.Min(a.X,b.X) <= rect.Right && Math.Max(a.X,b.X) >= rect.Left &&
-                            Math.Min(a.Y,b.Y) <= rect.Bottom && Math.Max(a.Y,b.Y) >= rect.Top) return false;
-                    }
-                    return true;
-                }
-                foreach (var circle in curves.Where(d => d.Kind == "CIRCLE"))
-                {
-                    var p = circle.Points;
-                    var center = Map(At(p));
-                    if (!area.Contains(Point.Round(new PointF(center.X, center.Y)))) continue;
-                    string text = "Ø" + ProductMaterial.Dimension(p[2]*2);
-                    var size = g.MeasureString(text, Small);
-                    var label = new RectangleF(center.X-size.Width/2,center.Y-size.Height/2,size.Width,size.Height);
-                    label.Inflate(1.5f*dpi,1.5f*dpi);
-                    float radius = (float)p[2]*mapScale;
-                    if (radius > new Vector2(label.Width,label.Height).Length()/2 && Clear(label))
-                    {
-                        occupied.Add(label);
-                        Tag(text,center);
-                        continue;
-                    }
-                    foreach (var direction in new[]{Vector2.UnitY,-Vector2.UnitY,Vector2.UnitX,-Vector2.UnitX})
-                    {
-                        float offset = (direction.X==0 ? label.Height : label.Width)/2;
-                        var delta = direction*(radius+8*dpi+offset);
-                        var box = label;
-                        box.Offset(delta.X,delta.Y);
-                        if (!Clear(box)) continue;
-                        var a = center + direction*radius;
-                        var b = a + direction*8*dpi;
-                        g.DrawLine(leader,a.X,a.Y,b.X,b.Y);
-                        occupied.Add(box);
-                        Tag(text,center+delta);
-                        break;
-                    }
-                }
-            }
+            var tags = printing ? new List<RectangleF>() : null;
             int index = 0;
             foreach (var curve in curves.Where(c => c.Style == CuttingDxf.Fold))
             {
@@ -399,7 +440,8 @@ internal sealed partial class AssemblyPreview
                 if (printing)
                 {
                     bool narrow = Math.Min(bounds.Width,bounds.Height)*mapScale < 95*dpi;
-                    var anchor = Map(a + .3f*(b-a));
+                    string number="Г"+(index+1);
+                    Vector2 anchor;
                     if (narrow && Vector2.Distance(a,b)*mapScale > 130*dpi)
                     {
                         Vector2 start = Map(a), end = Map(b);
@@ -418,7 +460,8 @@ internal sealed partial class AssemblyPreview
                         g.FillEllipse(ink,anchor.X-2*dpi,anchor.Y-2*dpi,4*dpi,4*dpi);
                         anchor=label;
                     }
-                    Tag("Г" + (index+1), anchor);
+                    else anchor=BendTag(Map(a),Map(b),g.MeasureString(number,tagFont),dpi,tags!);
+                    Tag(number,anchor);
                 }
                 else if (hotBend == index && cursor == null)
                 {

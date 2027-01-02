@@ -9,8 +9,44 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
+    private static void CheckComboTextBounds()
+    {
+        using var host = TestWindow(380, 150);
+        var list = InterfaceStyle.Choice();
+        var edit = InterfaceStyle.Choice(editable: true);
+        Rectangle face = Rectangle.Empty;
+        foreach (var combo in new[] { list, edit })
+        {
+            var field = new InputField(combo, "Выбор", "Выберите значение")
+                { Dock = DockStyle.Top, Height = host.Dp(34) };
+            host.Controls.Add(field);
+            combo.Items.Add("Способ обработки");
+            combo.SelectedIndex = 0;
+        }
+        list.DrawItem += (_, e) =>
+        {
+            if ((e.State & DrawItemState.ComboBoxEdit) != 0) face = e.Bounds;
+        };
+        host.Show();
+        foreach (int width in new[] { 380, 120, 380 })
+        {
+            host.ClientSize = new Size(host.Dp(width), host.ClientSize.Height);
+            list.Enabled = width != 120;
+            list.SelectedIndex = list.Enabled ? 0 : -1;
+            list.Refresh();
+            Check(face.Width > 0 && list.Left + face.Left == 0 && list.Left + face.Right == list.Parent!.ClientSize.Width,
+                "The first glyph and the end of the selected value must fit the viewport");
+            edit.Focus();
+            var (left, right) = ChoicePopup.TextInsets(edit);
+            Check(left > 0 && edit.Left + left == 0 && edit.Right - right == edit.Parent!.ClientSize.Width,
+                "The native editor must not scroll the caret behind either edge");
+        }
+        Console.WriteLine($"PASS: combobox label, hint and native edit bounds at {host.Dp(96)} DPI.");
+    }
+
     private static void CheckInteractions(string dir)
     {
+        CheckComboTextBounds();
         foreach (int dpi in new[] { 96, 120, 144, 192, 240 })
         {
             int D(int pixels) => DisplayScale.Pixels(pixels, dpi);
@@ -43,6 +79,8 @@ internal static partial class Program
                 Check((dark ? l / .05 : 1.05 / l) >= 4.5, "Button state lost text contrast");
             }
         }
+        CheckContentNotices();
+        CheckDialogUsability(dir);
         using (var popup = new ContentDialog("Подготовка", "Первая\nВторая\r\nТретья\rЧетвёртая", "Подготовить"))
             Check(Descendants(popup).OfType<TextBox>().Single().Text == "Первая\r\nВторая\r\nТретья\r\nЧетвёртая",
                 "Confirmation must display each operation on its own line");
@@ -70,6 +108,7 @@ internal static partial class Program
             ShowHidden(builder);
             T Find<T>(string title) where T : Control =>
                 Descendants(builder).OfType<T>().Single(c => c.AccessibleName == title);
+            PressBuilder(builder, "new:product:assembly");
             var combo = Find<ComboBox>("Вид изделия");
             var input = combo.Parent!.Parent!;
             Check(input is InputField && input.Height >= builder.Dp(27) && input.Height <= builder.Dp(40),
@@ -80,11 +119,13 @@ internal static partial class Program
                 .Invoke(combo, new object[] { EventArgs.Empty });
             Application.DoEvents();
             Check(Find<ComboBox>("Вид изделия").Focused, "Builder combo lost keyboard focus");
-            var toggle = Find<CheckBox>("Указать допуски");
-            toggle.Focus();
-            toggle.Checked = !toggle.Checked;
-            Application.DoEvents();
-            Check(Find<CheckBox>("Указать допуски").Focused, "Builder toggle lost keyboard focus");
+            PressBuilder(builder, "new:part:sheet", "palette", "add:tols", "start:mode", "put:mode:gost");
+            Check(!Descendants(builder).Any(c => c.Visible && c is ComboBox or CheckBox) &&
+                Descendants(builder).Any(c => c.Focused && c.Name.StartsWith("put:")),
+                "Tolerance choices need keyboard focus without hidden switches");
+            PressBuilder(builder, "cancel");
+            Check(builder.Result.Get("tols") == "no" && builder.Controls.Find("add:tols", true).Single().Focused,
+                "Cancel lost the insertion point or changed the draft");
             Check(((Button)builder.CancelButton!).Text == "Закрыть" &&
                 !Descendants(builder).OfType<Button>().Single(b => b.Text == "Удалить набор").Enabled,
                 "Unsaved preset must not offer deletion");

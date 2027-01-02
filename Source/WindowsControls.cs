@@ -50,6 +50,35 @@ internal class WorkshopGrid : DataGridView
         InterfaceStyle.ThemeScrollBar(HorizontalScrollBar);
     }
 
+    protected override void OnCellPainting(DataGridViewCellPaintingEventArgs e)
+    {
+        base.OnCellPainting(e);
+        if (e.Handled || e.RowIndex < 0 || e.ColumnIndex < 0 || !InterfaceStyle.DarkControls ||
+            Columns[e.ColumnIndex] is not WorkshopChoiceColumn ||
+            Rows[e.RowIndex].Cells[e.ColumnIndex] is not DataGridViewComboBoxCell cell ||
+            cell.IsInEditMode || cell.DisplayStyle == DataGridViewComboBoxDisplayStyle.Nothing ||
+            cell.DisplayStyleForCurrentCellOnly && CurrentCell != cell) return;
+        // Keep the native hit target, keyboard editing and list. Its flat button
+        // otherwise uses the light system palette even on a dark row.
+        e.Paint(e.ClipBounds, e.PaintParts & ~(DataGridViewPaintParts.ContentBackground |
+            DataGridViewPaintParts.ContentForeground));
+        bool selected = (e.State & DataGridViewElementStates.Selected) != 0;
+        var ink = selected ? e.CellStyle.SelectionForeColor : e.CellStyle.ForeColor;
+        var pad = e.CellStyle.Padding;
+        var box = e.CellBounds;
+        int size = Math.Min(this.Dp(17), box.Height);
+        int button = this.Dp(26);
+        var caption = new Rectangle(box.X + pad.Left, box.Y + pad.Top,
+            Math.Max(0, box.Width - pad.Horizontal - button), Math.Max(0, box.Height - pad.Vertical));
+        TextRenderer.DrawText(e.Graphics, Convert.ToString(e.FormattedValue), e.CellStyle.Font, caption, ink,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix |
+            (e.CellStyle.WrapMode == DataGridViewTriState.True ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine));
+        if (!cell.ReadOnly)
+            WorkshopIcons.Draw(e.Graphics, Symbol.Down, new Rectangle(box.Right - (button + size) / 2,
+                box.Y + (box.Height - size) / 2, size, size), ink);
+        e.Handled = true;
+    }
+
     // AllCells recomputes the height of every off-screen row for each width change.
     // Keep exact eager measurement for short lists and wrap larger lists as they scroll.
     internal void SizeContent() => AutoSizeRowsMode = Rows.Count <= 100
@@ -65,6 +94,65 @@ internal class WorkshopGrid : DataGridView
         using var corner=new SolidBrush(InterfaceStyle.Canvas);
         e.Graphics.FillRectangle(corner,VerticalScrollBar.Left,HorizontalScrollBar.Top,
             VerticalScrollBar.Width,HorizontalScrollBar.Height);
+    }
+}
+
+// Preserve the grid's native choice editor, hit testing, list and keyboard.
+// The editing window is a separate HWND covering the painted cell.
+internal sealed class WorkshopChoiceColumn : DataGridViewComboBoxColumn
+{
+    public WorkshopChoiceColumn() => CellTemplate=new ChoiceCell();
+
+    private sealed class ChoiceCell : DataGridViewComboBoxCell
+    {
+        public override Type EditType => typeof(ChoiceEditor);
+    }
+
+    private sealed class ChoiceEditor : DataGridViewComboBoxEditingControl
+    {
+        public ChoiceEditor()
+        {
+            DropDown+=ChoicePopup.ThemeList;
+            DropDownClosed+=(_,_)=>Invalidate();
+            SelectedIndexChanged+=(_,_)=>Invalidate();
+        }
+
+        // WinForms sends the font to the native combo only outside UserPaint.
+        // Its native font sets both the edit height and the popup's line height.
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            SetStyle(ControlStyles.UserPaint,false);
+            base.OnHandleCreated(e);
+            SetStyle(ControlStyles.UserPaint,InterfaceStyle.DarkControls);
+        }
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            SetStyle(ControlStyles.UserPaint,false);
+            base.OnFontChanged(e);
+            SetStyle(ControlStyles.UserPaint,InterfaceStyle.DarkControls);
+        }
+
+        protected override void OnSystemColorsChanged(EventArgs e)
+        {
+            base.OnSystemColorsChanged(e);
+            SetStyle(ControlStyles.UserPaint,InterfaceStyle.DarkControls);
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (!InterfaceStyle.DarkControls) { base.OnPaint(e); return; }
+            var g=e.Graphics;
+            g.Clear(InterfaceStyle.Input);
+            int size=this.Dp(17), button=this.Dp(26);
+            TextRenderer.DrawText(g,Text,Font,new Rectangle(this.Dp(4),0,Math.Max(0,Width-button-this.Dp(4)),Height),
+                InterfaceStyle.Ink,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|
+                    TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+            WorkshopIcons.Draw(g,Symbol.Down,new Rectangle(Width-(button+size)/2,(Height-size)/2,size,size),InterfaceStyle.Ink);
+            using var border=new Pen(InterfaceStyle.Blue,this.Dp(1));
+            g.DrawRectangle(border,0,0,Width-1,Height-1);
+        }
     }
 }
 
@@ -146,7 +234,7 @@ internal sealed class WorkspaceTabs : TabControl
             if (size>0 && tab.Width>=needed)
             {
                 int x=tab.Left+(tab.Width-needed)/2;
-                WorkshopIcons.Draw(g,TabPages[i] is AssemblyPage ? Symbol.Assembly :
+                WorkshopIcons.Draw(g,TabPages[i].Tag is Symbol icon ? icon : TabPages[i] is AssemblyPage ? Symbol.Assembly :
                     TabPages[i] is AssemblyPackagePage ? Symbol.Copy : Symbol.Drawing,
                     new Rectangle(x,tab.Top+(tab.Height-size)/2,size,size),ink);
                 caption.X+=size+this.Dp(7);
@@ -193,7 +281,7 @@ internal sealed class SurfacePanel : Panel
 
 internal enum CommandStyle { Standard, Accent, Quiet }
 
-internal sealed class CommandButton : Button
+internal sealed partial class CommandButton : Button
 {
     internal static CommandButton Remember(string caption) => new CommandButton(caption)
         { Icon = Symbol.Bookmark, IconColor = InterfaceStyle.Blue };
@@ -204,7 +292,29 @@ internal sealed class CommandButton : Button
     internal bool CurrentTab
     {
         get => currentTab;
-        set { if (currentTab != value) { currentTab = value; Invalidate(); } }
+        set
+        {
+            if (currentTab==value) return;
+            currentTab=value;
+            Invalidate();
+            if(IsHandleCreated && AccessibleRole is AccessibleRole.RadioButton or AccessibleRole.CheckButton)
+                AccessibilityNotifyClients(AccessibleEvents.StateChange,-1);
+        }
+    }
+
+    protected override AccessibleObject CreateAccessibilityInstance() => AccessibleRole is AccessibleRole.RadioButton or AccessibleRole.CheckButton
+        ? new ModeAccessibleObject(this) : base.CreateAccessibilityInstance();
+
+    private sealed class ModeAccessibleObject : ControlAccessibleObject
+    {
+        private readonly CommandButton button;
+        internal ModeAccessibleObject(CommandButton owner) : base(owner) => button=owner;
+        public override AccessibleRole Role => button.AccessibleRole;
+        public override AccessibleStates State => (base.State & ~AccessibleStates.Checked) |
+            (button.CurrentTab ? AccessibleStates.Checked : AccessibleStates.None);
+        public override string DefaultAction => Role==AccessibleRole.RadioButton ? "Выбрать" :
+            button.CurrentTab ? "Выключить" : "Включить";
+        public override void DoDefaultAction() => button.PerformClick();
     }
 
     internal static CommandButton SheetArrow(bool next, string name) => new CommandButton("")
@@ -298,23 +408,28 @@ internal sealed class CommandButton : Button
             g.DrawPath(pen, path);
         }
 
-        var flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
-        bool compact = CompactGlyph != null && Width < GetPreferredSize(Size.Empty).Width;
-        string label = compact ? CompactGlyph! : Text;
-        Font font = compact ? this.UiFont(InterfaceStyle.Icons) : Font;
-        int text = TextRenderer.MeasureText(label, font, Size.Empty, TextFormatFlags.NoPadding).Width;
-        int glyphSpan = HasSymbol ? this.Dp(24) : 0;
-        int x = Math.Max(this.Dp(5), (Width - glyphSpan - text) / 2);
-        if (Icon!=Symbol.None)
+        if (Detail != null) DrawWrapped(g, ink);
+        else
         {
-            int size=Math.Min(this.Dp(18),Height-this.Dp(2));
-            WorkshopIcons.Draw(g,Icon,new Rectangle(text==0?(Width-size)/2:x,(Height-size)/2,size,size),
-                !Enabled || primary || SystemInformation.HighContrast ? ink : IconColor??ink);
+            var flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+            bool compact = CompactGlyph != null && Width < GetPreferredSize(Size.Empty).Width;
+            string label = compact ? CompactGlyph! : Text;
+            Font font = compact ? this.UiFont(InterfaceStyle.Icons) : Font;
+            int text = TextRenderer.MeasureText(label, font, Size.Empty, TextFormatFlags.NoPadding).Width;
+            int glyphSpan = HasSymbol ? this.Dp(24) : 0;
+            int x = TextAlign == ContentAlignment.MiddleLeft ? this.Dp(12) :
+                Math.Max(this.Dp(5), (Width - glyphSpan - text) / 2);
+            if (Icon!=Symbol.None)
+            {
+                int size=Math.Min(this.Dp(18),Height-this.Dp(2));
+                WorkshopIcons.Draw(g,Icon,new Rectangle(text==0?(Width-size)/2:x,(Height-size)/2,size,size),
+                    !Enabled || primary || SystemInformation.HighContrast ? ink : IconColor??ink);
+            }
+            else if (glyph.Length != 0)
+                TextRenderer.DrawText(g, glyph, this.UiFont(InterfaceStyle.Icons), new Rectangle(x, 0, this.Dp(18), Height), ink, flags | TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, label, font, new Rectangle(x + glyphSpan, 0, Math.Max(0, Width - x - glyphSpan - this.Dp(4)), Height),
+                ink, flags | TextFormatFlags.EndEllipsis);
         }
-        else if (glyph.Length != 0)
-            TextRenderer.DrawText(g, glyph, this.UiFont(InterfaceStyle.Icons), new Rectangle(x, 0, this.Dp(18), Height), ink, flags | TextFormatFlags.HorizontalCenter);
-        TextRenderer.DrawText(g, label, font, new Rectangle(x + glyphSpan, 0, Math.Max(0, Width - x - glyphSpan - this.Dp(4)), Height),
-            ink, flags | TextFormatFlags.EndEllipsis);
         if (CurrentTab)
         {
             using var marker=new SolidBrush(!Enabled || SystemInformation.HighContrast ? ink : InterfaceStyle.Blue);
@@ -342,6 +457,8 @@ internal sealed class CommandButton : Button
 internal sealed class OptionCheck : CheckBox
 {
     private readonly bool toggle, rowChoice;
+    internal Symbol RowIcon { get; set; }
+    internal Color RowIconColor { get; set; }
     private bool hovered;
 
     internal OptionCheck(string label, bool toggle = false, bool rowChoice = false)
@@ -370,6 +487,13 @@ internal sealed class OptionCheck : CheckBox
         else
             ChoiceMarks.Switch(g, toggle ? ClientRectangle : new Rectangle(0,0,this.Dp(34),Height),
                 this.Dp(toggle ? 19 : 16), Checked, CheckState == CheckState.Indeterminate, Enabled, hovered && Enabled);
+        if(rowChoice && RowIcon!=Symbol.None)
+        {
+            int size=this.Dp(25);
+            WorkshopIcons.Draw(g,RowIcon,new Rectangle(indent,(Height-size)/2,size,size),
+                Enabled && !SystemInformation.HighContrast ? RowIconColor : ink);
+            indent+=size+this.Dp(9);
+        }
         if (!toggle)
             TextRenderer.DrawText(g, Text, Font, new Rectangle(indent, 0, Math.Max(1, Width - indent), Height), ink,
                 TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
@@ -394,6 +518,8 @@ internal sealed class InputField : Panel
     private readonly string placeholder;
     private readonly Label? displayValue;
     private ChoicePopup? popup;
+    internal Func<ComboBox,int>? MeasureListText { get; set; }
+    internal bool KeepValueEnd { get; set; }
 
     internal InputField(Control input, string name, string placeholder = "")
     {
@@ -413,21 +539,24 @@ internal sealed class InputField : Panel
         viewport.Controls.Add(input);
         // A disabled native numeric editor ignores ForeColor. Show its value using
         // the same themed label as resting editable combos, retaining the native editor.
-        if (number != null || combo?.DropDownStyle == ComboBoxStyle.DropDown)
+        if (number != null || combo?.DropDownStyle == ComboBoxStyle.DropDown ||
+            input is TextBox { Multiline:false,UseSystemPasswordChar:false,PasswordChar:'\0' } && placeholder.Length>0)
         {
-            displayValue = new Label { Dock = DockStyle.Fill, Margin = Padding.Empty, UseMnemonic = false,
+            displayValue = new FieldLabel { Dock = DockStyle.Fill, Margin = Padding.Empty, UseMnemonic = false,
                 TextAlign = number?.TextAlign == HorizontalAlignment.Right ? ContentAlignment.MiddleRight : ContentAlignment.MiddleLeft,
-                Font = input.Font, AutoEllipsis = true, AccessibleRole = AccessibleRole.None };
+                Font = input.Font, AccessibleRole = AccessibleRole.None };
             viewport.Controls.Add(displayValue);
             displayValue.BringToFront();
             displayValue.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && input.Enabled) input.Focus(); };
-            input.TextChanged += (_, _) => displayValue.Text = input.Text;
+            input.TextChanged += (_, _) => UpdateDisplayValue();
         }
         if (combo != null)
         {
             combo.FlatStyle = FlatStyle.Flat;
             combo.DrawMode = DrawMode.OwnerDrawFixed;
             combo.DrawItem += DrawItem;
+            combo.HandleCreated += (_, _) => PerformLayout();
+            combo.DpiChangedAfterParent += (_, _) => PerformLayout();
             combo.DropDown += (_, _) =>
             {
                 popup?.Detach();
@@ -461,6 +590,35 @@ internal sealed class InputField : Panel
         input.EnabledChanged += (_, _) => SetColors();
         viewport.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) Open(); };
         SetColors();
+    }
+
+    // A standard Label adds glyph padding. The underlying editor does not,
+    // so its text would jump sideways on focus and again on blur.
+    private sealed class FieldLabel : Label
+    {
+        private ToolTip? overflow;
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+            if (TextAlign == ContentAlignment.MiddleRight) flags |= TextFormatFlags.Right;
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor, flags);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            if (ChoicePopup.TextWidth(Text, Font) > ClientSize.Width)
+                (overflow ??= new ToolTip()).SetToolTip(this, Text);
+            else overflow?.SetToolTip(this, "");
+            base.OnMouseEnter(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) overflow?.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class StepButton : Button
@@ -503,14 +661,19 @@ internal sealed class InputField : Panel
         BackColor = viewport.BackColor = input.BackColor = input.Enabled ? InterfaceStyle.Input : InterfaceStyle.Subtle;
         input.ForeColor = input.Enabled ? InterfaceStyle.Ink : InterfaceStyle.Disabled;
         if (up != null && down != null) up.Enabled = down.Enabled = input.Enabled;
-        if (displayValue != null)
-        {
-            displayValue.BackColor = viewport.BackColor;
-            displayValue.Text = input.Text;
-            displayValue.ForeColor = input.Enabled ? InterfaceStyle.Ink : InterfaceStyle.Disabled;
-            displayValue.Visible = !input.Enabled || combo != null && !input.ContainsFocus && !combo.DroppedDown;
-        }
+        UpdateDisplayValue();
         Invalidate(true);
+    }
+
+    private void UpdateDisplayValue()
+    {
+        if (displayValue==null) return;
+        bool hint=input is TextBox && input.Text.Length==0;
+        displayValue.BackColor=viewport.BackColor;
+        displayValue.Text=hint ? placeholder : input.Text;
+        displayValue.ForeColor=!input.Enabled ? InterfaceStyle.Disabled : hint ? InterfaceStyle.Muted : InterfaceStyle.Ink;
+        displayValue.Visible=input is TextBox ? hint && !input.ContainsFocus :
+            !input.Enabled || combo!=null && !input.ContainsFocus && !combo.DroppedDown;
     }
 
     private void Open()
@@ -544,12 +707,11 @@ internal sealed class InputField : Panel
         {
             bool icons = combo.Items.Count > 0 && combo.Items[0] is IconChoice;
             combo.ItemHeight = Math.Max(input.Font.Height + this.Dp(12), this.Dp(icons ? 39 : 34));
-            // Owner-drawn native combos can be taller than PreferredHeight.
-            int arrow = Math.Max(this.Dp(34), SystemInformation.VerticalScrollBarWidth + this.Dp(10));
+            var (leftInset, rightInset) = ChoicePopup.TextInsets(combo);
             // The native edit control draws at the top of the row. Center its
             // single line independently of the taller popup items.
             int offset = (h - (displayValue == null ? combo.Height : combo.PreferredHeight)) / 2;
-            combo.SetBounds(-this.Dp(3), offset, viewport.Width + arrow, combo.Height);
+            combo.SetBounds(-leftInset, offset, viewport.Width + leftInset + rightInset, combo.Height);
         }
     }
 
@@ -622,6 +784,8 @@ internal sealed class InputField : Panel
         }
         var item = index < 0 ? null : combo.Items[index];
         string value = item == null ? placeholder : combo.GetItemText(item);
+        if (face && KeepValueEnd && item != null && ChoicePopup.TextWidth(value, combo.Font) > rect.Width)
+            value = WorkshopGrid.ShortenCell(value, s => ChoicePopup.TextWidth(s, combo.Font) <= rect.Width);
         if (item is IconChoice choice)
         {
             int size = this.Dp(18), space = this.Dp(ChoicePopup.IconSpace);

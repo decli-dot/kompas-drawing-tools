@@ -34,7 +34,7 @@ internal sealed class SupportModels
 {
     internal const long Limit = 100_000_000;
     internal readonly List<Model> Files = new();
-    internal readonly List<string> Missing = new();
+    internal readonly List<(string Name,string Reason)> Missing = new();
     internal string? Root { get; private set; }
     internal string Warning = "";
     private readonly HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
@@ -100,7 +100,7 @@ internal sealed class SupportModels
                 token.ThrowIfCancellationRequested();
                 if (row.Kind is ComponentKind.Body || row.FileName.Contains("|")) continue;
                 if (row == data.Product || IsModel(row.FileName)) plan.Add(row.FileName, row == data.Product, row.FileTime);
-                else if (row.MissingLink) plan.Missing.Add("Модель без пути");
+                else if (row.MissingLink) plan.Missing.Add(("Модель","Путь не указан"));
             }
             foreach (string path in linked)
             {
@@ -116,7 +116,7 @@ internal sealed class SupportModels
     {
         if (!IsModel(path) || path.Contains("|"))
         {
-            if (root) Missing.Add("Нет сохранённой сборки A3D");
+            if (root) Missing.Add(("Главная сборка","Не сохранена в A3D"));
             return;
         }
         try
@@ -127,7 +127,7 @@ internal sealed class SupportModels
                 throw new IOException();
             var file = new FileInfo(path);
             if (!seen.Add(file.FullName)) return;
-            if (!Regular(file)) { Missing.Add(file.Name); return; }
+            if (!Regular(file)) { Missing.Add((file.Name,file.Exists ? "Ссылка на файл" : "Нет доступа к файлу")); return; }
             if (root && file.Extension.Equals(".a3d", StringComparison.OrdinalIgnoreCase))
             {
                 Root = file.FullName;
@@ -149,7 +149,7 @@ internal sealed class SupportModels
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException
             or System.Security.SecurityException or NotSupportedException)
         {
-            Missing.Add("Ссылка недоступна или ведёт за пределы локальных дисков");
+            Missing.Add(("Ссылка на модель","Нет локального пути"));
         }
     }
 

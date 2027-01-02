@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace KompasDrawingTools;
 
@@ -12,6 +14,13 @@ internal sealed class ReadyVariant
     internal ReadyVariant(string name, DemandTemplate? template, BuilderPreset? preset)
     { Name = name; Template = template; Preset = preset; }
     public override string ToString() => Name;
+
+    // The rendered text includes levels, numbering and KOMPAS formatting, after filtering.
+    internal static string Fingerprint(DemandTemplate template)
+    {
+        using var hash = SHA256.Create();
+        return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(template.MarkedPreview)));
+    }
 
     internal static (List<ReadyVariant> Items, ReadyVariant? Current) Combine(
         IEnumerable<BuilderPreset> presets, BuilderPreset? builderSelection,
@@ -63,6 +72,10 @@ internal sealed class ReadyVariant
                 list.Insert(0, defaultVariant);
             }
         }
-        return (list, list.Find(t => t.Name == preset.Variant) ?? composite ?? defaultVariant);
+        if (string.IsNullOrEmpty(preset.Variant)) return (list, composite ?? defaultVariant);
+        var saved = list.Find(t => t.Name == preset.Variant);
+        if (saved != null && preset.VariantFingerprint != null && preset.VariantFingerprint != Fingerprint(saved))
+            saved = null;
+        return (list, saved);
     }
 }

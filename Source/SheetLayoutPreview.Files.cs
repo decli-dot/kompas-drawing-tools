@@ -11,8 +11,30 @@ internal sealed partial class SheetLayoutPreview
     private readonly string directory,windowTitle;
     private readonly string? recoveryFolder;
     private bool autosaveFailed;
-    internal bool Autosaved => recoveryFolder!=null && edits.AutosavedAt.HasValue &&
-        edits.RecoveryPath!=null && File.Exists(edits.RecoveryPath);
+    private readonly Timer cleanup=new() { Interval=750 };
+    private int cleanupAttempts;
+    private SheetEdits? cleanupTarget;
+
+    private void RetryCleanup()
+    {
+        cleanup.Stop();
+        cleanupAttempts=3;
+        cleanupTarget=edits;
+        cleanup.Start();
+    }
+
+    private void CleanupTick(object? sender,EventArgs args)
+    {
+        if (--cleanupAttempts==0) cleanup.Stop();
+        if (cleanupTarget!=edits || !edits.IsSaved) { cleanup.Stop();return; }
+        if (!edits.RetryCleanup()) return;
+        cleanup.Stop();
+        if (!autosaveFailed) return;
+        autosaveFailed=false;
+        Describe();
+    }
+
+    internal bool Autosaved => recoveryFolder!=null && edits.HasVerifiedRecovery;
     private readonly CommandButton openProject=new("Открыть раскрой…")
         { Icon=Symbol.Folder,CompactGlyph="",AccessibleName="Открыть раскрой…" };
     private readonly CommandButton saveProject=new("Сохранить раскрой…")
@@ -57,6 +79,7 @@ internal sealed partial class SheetLayoutPreview
         if (Transferring || viewer.Moving) throw new UserInputException("Сначала завершите перенос детали.");
         RememberView();
         string? warning=edits.Save(path,product,OtherVariants());
+        if (warning!=null) RetryCleanup();
         autosaveFailed=false;
         UpdateEditor();
         return warning;
@@ -92,12 +115,21 @@ internal sealed partial class SheetLayoutPreview
         {
             edits.Autosave(recoveryFolder,product);
             autosaveFailed=false;
+            if (edits.SavedSeparately)
+            {
+                details.ForeColor=InterfaceStyle.Accent;
+                InterfaceStyle.SetLiveText(details,"Правки сохранены в новой автокопии.",true);
+            }
         }
         catch (Exception ex)
         {
             autosaveFailed=true;
             details.ForeColor=InterfaceStyle.Error;
-            InterfaceStyle.SetLiveText(details,"Не удалось обновить автокопию. Сохраните раскрой вручную. "+ex.Message,true);
+            if (edits.IsSaved) RetryCleanup();
+            SessionDiagnostics.Note($"Раскрой · {(edits.IsSaved ? "сбой очистки" : "сбой автосохранения")} · 0x{ex.HResult:X8}");
+            InterfaceStyle.SetLiveText(details,edits.IsSaved
+                ? "Раскрой сохранён. Старая автокопия пока не удалена."
+                : "Сохраните правки под другим именем (Ctrl+Shift+S).",true);
         }
         UpdateEditor();
     }
@@ -109,18 +141,19 @@ internal sealed partial class SheetLayoutPreview
             if (!choosePath && !edits.CheckSavedFile())
             {
                 Checkpoint();
-                ContentDialog.Inform(this,"Файл раскроя изменился",
+                ContentDialog.Warn(this,"Файл раскроя изменился",
                     "Файл заменён, удалён или недоступен для проверки. Выберите имя для сохранения текущего варианта.");
             }
             string? path=choosePath || edits.FileName==null ? ChooseSavePath(this,product,directory,edits) : edits.FileName;
             if (path==null) return;
-            if (SaveLayout(path) is string warning) ContentDialog.Inform(this,"Раскрой сохранён",warning);
+            if (SaveLayout(path) is string warning) ContentDialog.Warn(this,"Раскрой сохранён",
+                    "Не удалось удалить предыдущую автокопию. Для дальнейшей работы используйте сохранённый файл.",warning);
             details.ForeColor=InterfaceStyle.Accent;
             InterfaceStyle.SetLiveText(details,"Раскрой сохранён   ·   "+path,true);
         }
         catch (Exception ex)
         {
-            ContentDialog.Inform(this,"Не удалось сохранить раскрой",ex.Message);
+            ContentDialog.Fail(this,"Не удалось сохранить раскрой",ex);
         }
     }
 }

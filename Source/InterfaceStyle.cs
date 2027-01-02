@@ -16,6 +16,7 @@ internal static class InterfaceStyle
     private static readonly bool Dark = Setting(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
         "AppsUseLightTheme", 1) == 0;
     private static readonly Color SystemAccent = ReadAccent();
+    internal static bool DarkControls => Dark && !SystemInformation.HighContrast;
 
     internal static Color Canvas => Tone(0xF6F8FA, 0x202124, SystemColors.Control);
     internal static Color Surface => Tone(0xFFFFFF, 0x252629, SystemColors.Window);
@@ -76,9 +77,10 @@ internal static class InterfaceStyle
         return fonts;
     }
 
-    internal static Font UiFont(this Control control, Font design)
+    internal static Font UiFont(this Control control, Font design) => ScaledFont(design,control.Dp(96));
+
+    internal static Font ScaledFont(Font design, int dpi)
     {
-        int dpi = control.Dp(96);
         if (dpi == DesktopDpi) return design;
         int index = Array.IndexOf(DesktopFonts, design);
         return index < 0 ? design : FontsFor(dpi)[index];
@@ -198,7 +200,7 @@ internal static class InterfaceStyle
     }
 
     // The drawing form is scaled on load. Dynamic builder cards are created at the current DPI.
-    internal static TableLayoutPanel RoughnessFields(InputField parameter, InputField value, int dpi = 96)
+    internal static TableLayoutPanel RoughnessFields(Control parameter, InputField value, int dpi = 96)
     {
         var fields = Grid(2, 2);
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
@@ -298,7 +300,7 @@ internal static class InterfaceStyle
 
     // DataGridView owns two separate native windows. The form's dark title
     // bar and the grid's background colour do not theme those scroll bars.
-    internal static void ThemeScrollBar(ScrollBar bar)
+    internal static void ThemeScrollBar(Control bar)
     {
         if (!Dark) return;
         void Apply(object? sender, EventArgs args)

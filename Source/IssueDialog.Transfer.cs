@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -25,7 +26,7 @@ internal sealed partial class IssueDialog
     private void TransferComponents(AssemblyAnalysis analysis)
     {
         if (pending != null || readingFiles) return;
-        if (analysis.Worker == null || analysis.Scope is not { Rows.Count: > 0 })
+        if (!analysis.CanSelectComponents)
         {
             Notice("Откройте вкладку «"+AssemblyPage.PageTitle+"», обновите состав и вызовите отчёт об ошибке из этой вкладки.", true);
             return;
@@ -58,6 +59,8 @@ internal sealed class SupportTransferDialog : Form
 {
     private readonly CommandButton upload = new("Загрузить на Filebin", style:CommandStyle.Accent) { Icon = Symbol.Cloud };
     private readonly CommandButton choose = new("Добавить модели…") { Icon = Symbol.Folder, Anchor = AnchorStyles.Left };
+    private readonly CommandButton refresh = new("Обновить") { Icon=Symbol.Refresh, Margin=new Padding(8,0,0,0) };
+    private readonly HashSet<string> manual = new(StringComparer.OrdinalIgnoreCase);
     private readonly CommandButton cancel = new("Отмена");
     private readonly Label count = Caption("", Strong);
     private readonly Label warning = Caption("", Small, Muted);
@@ -66,7 +69,7 @@ internal sealed class SupportTransferDialog : Form
     {
         View = View.Details, CheckBoxes = true, FullRowSelect = true, Dock = DockStyle.Fill,
         BackColor = Input, ForeColor = Ink, ShowItemToolTips = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,
-        AccessibleName = "Файлы сборки для передачи", Margin = Padding.Empty
+        AccessibleName = "Файлы сборки для передачи", Margin = Padding.Empty, CanCheck=item=>item.Tag is SupportModels.Model
     };
     private readonly Func<SupportModels.Model[], IProgress<int>?, CancellationToken, Task<string>>? testTransport;
     internal SupportText Names { get; } = new();
@@ -91,30 +94,33 @@ internal sealed class SupportTransferDialog : Form
         Controls.Add(root);
         var body = Grid(1, 6);
         body.Padding = new Padding(20, 10, 20, 4);
-        Rows(body, 50, 44, 0, 54, 76, 42);
+        Rows(body, 50, 74, 0, 54, 76, 42);
         root.Controls.Add(body, 0, 0);
         body.Controls.Add(Caption(subset == null ?
-            "Проверьте выбранные файлы с диска. В копиях заменим имена файлов, обозначения и наименования. Для БЧ сохраним наименование." :
-            "Тела БЧ находятся внутри своих моделей. В копиях заменим имена файлов, обозначения и наименования. Для БЧ сохраним наименование.", Body), 0, 0);
-        var toolbar = Grid(2, 1);
+            "Проверьте выбор файлов с диска. Перед загрузкой вы увидите список копий с заменой имён. Названия БЧ сохраняются." :
+            "Тела БЧ находятся внутри своих моделей. Перед загрузкой вы увидите список копий с заменой имён. Названия БЧ сохраняются.", Body), 0, 0);
+        var toolbar = Grid(3, 2);
+        Rows(toolbar,42,0);
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         toolbar.Controls.Add(choose, 0, 0);
-        count.TextAlign = ContentAlignment.MiddleRight;
-        toolbar.Controls.Add(count, 1, 0);
+        toolbar.Controls.Add(refresh, 1, 0);
+        toolbar.Controls.Add(count, 0, 1);
+        toolbar.SetColumnSpan(count,3);
         body.Controls.Add(toolbar, 0, 1);
         list.Columns.Add("Модель");
         list.Columns.Add("Размер", 96, HorizontalAlignment.Right);
         list.Columns.Add("Расположение", 170);
+        list.Columns.Add("При передаче");
         list.SizeChanged += (_, _) =>
         {
-            list.Columns[1].Width = list.Dp(100);
-            list.Columns[2].Width = list.Dp(180);
-            list.Columns[0].Width = Math.Max(1, list.ClientSize.Width - list.Dp(280) - SystemInformation.VerticalScrollBarWidth - 3);
-        };
-        list.ItemCheck += (_, e) =>
-        {
-            if (list.Items[e.Index].Tag == null) e.NewValue = CheckState.Unchecked;
+            list.Columns[1].Width = list.Dp(92);
+            list.Columns[2].Width = list.Dp(162);
+            list.Columns[3].Width = list.Dp(198);
+            // ListView.ClientSize already excludes the native vertical scrollbar.
+            int reserved = list.Columns[1].Width + list.Columns[2].Width + list.Columns[3].Width;
+            list.Columns[0].Width = Math.Max(list.Dp(204), list.ClientSize.Width - reserved);
         };
         list.ItemChecked += (_, _) => { if (!filling && pending == null) RefreshSelection(); };
         body.Controls.Add(list, 0, 2);
@@ -125,6 +131,7 @@ internal sealed class SupportTransferDialog : Form
         cancel.Click += (_, _) => Close();
         CancelButton = cancel;
         choose.Click += (_, _) => Choose();
+        refresh.Click += async (_,_)=>await LoadModels(report,Selected().Select(f=>f.Source).ToArray());
         upload.Click += async (_, _) => await UploadAsync();
         FormClosing += (_, e) =>
         {
@@ -134,30 +141,40 @@ internal sealed class SupportTransferDialog : Form
             pending.Cancel();
         };
         Disposed += (_, _) => pending?.Cancel();
-        upload.Enabled = choose.Enabled = false;
+        upload.Enabled = choose.Enabled = refresh.Enabled = false;
         if (subset == null) Shown += async (_, _) => await LoadModels(report);
         else
         {
             models = subset.Models;
-            choose.Visible = list.CheckBoxes = false;
+            choose.Visible = refresh.Visible = list.CheckBoxes = false;
+            toolbar.RowStyles[0].Height=0;
+            body.RowStyles[1].Height=body.Dp(32);
             cancel.Text = "Назад";
             Shown += (_, _) => Populate();
         }
     }
 
-    private async Task LoadModels(AssemblyAnalysis report)
+    private async Task LoadModels(AssemblyAnalysis report,string[]? selected=null)
     {
+        if (pending!=null) return;
+        upload.Enabled=choose.Enabled=refresh.Enabled=list.Enabled=false;
         using var job = pending = new CancellationTokenSource();
         meter.Start("Получение списка моделей");
-        try { models = await SupportModels.CollectAsync(report, job.Token); }
+        try
+        {
+            var next=await SupportModels.CollectAsync(report,job.Token);
+            foreach (var path in manual.OrderBy(Path.GetExtension,StringComparer.OrdinalIgnoreCase))
+                next.Add(path,next.Root==null && path.EndsWith(".a3d",StringComparison.OrdinalIgnoreCase));
+            models=next;
+        }
         catch (OperationCanceledException) { }
         catch (Exception) { models.Warning = "Не удалось получить состав. Выберите файлы вручную."; }
         finally { pending = null; }
         if (IsDisposed) return;
         if (job.IsCancellationRequested) { Close(); return; }
         meter.Stop();
-        choose.Enabled = true;
-        Populate();
+        Populate(selected);
+        choose.Enabled = refresh.Enabled = list.Enabled = true;
     }
 
     private void Choose()
@@ -169,6 +186,7 @@ internal sealed class SupportTransferDialog : Form
         };
         if (picker.ShowDialog(this) != DialogResult.OK) return;
         var selected = Selected().Select(f => f.Source).Concat(picker.FileNames).ToArray();
+        manual.UnionWith(picker.FileNames);
         foreach (string name in picker.FileNames.OrderBy(Path.GetExtension, StringComparer.OrdinalIgnoreCase))
             models.Add(name, models.Root == null && name.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase));
         Populate(selected);
@@ -184,14 +202,15 @@ internal sealed class SupportTransferDialog : Form
             foreach (var f in models.Files)
             {
                 string location = f.Source == models.Root ? "Главная сборка" : f.Outside ? "Вне папки сборки" : "В папке сборки";
-                list.Items.Add(new ListViewItem(new[] { f.Entry, SizeLabel(f.Size), location })
+                list.Items.Add(new ListViewItem(new[] { f.Entry, SizeLabel(f.Size), location,ReportAttachment.ModelCopy })
                 {
                     Tag = f, ToolTipText = f.Source,
                     Checked = selected?.Contains(f.Source, StringComparer.OrdinalIgnoreCase) ?? !f.Outside
                 });
             }
-            foreach (string missing in models.Missing)
-                list.Items.Add(new ListViewItem(new[] { missing, "—", "Недоступно" }) { ForeColor = Error });
+            foreach (var (missing,reason) in models.Missing)
+                list.Items.Add(new ListViewItem(new[] { missing, "—", reason, "Недоступно" })
+                    { ForeColor=SystemInformation.HighContrast ? Ink : Error, ToolTipText=missing+" · "+reason });
         }
         finally { list.EndUpdate(); filling = false; }
         RefreshSelection();
@@ -203,17 +222,24 @@ internal sealed class SupportTransferDialog : Form
     private static string SizeLabel(long bytes) => bytes < 1000 ? $"{bytes} Б" :
         bytes < 1_000_000 ? $"{bytes / 1000d:0.#} КБ" : $"{bytes / 1e6:0.###} МБ";
 
+    internal static ContentDialog ReviewPackage(SupportModels.Model[] files) => new("Проверка комплекта",
+        $"В архиве файлов — {files.Length}. Список доступен в подробностях. " + ReportAttachment.Reversible +
+        "\r\n\r\nFilebin получит зашифрованный архив и ваш IP. Для передачи ссылки и пароля автору отправьте обращение отдельно.",
+        "Загрузить на Filebin", details: string.Join("\r\n", files.Select(f =>
+            Path.GetFileName(f.Entry) + " · " + ReportAttachment.PreparedLabel(f.Entry) + " · " + SizeLabel(f.Size))));
+
     private void RefreshSelection()
     {
         var files = Selected();
         long bytes = files.Sum(f => f.Size);
         bool over = bytes > SupportModels.Limit;
         bool ready = models.Root != null && files.Any(f => f.Source == models.Root);
-        count.Text = $"Выбрано {files.Length} из {models.Files.Count}   ·   {SizeLabel(bytes)} из 100 МБ";
+        SetLiveText(count,$"Найдено {models.Files.Count+models.Missing.Count} · доступно {models.Files.Count} · выбрано {files.Length} · {SizeLabel(bytes)} из 100 МБ");
         count.ForeColor = over ? Error : Ink;
         upload.Enabled = pending == null && ready && !over;
         warning.ForeColor = over || models.Missing.Count > 0 ? Error : Muted;
         warning.Text = over ? $"Превышен предел на {bytes - SupportModels.Limit:N0} байт. Снимите отметки с части файлов." :
+            !ready && models.Missing.Count>0 ? "Проверьте доступ к файлам и нажмите «Обновить». Затем отметьте главный файл A3D и связанные модели." :
             !ready ? "Выберите главный файл A3D и связанные с ним модели. При ручном выборе добавьте все нужные файлы." :
             subset != null ? $"Позиций выбрано {subset.Selection.Selected.Count}. Все уровни сборки проверены в КОМПАСе. Загружается только этот список." :
             (models.Missing.Count > 0 || files.Length < models.Files.Count ?
@@ -226,7 +252,7 @@ internal sealed class SupportTransferDialog : Form
         if (pending != null || !upload.Enabled) return;
         var files = Selected();
         using var job = pending = new CancellationTokenSource();
-        upload.Enabled = choose.Enabled = list.Enabled = false;
+        upload.Enabled = choose.Enabled = refresh.Enabled = list.Enabled = false;
         meter.Start("Подготовка обезличенных копий");
         var progress = new Progress<int>(value =>
         {
@@ -253,6 +279,16 @@ internal sealed class SupportTransferDialog : Form
                 using var worker = new AssemblyWorker();
                 var stages = new Progress<string>(s => { if (!IsDisposed && pending == job) meter.Report(s); });
                 using var safe = await worker.InvokeAsync(() => SupportPrivacy.Prepare(files, stages, job.Token));
+                job.Token.ThrowIfCancellationRequested();
+                using var review = ReviewPackage(safe.Files);
+                if (review.ShowDialog(this) != DialogResult.OK)
+                {
+                    meter.Stop();
+                    upload.Enabled = choose.Enabled = refresh.Enabled = list.Enabled = true;
+                    warning.ForeColor = Muted;
+                    warning.Text = "Загрузка отменена. Выбор файлов сохранён.";
+                    return;
+                }
                 if (subset != null)
                 {
                     var source = subset.Selection.Report.Worker!;
@@ -284,7 +320,7 @@ internal sealed class SupportTransferDialog : Form
         if (job.IsCancellationRequested) { Close(); return; }
         meter.Stop();
         if (error == null) { DialogResult = DialogResult.OK; return; }
-        upload.Enabled = choose.Enabled = list.Enabled = true;
+        upload.Enabled = choose.Enabled = refresh.Enabled = list.Enabled = true;
         warning.ForeColor = Error;
         warning.Text = error;
     }

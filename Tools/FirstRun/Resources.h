@@ -1,0 +1,9 @@
+#define IDD_RUNTIME 100
+#define IDC_HEADING 101
+#define IDC_SUMMARY 102
+#define IDC_SUBJECT 103
+#define IDC_DETAIL 104
+#define IDC_EXPLAIN 105
+#define IDC_HELP_LINK 106
+#define IDC_WEBSITE 107
+#define IDC_MORE 108

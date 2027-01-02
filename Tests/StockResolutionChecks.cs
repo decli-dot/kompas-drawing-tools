@@ -248,13 +248,13 @@ internal static partial class Program
             var diameter=Field<TextBox>("diameter");
             var wall=Field<TextBox>("wall");
             var apply=Field<CommandButton>("apply");
-            Check(dialog.Item==row && !apply.Enabled && !length.Enabled && dialog.CancelButton!=null,
+            Check(dialog.Item==row && !apply.Enabled && !length.Enabled && !length.Visible && dialog.CancelButton!=null,
                 "Selected stock position starts with no implicit decision");
             kind.SelectedItem="Круглая труба";
             length.Text="42,5";
             diameter.Text="40";
             wall.Text="8";
-            Check(!apply.Enabled && wall.Enabled && Field<Label>("status").Text.Contains("отверстия"),
+            Check(!apply.Enabled && wall.Visible && diameter.Visible && length.Visible && wall.Enabled && Field<Label>("status").Text.Contains("отверстия"),
                 "Invalid bore disables Apply and preserves input");
             wall.Text="15";
             dialog.Size=dialog.MinimumSize;
@@ -263,7 +263,7 @@ internal static partial class Program
                 "Valid turning choice and reachable action at minimum width");
             item.SelectedIndex=0;
             kind.SelectedIndex=1;
-            Check(dialog.Item==seal && !wall.Enabled && !diameter.Enabled && length.Text=="" && !apply.Enabled,
+            Check(dialog.Item==seal && length.Visible && !wall.Visible && !diameter.Visible && !wall.Enabled && !diameter.Enabled && length.Text=="" && !apply.Enabled,
                 "No inferred seal length from the circular edge, property or previous item");
             length.Text="128";
             Check(apply.Enabled && dialog.Selection?.Kind==BlankKind.SealProfile,"Confirmed length proposal");

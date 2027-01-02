@@ -62,24 +62,17 @@ internal sealed partial class AssemblyPreview : Control
             Redraw();
         }
     }
-    private bool ShowTitle => !captionBelow && Height >= Px(Flat && sheet?.CurrentIssue != null ? 275 : 205) + DimensionRowHeight;
+    private bool ShowTitle => !captionBelow && Height>=Px(205);
     private int PreviewHead => (ShowTitle ? Px(68) : Px(6)) +
-        (item?.CanDxf == true || item?.CanIges == true ? Px(36) + DimensionRowHeight : 0);
+        (item?.CanDxf==true || item?.CanIges==true ? Px(36) : 0);
     private Rectangle Area
     {
         get
         {
-            int margin = Px(6);
-            int head = PreviewHead;
-            int foot = Height < Px(260) + DimensionRowHeight ? Px(39) :
-                Flat ? Px(99) : Px(39) + TubeTextHeight;
-            if (Flat && noticeHeight > 0)
-            {
-                if (Height - head - foot - noticeHeight < Px(tool == Instrument.None ? 155 : 60))
-                    foot = Px(39);
-                foot += noticeHeight;
-            }
-            return new Rectangle(margin, head, Width - margin * 2, Height - head - foot);
+            if (Flat) return sheetArea;
+            int margin=Px(6), head=PreviewHead;
+            int foot=Px(39)+(Height<Px(260) ? 0 : TubeTextHeight);
+            return new Rectangle(margin,head,Width-margin*2,Height-head-foot);
         }
     }
 
@@ -127,7 +120,7 @@ internal sealed partial class AssemblyPreview : Control
         Controls.Add(fit);
         ConfigureSheet();
         expand.Click += (_, _) => ToggleExpand();
-        fit.Click += (_, _) => Fit();
+        fit.Click += (_, _) => { Fit(); if (Flat) Focus(); };
         delay.Tick += (_, _) => { delay.Stop(); Start(); };
         settle.Tick += (_, _) =>
         {
@@ -155,12 +148,14 @@ internal sealed partial class AssemblyPreview : Control
         {
             if (sheetOptions != options)
             {
+                var previous=PreviewOptions;
                 sheetOptions = options;
                 previewOverride = null;
+                if (ApplyChamferVisibility(previous)) return;
                 sheet = null;
                 tubePicture = null;
                 if (TubeMode != 0) SelectTube(TubeMode == 2 && options == 0 ? 1 : TubeMode);
-                if (Flat) SwitchPreview();
+                if (Flat) { SetTool(Instrument.None); SwitchPreview(); }
             }
             return;
         }
@@ -250,6 +245,8 @@ internal sealed partial class AssemblyPreview : Control
         var currentModel = unfold ? mesh : null;
         int tube = TubeMode;
         var flags = PreviewOptions;
+        int turn=turns;
+        var selectedEdge=rememberedDatum;
         if (unfold || tube != 0) buildingSheets++;
         note = unfold ? "Построение развёртки…" : tube != 0 ? "Подготовка IGES…" : "Загрузка 3D…";
         Invalidate();
@@ -268,8 +265,10 @@ internal sealed partial class AssemblyPreview : Control
                 token.ThrowIfCancellationRequested();
                 var session = Worker.Connect();
                 if (unfold)
-                    picture = new SheetPicture(session.PreviewSheet(snapshot, row, flags, interactive: true,
-                        currentModel: currentModel, token: token), row);
+                    // The viewer always owns the full drawing. The exporter
+                    // still applies the file option on its separate snapshot.
+                    picture = new SheetPicture(session.PreviewSheet(snapshot, row, flags & ~ExportOptions.HideChamferLines, interactive: true,
+                        currentModel: currentModel, token: token), row, turn, selectedEdge);
                 else if (tube != 0)
                 {
                     tubeResult = session.PreviewTube(snapshot, row, flags, token);
@@ -314,12 +313,17 @@ internal sealed partial class AssemblyPreview : Control
                     ReleasePreview();
                     job.Dispose();
                     attempted = true;
-                    if (unfold) { sheet = picture; ApplySheetTools(); }
+                    if (unfold)
+                    {
+                        sheet=picture;
+                        ApplySheetTools();
+                        if (picture!=null) SheetLayersReady?.Invoke(row,picture.HasChamfers);
+                    }
                     else mesh = data;
                     if (tube != 0) tubePicture = tubeResult;
                     else if (data != null) Remember(row, data);
                     note = error;
-                    ResetView();
+                    if (!unfold) ResetView();
                     Schedule();
                     if (unfold && !sessionError && flags == sheetOptions)
                         SheetStatus?.Invoke(row,ReviewIssue.InspectionFailure(picture?.Warning ?? error,failure));
@@ -362,6 +366,7 @@ internal sealed partial class AssemblyPreview : Control
 
     private void Redraw(bool fast = false)
     {
+        if (Flat && Visible && tool!=Instrument.Base && fit.Visible!=ViewMoved) LocateButtons();
         if (fast)
         {
             moving = true;
@@ -484,22 +489,25 @@ internal sealed partial class AssemblyPreview : Control
 
     private void LocateButtons()
     {
-        LocateSheetButtons();
         string caption = Flat ? "Вписать лист" : "Вписать модель";
         if (fit.AccessibleName != caption)
         {
             fit.Text = fit.AccessibleName = caption;
             fitHint.SetToolTip(fit,caption);
         }
-        expand.Font = fit.Font = this.UiFont(Width < Px(245) ? Small : Body);
-        int y = Height - Px(37), available = Math.Max(2, Width - Px(4));
-        int requested = TextRenderer.MeasureText(caption,fit.Font,Size.Empty,TextFormatFlags.NoPadding).Width + Px(18);
-        int reserve = expand.GetPreferredSize(Size.Empty).Width;
-        bool compact = requested + reserve > available;
-        fit.Icon = compact ? Symbol.Fit : Symbol.None;
-        int left = Math.Min(available-1, compact ? Math.Min(Px(40),available/2) : Math.Max(requested,available/2));
-        fit.SetBounds(Px(2), y, left, Px(34));
-        expand.SetBounds(fit.Right, y, available - left, Px(34));
+        LocateSheetButtons();
+        if (!Flat)
+        {
+            expand.Font = fit.Font = this.UiFont(Width < Px(245) ? Small : Body);
+            int y = Height - Px(37), available = Math.Max(2, Width - Px(4));
+            int requested = TextRenderer.MeasureText(caption,fit.Font,Size.Empty,TextFormatFlags.NoPadding).Width + Px(18);
+            int reserve = expand.GetPreferredSize(Size.Empty).Width;
+            bool compact = requested + reserve > available;
+            fit.Icon = compact ? Symbol.Fit : Symbol.None;
+            int left = Math.Min(available-1, compact ? Math.Min(Px(40),available/2) : Math.Max(requested,available/2));
+            fit.SetBounds(Px(2), y, left, Px(34));
+            expand.SetBounds(fit.Right, y, available - left, Px(34));
+        }
         bool notice = Flat && sheet?.CurrentIssue != null && noticeHeight > 0;
         if (notice != ShowsBendNotice)
         {
@@ -592,7 +600,7 @@ internal sealed partial class AssemblyPreview : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Subtle);
+        g.Clear(Flat ? Surface : Subtle);
         if (Width < 12 || Height < 12) return;
         using var line = new Pen(InterfaceStyle.Border);
         g.DrawRectangle(line, 0, 0, Width - 1, Height - 1);
@@ -607,17 +615,16 @@ internal sealed partial class AssemblyPreview : Control
         var area = Area;
         if (area.Width <= 0 || area.Height <= 0) return;
         if (item == null) { CaptionAt("Выберите компонент", Small, Muted, area.Y, area.Height); return; }
-        if (ShowTitle)
+        if (Flat) DrawSheetChrome(g);
+        else if (ShowTitle)
         {
             CaptionAt(item.DisplayName, Strong, Ink, pad, Px(37));
             CaptionAt(item.Marking, Small, Muted, Px(43), Px(24));
         }
         if (Flat && sheet != null)
         {
-            sheet.Draw(g, area, zoom, pan, PreviewScale, showDimensions.Checked);
-            if (Height - noticeHeight - area.Bottom >= Px(98))
-                CaptionAt(sheet.ToolCaption(tool) ?? (Width < Px(235) ? sheet.CompactCaption : sheet.Caption), Small,
-                    sheet.Warning.Length > 0 ? Warning : Muted, area.Bottom, Px(59));
+            sheet.Draw(g, area, zoom, pan, PreviewScale, DimensionsVisible);
+            DrawSheetCaption(g);
         }
         else if (!Flat && mesh != null)
         {

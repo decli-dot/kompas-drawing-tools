@@ -60,6 +60,7 @@ internal sealed class DesignationDialog : Form
         main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.Controls.Add(main, 0, 1);
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Surface, Margin = Padding.Empty };
+        ThemeScrollBar(scroll);
         main.Controls.Add(scroll);
         var settings = Grid(1, 16);
         settings.Dock = DockStyle.Top;
@@ -220,7 +221,8 @@ internal sealed class DesignationDialog : Form
         apply.Click += (_, _) => Commit(false, false);
         remove.Click += (_, _) =>
         {
-            if (ContentDialog.Ask(this, "Удалить шаблон", "Удалить «" + current.Name + "» из личных настроек?", "Удалить"))
+            if (ContentDialog.Ask(this,"Удалить шаблон?","Шаблон будет удалён из личных настроек.",
+                "Удалить",new DialogSubject(current.Name,"Шаблон обозначения",Symbol.Bookmark)))
                 Commit(false, true);
         };
         rename.Click += (_, _) =>
@@ -285,21 +287,8 @@ internal sealed class DesignationDialog : Form
 
     private string? AskName(string caption, string value)
     {
-        using var dialog = new Form { StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false,
-            MaximizeBox = false, MinimizeBox = false, FormBorderStyle = FormBorderStyle.FixedDialog };
-        Configure(dialog, caption, new Size(398, 110), new Size(340, 140));
-        var text = new TextBox { Text = value, MaxLength = 80 };
-        var layout = Grid(1, 2);
-        layout.Padding = new Padding(17);
-        Rows(layout, 34, 0);
-        dialog.Controls.Add(layout);
-        layout.Controls.Add(new InputField(text, "Название шаблона"));
-        layout.Controls.Add(AdminWindows.Actions(out var ok, out var cancel, "Готово"));
-        ok.DialogResult = DialogResult.OK;
-        dialog.AcceptButton = ok;
-        dialog.CancelButton = cancel;
-        dialog.Shown += (_, _) => { text.Focus(); text.SelectAll(); };
-        return dialog.ShowDialog(this) == DialogResult.OK ? text.Text.Trim() : null;
+        using var dialog=new PresetNameDialog(value,caption,"Название шаблона","Готово",80);
+        return dialog.ShowDialog(this)==DialogResult.OK ? dialog.PresetName : null;
     }
 
     private void Commit(bool create, bool delete)

@@ -119,7 +119,7 @@ internal sealed partial class SheetLayoutPreview
             LoadSheet(edits.ActiveSheet,edits.ActiveParts,true);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { ContentDialog.Inform(this,"Раскрой листов",ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this,"Раскрой листов",ex); }
         finally
         {
             switchingPlan=false;

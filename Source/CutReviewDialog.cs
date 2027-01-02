@@ -16,29 +16,34 @@ internal sealed class CutReviewDialog : Form
     private readonly Label status=Caption("",Small);
     private readonly CommandButton apply=new("Применить",style:CommandStyle.Accent);
     private readonly View view;
+    private readonly ComboBox? contours;
+    private readonly FlatArea.Loop[][] groups;
     private readonly bool hadSelection;
-    private readonly string diameters;
+    private readonly string diameters,detail;
     internal CutSelection? Selection { get; private set; }
 
     internal CutReviewDialog(string detail,CutReview review,bool saved)
     {
         this.review=review;
+        this.detail=detail;
         hadSelection=saved;
         Configure(this,"Контуры реза",new Size(860,650),new Size(632,476));
         StartPosition=FormStartPosition.CenterParent;
         ShowInTaskbar=false;
-        var grid=Grid(1,6);
+        groups=review.Rings.Where(review.CanEngrave).GroupBy(CutReview.Root)
+            .Select(g=>g.ToArray()).OrderByDescending(g=>g.Length>1).ToArray();
+        var grid=Grid(1,7);
         grid.Padding=new Padding(16,8,16,12);
-        Rows(grid,34,56,review.Bores.Length>0 ? 44 : 1,0,44,40);
+        Rows(grid,34,56,review.Bores.Length>0 ? 44 : 1,groups.Length>0 ? 44 : 1,0,44,40);
         Controls.Add(grid);
         grid.Controls.Add(Caption(detail,Section),0,0);
         bool boresOnly=review.Bores.Length>0 && !review.Rings.Any(r=>r.Depth>1 && review.CanEngrave(r));
         string hint=boresOnly
             ? "Выберите диаметр реза по чертежу для каждого размера. Исключённая кромка показана точками."
-            : "Выделите рамкой контуры для гравировки. Щелчок меняет обработку группы. Shift с рамкой подтверждает рез по КД.";
-        grid.Controls.Add(Caption(hint+" Колесо меняет масштаб, правая кнопка сдвигает вид.",Body),0,1);
+            : "Выберите группу в списке и задайте обработку. Рамка выделяет гравировку, Shift с рамкой подтверждает рез по КД.";
+        grid.Controls.Add(Caption(hint,Body),0,1);
         view=new View(review,UpdateState);
-        grid.Controls.Add(view,0,3);
+        grid.Controls.Add(view,0,4);
         var sizes=review.Bores.Select(p=>Diameter(p.Inner)+" / "+Diameter(p.Outer)).Distinct().ToArray();
         diameters=string.Join(", ",sizes);
         if (sizes.Length>0)
@@ -57,11 +62,9 @@ internal sealed class CutReviewDialog : Form
                 group.BackColor=Input;
                 group.ForeColor=Ink;
                 group.AccessibleName="Кромки отверстий, мм";
-                group.Dock=DockStyle.Fill;
-                group.Margin=new Padding(0,6,8,0);
                 group.Items.AddRange(sizes.Cast<object>().ToArray());
                 group.SelectedIndex=0;
-                choose.Controls.Add(group,0,0);
+                choose.Controls.Add(new InputField(group,group.AccessibleName) { Margin=new Padding(0,6,8,6) },0,0);
             }
             void Offer(string title,int index,bool smaller)
             {
@@ -71,12 +74,42 @@ internal sealed class CutReviewDialog : Form
                     foreach (var bore in review.Bores)
                         if (group==null || Pair(bore)==group.SelectedItem as string) review.Diameter(bore,smaller);
                     UpdateState();
+                    if (groups.Any(g=>g.Any(review.Pending))) FocusNextGroup();
                 };
                 choose.Controls.Add(command,index,0);
             }
             Offer("Меньший Ø",1,true);
             Offer("Больший Ø",2,false);
             grid.Controls.Add(choose,0,2);
+        }
+        if (groups.Length>0)
+        {
+            var chooser=Grid(3,1);
+            chooser.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            chooser.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,142));
+            FixedLastColumn(chooser,142);
+            contours=Choice();
+            contours.AccessibleName="Группа контуров и обработка";
+            contours.BackColor=Input;
+            contours.ForeColor=Ink;
+            contours.SelectedIndexChanged+=(_,_)=>{
+                if (contours.SelectedIndex>=0) view.Highlight(groups[contours.SelectedIndex]);
+            };
+            chooser.Controls.Add(new InputField(contours,contours.AccessibleName) { Margin=new Padding(0,6,8,6) },0,0);
+            void Mark(string title,int column,bool engrave)
+            {
+                var button=new CommandButton(title) { Dock=DockStyle.Fill,Margin=new Padding(3) };
+                button.Click+=(_,_)=>{
+                    if (contours.SelectedIndex<0) return;
+                    review.Mark(groups[contours.SelectedIndex],engrave);
+                    UpdateState();
+                    FocusNextGroup();
+                };
+                chooser.Controls.Add(button,column,0);
+            }
+            Mark("Гравировка",1,true);
+            Mark("Рез по КД",2,false);
+            grid.Controls.Add(chooser,0,3);
         }
         var footer=Grid(4,1);
         for (int i=0;i<4;i++) footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
@@ -90,10 +123,10 @@ internal sealed class CutReviewDialog : Form
             button.Margin=new Padding(3,2,3,2);
             footer.Controls.Add(button,column++,0);
         }
-        grid.Controls.Add(status,0,4);
-        grid.Controls.Add(footer,0,5);
+        grid.Controls.Add(status,0,5);
+        grid.Controls.Add(footer,0,6);
         fit.Click+=(_,_)=>view.Fit();
-        reset.Click+=(_,_)=>{ review.Clear(); UpdateState(); };
+        reset.Click+=(_,_)=>{ review.Clear(); UpdateState(); FocusNextGroup(); };
         apply.Click+=(_,_)=>Confirm();
         CancelButton=cancel;
         ActiveControl=cancel;
@@ -102,8 +135,41 @@ internal sealed class CutReviewDialog : Form
 
     private static string Diameter(FlatArea.Loop r) => "Ø"+ProductMaterial.Mm(2*r.Circle!.Value.Radius);
 
+    private void FocusNextGroup()
+    {
+        if (contours==null) return;
+        int pending=Array.FindIndex(groups,g=>g.Any(review.Pending));
+        if (pending>=0) contours.SelectedIndex=pending;
+        contours.Focus();
+    }
+
+    private string GroupText(int index)
+    {
+        var group=groups[index];
+        var path=CutReview.Root(group[0]);
+        string action=group.Any(review.Pending) ? "Выберите обработку" :
+            review.Engrave(path) ? "Гравировка" : "Рез по КД";
+        return $"№ {index+1} · {action} · X {ProductMaterial.Mm(path.Points.Min(p=>p.X))} " +
+            $"Y {ProductMaterial.Mm(path.Points.Min(p=>p.Y))} мм";
+    }
+
     private void UpdateState()
     {
+        if (contours!=null)
+        {
+            contours.BeginUpdate();
+            try
+            {
+                for (int i=0;i<groups.Length;i++)
+                {
+                    string label=GroupText(i);
+                    if (i>=contours.Items.Count) contours.Items.Add(label);
+                    else if (!label.Equals(contours.Items[i])) contours.Items[i]=label;
+                }
+                if (contours.SelectedIndex<0) contours.SelectedIndex=0;
+            }
+            finally { contours.EndUpdate(); }
+        }
         bool cleared=review.Engraved==0 && review.Excluded==0 && review.Confirmed==0;
         apply.Enabled=cleared ? hadSelection : review.Resolved;
         string prefix=review.Resolved ? "Рез · слой 0" : "Остались вложенные контуры";
@@ -126,7 +192,8 @@ internal sealed class CutReviewDialog : Form
             if (review.Confirmed>0) text+=$"\nВложенных контуров на сквозной рез по КД · {review.Confirmed}. Проверьте, что это не гравировка.";
             if (review.Engraved>0) text+=$"\nНа слой {CuttingDxf.EngravingLayer} перейдёт контуров {review.Engraved}. В рез они не попадут.";
             if (review.Excluded>0) text+=$"\nКромки {diameters} мм. Оставить в DXF только {review.SelectedSizes} мм. Исключено кромок {review.Excluded}.";
-            if (!ContentDialog.Ask(this,"Подтвердите обработку",text,"Применить")) return;
+            if (!ContentDialog.Ask(this,"Подтвердите обработку",text,"Применить",
+                new DialogSubject(detail,"Контуры реза",Symbol.Cut))) return;
             try { Selection=review.Confirm(); }
             catch (UserInputException ex) { SetLiveText(status,ex.Message,true); return; }
         }
@@ -143,6 +210,7 @@ internal sealed class CutReviewDialog : Form
         private Point? anchor;
         private Point cursor;
         private bool moving;
+        private FlatArea.Loop[] highlighted=Array.Empty<FlatArea.Loop>();
         private double ScaleFactor => zoom*Math.Max(.001,Math.Min((Width-this.Dp(40))/w,(Height-this.Dp(40))/h));
         internal View(CutReview review,Action changed)
         {
@@ -162,6 +230,12 @@ internal sealed class CutReviewDialog : Form
         }
 
         internal void Fit() { zoom=1; pan=PointF.Empty; Invalidate(); }
+        internal void Highlight(FlatArea.Loop[] group)
+        {
+            if (highlighted==group) return;
+            highlighted=group;
+            Fit();
+        }
         private PointF ScreenPoint((double X,double Y) p,double scale) =>
             new((float)((p.X-cx)*scale+Width*.5+pan.X),(float)((cy-p.Y)*scale+Height*.5+pan.Y));
         private Rectangle Box => Rectangle.FromLTRB(Math.Min(anchor!.Value.X,cursor.X),Math.Min(anchor.Value.Y,cursor.Y),
@@ -177,6 +251,12 @@ internal sealed class CutReviewDialog : Form
             using var mark=new Pen(Blue,this.Dp(2)) { DashStyle=DashStyle.Dash };
             using var omit=new Pen(Muted,this.Dp(1)) { DashStyle=DashStyle.Dot };
             double scale=ScaleFactor;
+            using var highlight=new Pen(Blend(Surface,Accent,.4f),this.Dp(7));
+            foreach (var path in highlighted)
+            {
+                var outline=path.Points.Select(p=>ScreenPoint(p,scale)).ToArray();
+                if (outline.Length>=2) g.DrawLines(highlight,outline);
+            }
             foreach (var r in review.Rings)
             {
                 var pen=review.Engrave(r) ? mark : review.Exclude(r) ? omit :
@@ -281,7 +361,7 @@ internal sealed partial class AssemblyPage
                         "Проверить")) return;
                 }
             }
-            catch (UserInputException ex) { ContentDialog.Inform(this,"Контуры реза",ex.Message); return; }
+            catch (UserInputException ex) { ContentDialog.Fail(this,"Контуры реза",ex); return; }
             using var dialog=new CutReviewDialog(row.Description,review,row.CutChoice!=null);
             if (dialog.ShowDialog(this)!=DialogResult.OK || row.CutChoice?.Key==dialog.Selection?.Key) return;
             if (!ConfirmLayoutChanges("Изменение контуров реза",row)) return;

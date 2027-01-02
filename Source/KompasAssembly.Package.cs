@@ -19,6 +19,7 @@ internal sealed partial class KompasAssembly
             throw new UserInputException("У исходных документов есть несохранённые изменения.");
         int messages = application.GetInt("HideMessage");
         bool started = false;
+        int created=0;
         try
         {
             application.Set("HideMessage", 2);
@@ -29,7 +30,7 @@ internal sealed partial class KompasAssembly
                 finally { if (!original.GetBool("Active")) original.Set("Active", true); }
                 CheckOutputSources(job.Plan!.Data, token);
             }
-            job.BeginOutput();
+            job.BeginOutput(token);
             started = true;
             if (job.Mode == PackageMode.Pdf) return ConvertDrawings(docs, job, token);
             foreach (var file in job.Files)
@@ -37,6 +38,7 @@ internal sealed partial class KompasAssembly
                 token.ThrowIfCancellationRequested();
                 file.Check();
                 File.Copy(file.Source, file.Target, false);
+                created++;
                 File.SetAttributes(file.Target, FileAttributes.Normal);
             }
             foreach (var file in job.Files)
@@ -71,8 +73,7 @@ internal sealed partial class KompasAssembly
             {
                 CheckOutputSources(job.Plan!.Data, token);
                 ApplyReplacements(docs, job, token, preflight:false);
-                return "Вхождения обновлены. Новых файлов · " + job.Files.Count +
-                    ". Проверьте изменённые сборки и сохраните их в КОМПАСе. Исходные файлы компонентов сохранены.";
+                return job.ReplacementResult(created);
             }
             if (job.Plan != null) CheckOutputSources(job.Plan.Data, token);
             foreach (var file in job.Files)
@@ -90,10 +91,11 @@ internal sealed partial class KompasAssembly
         }
         catch (Exception ex) when (started)
         {
+            if (job.Mode==PackageMode.Replace)
+                throw new UserInputException((ex is OperationCanceledException ? "Замена остановлена. " : "Замена прервана. ")+
+                    job.ReplacementResult(created)+(ex is OperationCanceledException ? "" : "\n"+ex.Message));
             throw new UserInputException((ex is OperationCanceledException ? "Операция остановлена." : ex.Message) +
-                (job.Mode == PackageMode.Replace ?
-                    "\nВозможны частичные замены. Проверьте открытые сборки перед сохранением. Новые файлы могли остаться рядом с исходными." :
-                    "\nКомплект не завершён. Проверьте файлы в папке\n" + job.DirectoryName));
+                "\nКомплект не завершён. Проверьте файлы в папке\n" + job.DirectoryName);
         }
         finally { application.Set("HideMessage", messages); }
     }
@@ -135,18 +137,28 @@ internal sealed partial class KompasAssembly
         finally { doc.Call("Close", 0); }
     }
 
-    private const int ExternalRefContextFile = 32; // ksEFTExternalRefContextFile
+    internal const int ExternalRefContextFile = 32; // ksEFTExternalRefContextFile
 
-    private static IEnumerable<(string Path, bool Context)> ExternalPaths(ComDispatch api, bool includeModels = false)
+    private static (string name, int kind)[]? TypedExternalFiles(ComDispatch api)
     {
         using var files = new ComDispatch.OutValue();
         using var types = new ComDispatch.OutValue();
         if (Convert.ToBoolean(api.Call("GetExternalFilesNamesEx", false, files, types)) &&
             files.Variant is Array names && types.Variant is Array kinds && names.Length == kinds.Length)
         {
+            return names.Cast<string>().Zip(kinds.Cast<object>(), (name, type) => (name, kind: Convert.ToInt32(type)))
+                .ToArray();
+        }
+        return null;
+    }
+
+    private static IEnumerable<(string Path, bool Context)> ExternalPaths(ComDispatch api, bool includeModels = false)
+    {
+        if (TypedExternalFiles(api) is { } typed)
+        {
             // ksExternalFilesTypesEnum: style, layout, attribute and model libraries,
             // system services and standard products keep their installed providers.
-            return names.Cast<string>().Zip(kinds.Cast<object>(), (name, type) => (name, kind: Convert.ToInt32(type)))
+            return typed
                 .Where(x => x.kind is not (1 or 2 or 3 or 4 or 5 or 7 or 9 or 10 or 17 or 18 or 20 or 36)
                     || includeModels && SupportModels.IsModel(x.name))
                 .Where(x => !string.IsNullOrWhiteSpace(x.name))
@@ -684,8 +696,44 @@ internal sealed partial class KompasAssembly
         if (missing.Count != 0) throw new UserInputException(error);
     }
 
+    // Updating an array seed can change other insertions too. Capture their
+    // original identity before touching any file reference in the open parent.
+    private Dictionary<int,DesignationItem> ReplacementReferences(AssemblyPackage job, DesignationItem parent,
+        ComDispatch top, CancellationToken token)
+    {
+        var refs=new Dictionary<int,DesignationItem>();
+        var expected=job.Replacements[parent].Where(i=>!i.Local).ToArray();
+        if (expected.Length==0) return refs;
+        var files=expected.ToLookup(i=>i.Source.FileName,Paths);
+        using var parts=top.RequireObject("Parts");
+        int count=parts.GetInt("Count");
+        for (int n=0; n<count; ++n)
+        {
+            token.ThrowIfCancellationRequested();
+            using var raw=parts.RequireObject("Part",n);
+            using var part=As(raw,"IPart7");
+            if (part.GetBool("IsLocal")) continue;
+            var candidates=files[part.Get<string>("FileName")];
+            if (!candidates.Any()) continue;
+            using var feature=As(part,"IFeature7");
+            if (feature.GetBool("Excluded") || feature.GetBool("IsRollBacked")) continue;
+            var items=candidates.Where(i=>Matches(part,i,true)).ToArray();
+            int id=part.GetInt("Reference");
+            if (items.Length!=1 || refs.ContainsKey(id))
+                throw new UserInputException("Не удалось подтвердить исходное вхождение в «"+parent.Name+"». Обновите состав.");
+            refs.Add(id,items[0]);
+        }
+        foreach (var i in expected)
+        {
+            int planned=parent.Owner.Children.Where(n=>job.Plan![n]==i).Sum(n=>n.InParent);
+            if (planned==0 || refs.Values.Count(x=>x==i)!=planned)
+                throw new UserInputException("Изменилось число вхождений «"+i.Name+"» в «"+parent.Name+"». Обновите состав.");
+        }
+        return refs;
+    }
+
     private void UpdateChildren(AssemblyPackage job, DesignationItem parent, ComDispatch doc, ComDispatch top,
-        List<DesignationItem> children, bool verify)
+        List<DesignationItem> children, bool verify,IReadOnlyDictionary<int,DesignationItem>? original=null)
     {
         if (children.Count == 0) return;
         var hits = children.ToDictionary(i => i, i => 0);
@@ -713,26 +761,69 @@ internal sealed partial class KompasAssembly
         }
         if (children.Any(i => i.Source.Kind != ComponentKind.Body))
         {
-            using var parts = top.RequireObject("Parts");
+            using var first = top.RequireObject("Parts");
             var copy = !verify && job.Mode == PackageMode.Copy ? job.Files.Single(f => f.Item == parent) : null;
-            int count = parts.GetInt("Count");
-            for (int n = 0; n < count; n++)
+            int count = first.GetInt("Count");
+            var seen=original==null ? null : new HashSet<int>();
+            ComDispatch RefreshedParts()
             {
-                using var raw = parts.RequireObject("Part", n);
+                using var model=As(doc,"IKompasDocument3D1");
+                using var root=model.RequireObject("MainTopPart");
+                using var active=As(root,"IPart7");
+                using var current=active.RequireObject("Parts");
+                if (current.GetInt("Count")!=count)
+                    throw new UserInputException("Изменился состав «"+parent.Name+"». Проверьте вхождения.");
+                return current.Retain();
+            }
+            bool refresh=false;
+            IEnumerable<ComDispatch> Insertions()
+            {
+                ComDispatch? current=null;
+                try
+                {
+                    for (int n=0; n<count; n++)
+                    {
+                        // Updating an insertion invalidates IParts7 in v23.
+                        // Reacquire it from the document only after an edit.
+                        if (refresh)
+                        {
+                            current?.Dispose();
+                            current=null;
+                            current=RefreshedParts();
+                            refresh=false;
+                        }
+                        yield return (current ?? first).RequireObject("Part",n);
+                    }
+                }
+                finally { current?.Dispose(); }
+            }
+            foreach (var insertion in Insertions())
+            {
+                using var raw=insertion;
                 using var part = As(raw, "IPart7");
                 using var feature = As(part, "IFeature7");
                 if (feature.GetBool("Excluded") || feature.GetBool("IsRollBacked")) continue;
-                if (part.GetBool("IsLocal")) { Local(part, false); continue; }
+                if (part.GetBool("IsLocal")) { Local(part,false); refresh=!verify; continue; }
                 string actual = part.Get<string>("FileName");
                 if (copy != null && ExcludedSource(job, copy, actual) != null) continue;
                 string? resolved = copy != null &&
                     !job.Map.ContainsKey(actual) && !job.Allowed.Contains(actual) && !part.GetBool("Standard")
                     ? ResolveTarget(job, copy, actual) : null;
+                DesignationItem? expectedItem=null;
+                if (original!=null)
+                {
+                    int reference=part.GetInt("Reference");
+                    if (!original.TryGetValue(reference,out expectedItem)) continue;
+                    if (!seen!.Add(reference))
+                        throw new UserInputException("Повторное вхождение при замене в «"+parent.Name+"». Обновите состав.");
+                }
                 foreach (var i in children.Where(c => !c.Local))
                 {
+                    if (expectedItem!=null && expectedItem!=i) continue;
                     string path = i.Source.FileName;
                     if (!job.Map.TryGetValue(path, out var dest)) dest = path;
-                    if (!Paths.Equals(actual, verify ? dest : path) && !Paths.Equals(resolved, dest)) continue;
+                    bool redirected=expectedItem!=null && Paths.Equals(actual,dest);
+                    if (!Paths.Equals(actual, verify ? dest : path) && !Paths.Equals(resolved, dest) && !redirected) continue;
                     // Updating the seed of an array can also redirect later
                     // occurrences. Count them once and verify the new identity.
                     if (verify || Paths.Equals(actual, dest))
@@ -754,6 +845,7 @@ internal sealed partial class KompasAssembly
                         part.Set("FileName", dest);
                         if (!Convert.ToBoolean(part.Call("Update")))
                             throw new UserInputException("Не удалось заменить компонент «" + i.Name + "».");
+                        refresh=true;
                     }
                     hits[i]++;
                     break;
@@ -770,9 +862,7 @@ internal sealed partial class KompasAssembly
 
     private void ApplyReplacements(ComDispatch docs, AssemblyPackage job, CancellationToken token, bool preflight)
     {
-        var parents = job.Replacements.Keys.Where(i => !job.Map.ContainsKey(i.Source.FileName))
-            .OrderByDescending(i => i.Owner.Depth).ToList();
-        void WithParent(DesignationItem parent, bool change)
+        void WithParent(DesignationItem parent, Action? begin)
         {
             string path = parent.Source.FileName;
             using var existing = docs.GetObject("Item", path);
@@ -784,27 +874,30 @@ internal sealed partial class KompasAssembly
             using var raw = main.RequireObject("MainTopPart");
             using var top = As(raw, "IPart7");
             if (!Matches(top, parent, true)) throw new UserInputException("Сменился родительский узел.");
-            if (!change) return;
+            var original = ReplacementReferences(job,parent,top,token);
+            if (begin==null) return;
             using var model = As(doc, "IKompasDocument3D");
             bool group = model.GetBool("EnableUndo") && !model.GetBool("UndoContainer");
+            begin();
             if (group) model.Set("UndoContainer", true);
             try
             {
-                UpdateChildren(job, parent, doc, top, job.Replacements[parent], false);
+                UpdateChildren(job, parent, doc, top, job.Replacements[parent], false,original);
                 if (!Convert.ToBoolean(model.Call("RebuildDocument")))
                     throw new UserInputException("Не удалось перестроить «" + parent.Name + "».");
-                UpdateChildren(job, parent, doc, top, job.Replacements[parent], true);
+                using var rebuilt = main.RequireObject("MainTopPart");
+                using var current = As(rebuilt,"IPart7");
+                UpdateChildren(job, parent, doc, current, job.Replacements[parent], true,original);
             }
             finally { if (group) model.Set("UndoContainer", false); }
             // Deliberately leave the visible document open. The user saves it.
         }
         if (preflight)
         {
-            foreach (var parent in parents) { token.ThrowIfCancellationRequested(); WithParent(parent, false); }
+            foreach (var parent in job.Parents) { token.ThrowIfCancellationRequested(); WithParent(parent, null); }
             return;
         }
-        token.ThrowIfCancellationRequested();
-        foreach (var parent in parents) WithParent(parent, true);
+        job.ReplaceParents(token,WithParent);
     }
 
     private static void ConvertDrawing(ComDispatch docs, ComDispatch converter, PackageFile file, CancellationToken token)
@@ -830,9 +923,17 @@ internal sealed partial class KompasAssembly
             if (changed) WithPackageFile(docs, scratch, true, doc => ClearFirstUse(doc, file.Source, verify:true));
             token.ThrowIfCancellationRequested();
             file.Check();
-            if (Convert.ToInt32(converter.Call("Convert", changed ? scratch : file.Source, file.Target, 0, false)) != 1 ||
-                !File.Exists(file.Target) || new FileInfo(file.Target).Length < 5)
-                throw new UserInputException("Не удалось выгрузить PDF.\n" + file.Source);
+            // The CAD converter does not reserve its output. Publish with a
+            // no-replace move even if a competing writer arrived since Check.
+            string prepared=Path.Combine(Path.GetDirectoryName(file.Target)!,Guid.NewGuid().ToString("N")+".pdf");
+            try
+            {
+                if (Convert.ToInt32(converter.Call("Convert", changed ? scratch : file.Source, prepared, 0, false)) != 1 ||
+                    !File.Exists(prepared) || new FileInfo(prepared).Length < 5)
+                    throw new UserInputException("Не удалось выгрузить PDF.\n" + file.Source);
+                file.PublishPdf(prepared,token);
+            }
+            finally { if (File.Exists(prepared)) File.Delete(prepared); }
         }
         finally
         {

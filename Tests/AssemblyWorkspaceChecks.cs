@@ -6,15 +6,188 @@ using KompasDrawingTools;
 
 internal static partial class Program
 {
-    private static void ClickAssemblyCommand(AssemblyPage page, string button, string prefix)
+    private static AnchoredPopup OpenAssemblyActions(AssemblyPage page,string button)
     {
-        var menu = PageField<ContextMenuStrip>(page,"commandMenu");
-        menu.Opacity = 0;
-        var command = PageField<CommandButton>(page,button);
+        var command=PageField<CommandButton>(page,button);
         command.PerformClick();
-        Check(menu.Visible && menu.SourceControl == command, "Menu not available: " + button);
-        menu.Items.OfType<ToolStripMenuItem>().Single(entry =>
-            entry.Text.StartsWith(prefix,StringComparison.Ordinal)).PerformClick();
+        var popup=PageField<AnchoredPopup>(page,"actions");
+        Check(popup!=null && popup.Visible && popup.AnchorButton==command && command.CurrentTab &&
+            Screen.FromControl(command).WorkingArea.Contains(popup.Bounds),
+            $"Action panel not available: {button}, enabled={command.Enabled}, visible={command.Visible}, busy={page.Busy}, focus={command.Focused}, open={popup!=null}");
+        return popup!;
+    }
+
+    private static void ClickAssemblyCommand(AssemblyPage page,string button,string prefix)
+    {
+        var popup=OpenAssemblyActions(page,button);
+        var control=Descendants(popup).OfType<ButtonBase>().Single(entry=>entry.Visible &&
+            (entry.AccessibleName??entry.Text).StartsWith(prefix,StringComparison.Ordinal));
+        Check(control.Enabled,"Inactive command: "+prefix);
+        if (control is CommandButton action) action.PerformClick();
+        else typeof(CheckBox).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(control,new object[]{EventArgs.Empty});
+        if (popup.Visible) popup.Dismiss();
+    }
+
+    private static void CheckSheetLayers()
+    {
+        using var host=TestWindow(700,590);
+        using var preview=new AssemblyPreview { Paused=true, Dock=DockStyle.None };
+        host.Controls.Add(preview);
+        host.Show();
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+        T Field<T>(string name)=>(T)typeof(AssemblyPreview).GetField(name,flags)!.GetValue(preview)!;
+        CommandButton Button(string name)=>Field<CommandButton>(name);
+        var tree=new AssemblyComposition();
+        var root=tree.Add(new ComponentRow { Kind=ComponentKind.Product,Name="Узел" });
+        var part=new ComponentRow { Kind=ComponentKind.Part,Name="Образец",Sheet=true,Unfold=true,
+            Material="Лист 2;Ст3",ModelThickness=2,HasSheetChamfers=true };
+        tree.Add(part,root);
+        var sizes=Button("showDimensions");
+        var overall=Button("overallLayer");
+        var bends=Button("bendLayer");
+        var mark=Button("markingLayer");
+        var chamfer=Button("chamferLayer");
+        var restore=Button("restoreAnnotations");
+        var modes=Field<CommandButton[]>("angleModes");
+        preview.SetItem(tree,part,ExportOptions.BendAngles);
+        Check(!sizes.Visible && !modes.Any(b=>b.Visible),"Sheet controls in model mode");
+        Button("showSheet").PerformClick();
+        Check(sizes.Visible && !Button("rotateSheet").Enabled && !preview.Controls.OfType<OptionCheck>().Any() &&
+            modes[1].CurrentTab && !restore.Enabled,"Layer controls while loading");
+        var flat=new CuttingDxf();
+        flat.Line(0,0,320,0); flat.Line(320,0,320,150); flat.Line(320,150,0,150); flat.Line(0,150,0,0);
+        flat.Circle(155,75,33);
+        flat.Bend(40,0,40,150);
+        flat.Bend(270,0,270,150);
+        var result=new ExportResult {Preview=flat,Dimensions="320 × 150"};
+        AssemblyPreview.SheetPicture LoadPicture()
+        {
+            var p=new AssemblyPreview.SheetPicture(result,part,Field<int>("turns"),Field<double[]?>("rememberedDatum"));
+            typeof(AssemblyPreview).GetField("sheet",flags)!.SetValue(preview,p);
+            typeof(AssemblyPreview).GetMethod("ApplySheetTools",flags)!.Invoke(preview,null);
+            typeof(AssemblyPreview).GetMethod("Schedule",flags)!.Invoke(preview,null);
+            return p;
+        }
+        var picture=LoadPicture();
+        void Layout(int width,int height)
+        {
+            preview.Size=new Size(preview.Dp(width),preview.Dp(height));
+            var buttons=preview.Controls.OfType<CommandButton>().Where(b=>b.Visible).ToArray();
+            var area=Field<Rectangle>("sheetArea");
+            Check(area.Width>0 && area.Height>0 && preview.ClientRectangle.Contains(area),"Missing sheet canvas");
+            foreach (var b in buttons)
+            {
+                Check(preview.ClientRectangle.Contains(b.Bounds) && !area.IntersectsWith(b.Bounds) &&
+                    !buttons.Any(o=>o!=b && o.Bounds.IntersectsWith(b.Bounds)),"Clipped or overlapping layer: "+b.Text);
+                Check(!string.IsNullOrEmpty(b.AccessibleName??b.Text),"Unnamed preview action");
+                if (modes.Contains(b))
+                    Check(b.Width>=TextRenderer.MeasureText(b.Text,b.Font,Size.Empty,TextFormatFlags.NoPadding).Width+
+                        b.Dp(5)+b.Dp(4),"Angle label clipped: "+b.Text);
+            }
+            using var image=new Bitmap(preview.Width,preview.Height);
+            preview.DrawToBitmap(image,preview.ClientRectangle);
+        }
+        Layout(690,570); Layout(286,365); Layout(148,540); Layout(253,295);
+        Check(!chamfer.Visible && !restore.Enabled,"Feature flag alone exposed a phantom layer");
+        part.ProjectedChamfers=false;
+        preview.RefreshSheetLayers(part);
+        Check(!chamfer.Visible && preview.Ready && mark.Right==bends.Right,"Stale chamfer option after measurement");
+        part.ProjectedChamfers=true;
+        preview.RefreshSheetLayers(part);
+        Check(!chamfer.Visible,"A delayed estimate overrode the rendered sheet");
+        flat.Line(7,0,7,150,chamfer:true);
+        picture=LoadPicture();
+        Layout(690,570); Layout(286,365); Layout(148,540); Layout(253,295);
+        Check(chamfer.Visible && preview.Ready && !chamfer.Bounds.IntersectsWith(mark.Bounds),"Newly detected chamfer lines");
+        var sourceCount=flat.Geometry.Count;
+        chamfer.PerformClick();
+        Check(!picture.ShowChamfers && preview.Ready && !preview.BuildingSheet && restore.Enabled &&
+            Field<AssemblyPreview.SheetPicture>("sheet")==picture && flat.Geometry.Count==sourceCount &&
+            Field<ExportOptions>("sheetOptions")==ExportOptions.BendAngles,"Chamfer toggle must be local");
+        restore.PerformClick();
+        Check(picture.ShowChamfers && !restore.Enabled && preview.Ready,"Local layer restoration");
+        preview.SetItem(tree,part,ExportOptions.BendAngles|ExportOptions.HideChamferLines);
+        Check(!picture.ShowChamfers && !restore.Enabled && preview.Ready,"Hidden in the table");
+        chamfer.PerformClick();
+        Check(picture.ShowChamfers && restore.Enabled && preview.Ready,"Reopen the hidden layer locally");
+        preview.SetItem(tree,part,ExportOptions.BendAngles);
+        Check(picture.ShowChamfers && !restore.Enabled && preview.Ready,"Table and preview state reconciled");
+        string point="";
+        for (int step=0;step<40 && !point.StartsWith("Центр");step++)
+        {
+            picture.SelectSnap(AssemblyPreview.Instrument.Measure,Keys.Right);
+            point=picture.ToolCaption(AssemblyPreview.Instrument.Measure)!;
+        }
+        Check(point.StartsWith("Центр") && !point.Contains("Ø"),"Hole centres must snap without a diameter label");
+        picture.ClearMeasure();
+        Check(overall.CurrentTab && bends.CurrentTab && overall.AccessibilityObject.Role==AccessibleRole.CheckButton &&
+            (overall.AccessibilityObject.State&AccessibleStates.Checked)!=0,"Missing current layer state");
+        overall.PerformClick();
+        sizes.PerformClick();
+        Check(!overall.CurrentTab && !bends.CurrentTab && sizes.Icon==Symbol.PreviewOff,"Hide dimensions");
+        sizes.PerformClick();
+        Check(!overall.CurrentTab && bends.CurrentTab && !picture.Overall && picture.Bends,"Remember selected layers");
+        bends.PerformClick();
+        overall.PerformClick();
+        Check(overall.CurrentTab && !bends.CurrentTab && preview.Ready && !preview.BuildingSheet &&
+            picture==Field<AssemblyPreview.SheetPicture>("sheet"),"Dimension layers rebuilt the sheet");
+
+        Button("datum").PerformClick();
+        Layout(148,540); Layout(286,365);
+        Check(Button("firstEdge").Visible && Button("lastEdge").Visible && !Button("ruler").Visible,"Base toolbar");
+        Button("lastEdge").PerformClick();
+        Check(picture.Datum!=null && picture.Datum==picture.EndEdge && picture.Datum[0]==320 &&
+            bends.CurrentTab && Button("ruler").Visible,"Choose right edge and show bend distances");
+        Button("rotateSheet").PerformClick();
+        picture=Field<AssemblyPreview.SheetPicture>("sheet");
+        Check(picture.HorizontalEdges && picture.Datum!=null && picture.Datum==picture.EndEdge &&
+            picture.DatumName=="Снизу","Rotated edge no longer tracks the cut");
+        Button("datum").PerformClick();
+        Check(preview.CancelSheetTool() && picture.Datum==picture.EndEdge,"Cancelling changed the base");
+
+        foreach (int i in new[]{2,0,1})
+        {
+            modes[i].PerformClick();
+            Check(modes.Single(b=>b.CurrentTab && b.TabStop)==modes[i] &&
+                (modes[i].AccessibilityObject.State&AccessibleStates.Checked)!=0 &&
+                Field<ExportOptions?>("previewOverride")== (i==1 ? null : i==2 ? AssemblyPage.AnglesMask : ExportOptions.None),
+                "Angle mode, focus or linked values");
+        }
+        LoadPicture();
+        chamfer.PerformClick();
+        mark.PerformClick();
+        Check(restore.Enabled && !chamfer.CurrentTab && mark.CurrentTab &&
+            Field<ExportOptions>("sheetOptions")==ExportOptions.BendAngles &&
+            Field<ExportOptions?>("previewOverride")== (ExportOptions.BendAngles|ExportOptions.Mark|ExportOptions.HideChamferLines),
+            "Preview overrides changed export options");
+        var again=LoadPicture();
+        Check(again.HorizontalEdges && again.Datum!=null && again.Datum==again.EndEdge,"Rebuilding lost rotation or datum");
+        Button("datum").PerformClick();
+        Button("nearestEdge").PerformClick();
+        Check(again.Datum==null && !Button("datum").CurrentTab,"Nearest edge did not clear the explicit datum");
+        restore.PerformClick();
+        Check(!restore.Enabled && chamfer.CurrentTab && !mark.CurrentTab && modes[1].CurrentTab &&
+            Field<ExportOptions?>("previewOverride")==null,"Restore original annotations");
+        // Return to vertical bends. The height of the pane now limits the
+        // extra rows, just as it does in the side panel of the workspace.
+        LoadPicture();
+        for (int turn=0;turn<3;turn++) Button("rotateSheet").PerformClick();
+        for (int x=70;x<=220;x+=30) flat.Bend(x,0,x,150);
+        result=new ExportResult {Preview=flat,Dimensions="320 × 150"};
+        var dense=LoadPicture();
+        Layout(286,365);
+        Check(dense.ReducedDimensions,"Missing indication of compact dimension rows");
+        Layout(690,570);
+        Check(!dense.ReducedDimensions,"Larger view did not restore full dimension rows");
+        preview.SetItem(tree,new ComponentRow { Kind=ComponentKind.Part,Sheet=true,Material="Лист 2;Ст3",HasBends=false });
+        Check(preview.Flat && !bends.Visible && !Button("datum").Visible && !chamfer.Visible && mark.Visible &&
+            !modes.Any(b=>b.Visible) && Field<int>("turns")==0 && Field<double[]?>("rememberedDatum")==null,
+            "Stale layer controls on plain plate");
+        Layout(286,365);
+        preview.SetItem(null,null);
+        Check(!sizes.Visible && !mark.Visible && !restore.Visible,"Stale layers on empty preview");
+        Console.WriteLine("PASS: inline sheet layers, keyboard state, rotation, base, preview-only annotations and narrow layout.");
     }
 
     private static void CheckPreviewFrames()
@@ -125,20 +298,17 @@ internal static partial class Program
         var filter = PageField<OptionCheck>(page,"onlyIssues");
         var search = PageField<TextBox>(page,"search");
         var export = PageField<CommandButton>(page,"export");
-        var all = PageField<CommandButton>(page,"exportAll");
-        var arrow = PageField<CommandButton>(page, "exportMenu");
         var mark = PageField<CommandButton>(page, "markMenu");
         var sourceState = PageField<Label>(page, "sourceState");
         var sourceAction = PageField<CommandButton>(page, "sourceAction");
         void CheckAction(CommandButton action)
         {
             var bar = action.Parent!;
-            Check(action.Visible && action.Enabled && mark.Visible && arrow.Visible &&
-                bar.ClientRectangle.Contains(action.Bounds) && bar.ClientRectangle.Contains(arrow.Bounds) &&
+            Check(action.Visible && action.Enabled && mark.Visible && action.Icon==Symbol.Download &&
+                action.Text=="Экспорт" && action.Style==CommandStyle.Accent && bar.ClientRectangle.Contains(action.Bounds) &&
                 action.Width >= action.GetPreferredSize(Size.Empty).Width && mark.Right < action.Left &&
-                arrow.Left - action.Right == grid.HeaderPixels(1) &&
                 bar.GetChildAtPoint(new Point(action.Left + 4, action.Top + action.Height/2), GetChildAtPointSkip.Invisible) == action,
-                "Split export clipped or intercepted at width " + bar.Width);
+                "Export clipped or intercepted at width " + bar.Width);
         }
         DataGridViewRow Row(ComponentNode node) => grid.Rows.Cast<DataGridViewRow>().Single(r => r.Tag == node);
         void Resize(int w)
@@ -152,21 +322,24 @@ internal static partial class Program
         Resize(1070);
         page.ShowComposition();
         var picker = PageField<AssemblySourcePicker>(page, "sourcePicker");
-        Check(PageField<CommandButton>(page, "openFolder").Icon == Symbol.OpenFolder &&
-            picker.Browse.Icon == Symbol.Folder, "Choose file and open existing folder need distinct actions");
+        var open = PageField<CommandButton>(page, "open");
+        var more = PageField<CommandButton>(page, "otherActions");
+        var workspace = (TableLayoutPanel)open.Parent!.Parent!;
+        Check(picker.Browse.Icon == Symbol.Folder,"Choose file action");
         var package = new AssemblyPackagePage(null, _=>{});
         tabs.TabPages.Add(package);
         var other = Descendants(package).OfType<AssemblySourcePicker>().Single();
-        foreach (int width in new[]{1070, 480})
+        foreach (int width in new[]{1070, 480, 415, 1070})
         {
             Resize(width);
             Check(!page.Busy && !page.Measuring && !grid.Visible && !pane.Visible &&
-                !search.Visible && !all.Visible && picker.Visible && picker.Enabled,
+                !search.Visible && !export.Visible && picker.Visible && picker.Enabled &&
+                !open.Visible && !open.Parent.Visible && workspace.GetRowHeights()[0]==0,
                 "The initial tab must wait for a source before connecting to KOMPAS");
             var active = picker.Active;
             var browse = picker.Browse;
             Check(picker.Controls.OfType<Label>().Single().Text=="Выберите исходный документ" &&
-                picker.Controls.OfType<CommandButton>().Count()==2 &&
+                picker.Controls.OfType<CommandButton>().Count()==3 &&
                 active.Text=="Из открытого документа" && browse.Text=="Открыть документ…" &&
                 active.Visible && browse.Visible && (active.Top==browse.Top && active.Right<browse.Left ||
                     active.Left==browse.Left && active.Bottom<browse.Top) &&
@@ -174,9 +347,28 @@ internal static partial class Program
                 browse.Width>=browse.GetPreferredSize(Size.Empty).Width &&
                 Math.Abs(active.Left-(picker.Width-browse.Right))<=1,
                 "The initial buttons must be centered, legible, and equally wide");
+            Check(more.Visible && more.Enabled && more.Text=="Другие действия ▾" &&
+                more.AccessibleName=="Другие действия" && more.Style==CommandStyle.Quiet &&
+                more.Top>browse.Bottom && Math.Abs(more.Left-(picker.Width-more.Right))<=1 &&
+                new[]{active,browse,more}.All(b=>picker.ClientRectangle.Contains(b.Bounds) &&
+                    b.Width>=b.GetPreferredSize(Size.Empty).Width &&
+                    picker.GetChildAtPoint(new Point(b.Left+b.Width/2,b.Top+b.Height/2))==b),
+                "Other source actions must be centered below the document choices");
+            var extra=OpenAssemblyActions(page,"otherActions");
+            var commands=Descendants(extra).OfType<CommandButton>().Where(b=>b.Visible && b.Text.Length>0)
+                .OrderBy(b=>b.TabIndex).ToArray();
+            Check(extra.Text=="Другие действия" && commands.Select(b=>b.Text).SequenceEqual(new[]{
+                    "Прочитать с диска…","DXF из открытой детали…","Проверить сетевые ссылки…" }) &&
+                commands.Select(b=>b.Icon).SequenceEqual(new[]{Symbol.Clock,Symbol.Download,Symbol.Link}) &&
+                commands.All(b=>b.Enabled && b.Width>=b.GetPreferredSize(Size.Empty).Width) &&
+                Descendants(extra).OfType<Label>().Any(l=>l.Text.Contains("в отдельном КОМПАСе")),
+                "Source menu must offer only the three additional actions with the separate-session hint");
+            more.PerformClick();
+            Check(!extra.Visible && !more.CurrentTab,"Second click must close the source actions");
             tabs.SelectedTab = package;
             Application.DoEvents();
-            Check(other.Visible && other.Active.Height==active.Height && other.Browse.Height==browse.Height &&
+            Check(other.Visible && other.Controls.OfType<CommandButton>().Count()==2 &&
+                other.Active.Height==active.Height && other.Browse.Height==browse.Height &&
                 other.Browse.Text=="Открыть сборку…" && other.Active.Text=="Из активной сборки",
                 "Package commands must stay assembly-only");
             tabs.SelectedTab = page;
@@ -184,27 +376,36 @@ internal static partial class Program
             Application.DoEvents();
         }
         Resize(1070);
+        var pendingMenu=OpenAssemblyActions(page,"otherActions");
         page.Display(data);
+        Check(!pendingMenu.Visible && !more.CurrentTab && !more.Visible && open.Visible && open.Enabled &&
+            open.Text=="Сборка ▾" && workspace.GetRowHeights()[0]>0,"Source controls must give way to the loaded toolbar");
         tabs.SelectedTab = package;
         tabs.SelectedTab = page;
         page.ShowComposition();
         Check(!page.Busy && !picker.Visible && grid.Visible && grid.Rows.Count>0 &&
             PageField<AssemblyComposition>(page, "composition")==data, "Keep current assembly when returning to tab");
         page.Display(null);
-        Check(picker.Visible && picker.Enabled && !grid.Visible && !pane.Visible,
-            "Closing a saved version must restore the initial choices");
-        Console.WriteLine("PASS: document picker, assembly-only package, explicit first read, tab return and reset.");
-        var modelMenu=PageField<ContextMenuStrip>(page,"commandMenu");
-        var open=PageField<CommandButton>(page,"open");
+        Check(picker.Visible && picker.Enabled && more.Visible && !open.Visible && !grid.Visible && !pane.Visible,
+            "Closing a document must restore the initial choices");
         bool Offers(string text)
         {
-            open.PerformClick();
-            bool found=modelMenu.Items.OfType<ToolStripMenuItem>().Any(x=>x.Enabled && x.Text==text);
-            modelMenu.Close();
+            var popup=OpenAssemblyActions(page,"open");
+            bool found=Descendants(popup).OfType<CommandButton>().Any(x=>x.Enabled && x.Text==text);
+            popup.Dismiss();
             return found;
         }
-        Check(Offers("DXF из открытой детали…"),"Single-part command must work before any A3D is loaded");
-        Check(Offers("Открыть документ…") && Offers("Из открытого документа"),"Model menu and startup choices");
+        var disk=new AssemblyComposition();
+        disk.Add(new ComponentRow { Kind=ComponentKind.Product, Name="Узел", FileName=@"C:\test\read.a3d",
+            FileTime=DateTime.UtcNow });
+        disk.RecordSources(new(),false,false,true,true);
+        disk.ConfirmDiskRead();
+        page.Display(disk);
+        Check(!more.Visible && open.Visible && open.Text=="С диска ▾" && Offers("Заново прочитать с диска") &&
+            Offers("Закрыть сохранённую версию") && !Offers("DXF из открытой детали…"),"Saved document actions");
+        page.Display(null);
+        Check(!open.Visible && more.Visible && more.Enabled,"Reset after a disk read");
+        Console.WriteLine("PASS: empty document picker, three other actions, assembly-only package, tab return and disk reset.");
         foreach (var sample in new[] { (plate.Item,true,false), (tube.Item,false,true),
             (new ComponentRow {Kind=ComponentKind.Part,Name="Вал",Material="Сталь 45"},false,false) })
         {
@@ -215,15 +416,16 @@ internal static partial class Program
             page.Display(single);
             Check(single.StandalonePart && single.PositionCount==1 && single.UniqueComponents.Single()==rootPart &&
                 single.Positions.Single()==item && item.Quantity==1 && item.CanDxf==dxf && item.CanIges==iges &&
-                all.Enabled==(dxf || iges) && all.Visible==(dxf || iges) &&
-                (!dxf || all.Text=="Выгрузить DXF") && (!iges || all.Text=="Выгрузить IGES") &&
+                export.Enabled && export.Visible && export.Text==(dxf || iges ? "Экспорт" : "Папка и настройки") &&
                 Offers("DXF из открытой детали…")==dxf && grid.Visible && grid.Rows.Count==1 && grid.Rows[0].Tag==rootPart &&
-                open.Text=="Деталь ▾" && !Offers("Восстановить связи…") && !Offers("Сверить спецификации A3D и CDW…"),
+                open.Visible && !more.Visible && open.Text=="Деталь ▾" && !Offers("Восстановить связи…") && !Offers("Сверить спецификации A3D и CDW…"),
                 "Standalone M3D must have one row, native capabilities and only applicable actions");
             if (dxf || iges)
             {
                 Resize(415);
-                CheckAction(all);
+                CheckAction(export);
+                InspectExport(page,dialog=>Check(dialog.Scope.Summary=="1 позиция" &&
+                    ((Button)dialog.AcceptButton!).Text=="Выгрузить 1 позицию","Standalone part captions"));
                 grid.Rows[0].Cells["select"].Value = true;
                 CheckAction(export);
                 grid.Rows[0].Cells["select"].Value = false;
@@ -231,12 +433,11 @@ internal static partial class Program
             }
             else
             {
-                arrow.PerformClick();
-                Check(arrow.Visible && arrow.Text=="Папка и настройки ▾" && !mark.Visible && !export.Visible &&
-                    modelMenu.Visible && !modelMenu.Items.OfType<ToolStripMenuItem>().Any(m=>m.Text.StartsWith("Выгрузить")) &&
-                    PageField<Label>(page,"status").Text.Contains("нет DXF или IGES"),
+                Check(!mark.Visible && PageField<Label>(page,"status").Text.Contains("нет DXF или IGES"),
                     "A part without export formats must offer folder and settings only");
-                modelMenu.Close();
+                InspectExport(page,dialog=>Check(dialog.AcceptButton==dialog.CancelButton &&
+                    !Descendants(dialog).OfType<Button>().Any(b=>b.Visible && b.Text.StartsWith("Выгрузить")) &&
+                    dialog.Scope.Choices.Length==0,"Cannot start export without available formats"));
             }
             var viewMode=PageField<ComboBox>(page,"view");
             viewMode.SelectedIndex=1;
@@ -291,7 +492,7 @@ internal static partial class Program
         Check(!recalculated.IgnoringAssemblyChanges && sourceStatus.Text==recalculated.SourceNotice && Offers(why),
             "Cancel must keep the warning and guidance for the current assembly");
         CheckSourcePrompt(()=>page.Display(recalculated,true),null);
-        CheckSourcePrompt(()=>ClickAssemblyCommand(page,"reportsMenu","Отчёт ПДО"),null);
+        CheckSourcePrompt(PageField<CommandButton>(page,"reportsMenu").PerformClick,null);
         Check(!recalculated.IgnoringAssemblyChanges && sourceStatus.Text.Contains("Нажмите здесь"),
             "Blocked export must point back to the source choice without a dialog");
         CheckSourcePrompt(()=>typeof(Control).GetMethod("OnClick",System.Reflection.BindingFlags.Instance |
@@ -360,6 +561,16 @@ internal static partial class Program
         var advice = PageField<LinkLabel>(page,"recommendationLink");
         Check(errors.Text=="Ошибок 1" && errors.Enabled && !warnings.Enabled && !advice.Enabled,
             "A measured bend violation must have its own counter");
+        using (var pixels=new Bitmap(advice.Width,advice.Height))
+        using (var graphics=Graphics.FromImage(pixels))
+        using (var paint=new PaintEventArgs(graphics,advice.ClientRectangle))
+        {
+            graphics.Clear(Color.Magenta);
+            typeof(Control).GetMethod("OnPaint",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(advice,new object[]{paint});
+            Check(pixels.GetPixel(0,0).ToArgb()==advice.BackColor.ToArgb(),
+                "An empty counter must erase the previous text after relayout");
+        }
         var reviewBatch = new ProductionBatch(data.Product);
         plate.Item.Amount = flat.Item.Amount = new MaterialAmount(1,null);
         var first = new ProductionItem(plate.Item);
@@ -392,15 +603,62 @@ internal static partial class Program
                     bar.ClientRectangle.Contains(link.Bounds) && !link.Bounds.IntersectsWith(PageField<Label>(page,"status").Bounds)) &&
                 errors.Right<warnings.Left && warnings.Right<advice.Left,"Review counters overlap at "+w);
         }
+        var document=OpenAssemblyActions(page,"open");
+        CommandButton DocButton(string title)=>Descendants(document).OfType<CommandButton>().Single(b=>b.Text==title);
+        Check(DocButton("Обновить состав").Visible && !DocButton("Сохранить версию").Visible,"Initial document page");
+        DocButton("Связи").PerformClick();
+        Check(DocButton("Восстановить связи…").Visible && !DocButton("Обновить состав").Visible,"Link actions");
+        DocButton("Версии").PerformClick();
+        Check(DocButton("Сохранить версию").Visible && !DocButton("Восстановить связи…").Visible,"Version actions");
+        document.Dismiss();
+        var checkPanel=OpenAssemblyActions(page,"inspect");
+        Check(Descendants(checkPanel).OfType<Label>().Any(l=>l.Text==counts.Summary) &&
+            Descendants(checkPanel).OfType<CommandButton>().Count(b=>b.Text.Contains("F8"))==2,"Check results and shortcuts");
+        var firstSwitch=Descendants(checkPanel).OfType<OptionCheck>().Single();
+        firstSwitch.Checked=true;
+        Check(checkPanel.IsDisposed && filter.Checked,"Apply issues filter");
+        checkPanel=OpenAssemblyActions(page,"inspect");
+        var secondSwitch=Descendants(checkPanel).OfType<OptionCheck>().Single();
+        Check(secondSwitch.Checked,"Restore issue filter state");
+        secondSwitch.Checked=false;
+        Check(!filter.Checked && checkPanel.IsDisposed,"Clear issue filter");
+
         DataGridViewRow[] VisibleRows() => grid.Rows.Cast<DataGridViewRow>().Where(r=>r.Visible).ToArray();
         var before = VisibleRows();
         Row(tube).Cells["select"].Value=true;
+        var noSheets=OpenAssemblyActions(page,"productionMenu");
+        Check(Descendants(noSheets).OfType<Label>().Any(l=>l.Text.Contains("нет листовых заготовок")) &&
+            Descendants(noSheets).OfType<CommandButton>().Single(b=>b.Text=="Выгрузить DXF").Enabled==false,
+            "A tube-only selection must not prompt for an output folder");
+        noSheets.Dismiss();
         ActivateCounter(warnings);
-        Check(VisibleRows().SequenceEqual(new[]{Row(plate)}) && !modelMenu.Visible &&
+        Check(VisibleRows().SequenceEqual(new[]{Row(plate)}) && !form.OwnedForms.OfType<AnchoredPopup>().Any() &&
             warnings.AccessibleDescription=="Снять фильтр" && warnings.Text.EndsWith("×") &&
             !filter.Checked && filter.Text.EndsWith("(2)") && Row(tube).Cells["select"].Value is true &&
             PageField<Label>(page,"status").Text.Contains("Найдено 1") &&
             PageField<Label>(page,"status").Text.Contains("скрыто фильтром 1"), "Mixed position or hidden selection lost");
+        var choicesPanel=OpenAssemblyActions(page,"markMenu");
+        var checks=Descendants(choicesPanel).OfType<OptionCheck>().ToArray();
+        var sheetsChoice=checks.Single(c=>c.AccessibleName=="Все листы");
+        var foundChoice=checks.Single(c=>c.AccessibleName=="Найденные");
+        void MarkFound()=>typeof(CheckBox).GetMethod("OnClick",flags)!.Invoke(foundChoice,new object[]{EventArgs.Empty});
+        Check(Descendants(choicesPanel).OfType<Label>().Any(l=>l.Text.Contains("скрыто 1")),"Show hidden marks");
+        MarkFound();
+        Check(choicesPanel.Visible && sheetsChoice.CheckState==CheckState.Indeterminate &&
+            foundChoice.Checked && Row(plate).Cells["select"].Value is true && Row(tube).Cells["select"].Value is true,
+            "Select found, preserve hidden and show partial sheet choice");
+        MarkFound();
+        Check(!sheetsChoice.Checked && Row(plate).Cells["select"].Value is false && Row(tube).Cells["select"].Value is true,
+            "Clear only the matches");
+        var markHint=Descendants(choicesPanel).OfType<Label>().Single(l=>l.Text.StartsWith("Отмечено "));
+        Descendants(choicesPanel).OfType<CommandButton>().Single(b=>b.Text=="Снять все").PerformClick();
+        Check(markHint.Text=="Без отметок — экспорт всех заготовок (3)" &&
+            Row(plate).Cells["select"].Value is false && Row(tube).Cells["select"].Value is false,
+            "Clearing marks under a filter must announce the entire export scope");
+        var pipes=checks.Single(c=>c.AccessibleName=="Все трубы");
+        typeof(CheckBox).GetMethod("OnClick",flags)!.Invoke(pipes,new object[]{EventArgs.Empty});
+        Check(markHint.Text=="Отмечено 1 из 3 · скрыто 1","A new mark must restore the filtered selection count");
+        choicesPanel.Dismiss();
         ActivateCounter(advice);
         Check(VisibleRows().SequenceEqual(new[]{Row(flat)}) && !warnings.Text.Contains("×") && advice.Text.Contains("×"),
             "Changing the category must replace the previous filter");
@@ -450,16 +708,20 @@ internal static partial class Program
             "Stale counters after refreshing the assembly");
         Check(before.Length==VisibleRows().Length, "Category filter leaked into the next assembly");
         Console.WriteLine("PASS: three review counters, per-category filters, selection, search, reset and resizing.");
-        Check(all.Visible && !export.Visible,"One primary export action at startup");
+        CheckAction(export);
+        InspectExport(page,dialog=>Check(!dialog.Scope.Selected && dialog.Scope.Choices.Length==3 &&
+            dialog.Scope.Dxf==2 && dialog.Scope.Iges==1,"Default export includes all eligible rows"));
         Resize(415);
-        CheckAction(all);
+        CheckAction(export);
         Row(plate).Cells[0].Value=true;
         CheckAction(export);
         Row(tube).Cells[0].Value=true;
         CheckAction(export);
         Check(sourceState.Text == "Открытая модель" && !sourceAction.Visible, "Stale source warning");
         Resize(1070);
-        Check(!all.Visible && export.Visible && export.Text.Contains("(2)"),"Selected export scope");
+        InspectExport(page,dialog=>Check(dialog.Scope.Selected && dialog.Scope.Choices.Length==2 &&
+            dialog.Scope.Dxf==1 && dialog.Scope.Iges==1 && ((Button)dialog.AcceptButton!).Text=="Выгрузить 2 позиции",
+            "Selected export scope"));
         PageField<CommandButton>(page,"parameters").PerformClick();
         Check(PageField<CommandButton>(page, "sheets").CurrentTab && !PageField<CommandButton>(page, "tubes").CurrentTab &&
             PageField<CommandButton>(page, "sheets").Style != CommandStyle.Accent, "Sheet mode is a tab, not an action");
@@ -477,6 +739,7 @@ internal static partial class Program
                 System.Reflection.BindingFlags.NonPublic)!.Invoke(grid,new object[]{args});
         }
         var choices=PageField<ContextMenuStrip>(page,"commandMenu");
+        Check(choices is WorkshopMenu && choices.Renderer is ChoiceMenuRenderer,"Shared context menu theme");
         choices.Opacity=0;
         const string lines="chamferLines";
         const ExportOptions hide=ExportOptions.HideChamferLines;
@@ -576,20 +839,7 @@ internal static partial class Program
                 >=grid.Columns["result"].Width-2 && export.Height>=export.Font.Height,
                 "Narrow layout clipped diagnostics or export at "+width);
         }
-        ClickAssemblyCommand(page,"exportMenu","Папка выгрузки");
-        Check(PageField<TextBox>(page,"folder").Visible,"Folder editor must remain available");
-        var output=PageField<TextBox>(page,"folder");
-        var openDir=PageField<CommandButton>(page,"openFolder");
-        var path=System.IO.Path.Combine(System.IO.Path.GetTempPath(),Guid.NewGuid().ToString("N"));
-        output.Text=path;
-        Check(openDir.Visible && !openDir.Enabled && !System.IO.Directory.Exists(path),"Missing folder must not be created");
-        var created=System.IO.Directory.CreateDirectory(ExportFiles.ProductFolder(path,data.Product));
-        try
-        {
-            output.Text=created.FullName;
-            Check(openDir.Enabled,"Open an existing product folder");
-        }
-        finally { created.Delete();System.IO.Directory.Delete(path); }
+        CheckExportFolder(page,data);
         PageField<CommandButton>(page,"viewMenu").PerformClick();
         PageField<OptionCheck>(page,"detailed").Checked=true;
         PageField<ComboBox>(page,"view").SelectedIndex=1;
@@ -668,6 +918,6 @@ internal static partial class Program
             "Profile tube choices must survive switching tabs");
         form.Close();
         Console.WriteLine("PASS: split action, 0/10/100 issues, source state after filter, tab changes and revoke.");
-        Console.WriteLine("PASS: compact workspace, split export, sheet/tube groups, marked-only settings, search, DPI and view preferences.");
+        Console.WriteLine("PASS: compact workspace, unified export, sheet/tube groups, marked-only settings, search, DPI and view preferences.");
     }
 }

@@ -12,7 +12,8 @@ internal static class ProfileBackups
     private const string Marker = ".kdt-backup";
 
     // Back up disk state. Unsaved controls may have changed since the form opened.
-    internal static string? Create(PreferencesStore store, CatalogData? shared, OrganizationProfile incoming, bool replaceSettings)
+    internal static string? Create(PreferencesStore store, CatalogData? shared, OrganizationProfile incoming,
+        bool replaceSettings, bool replaceProduction = false)
     {
         var saved = store.Load();
         var catalog = shared ?? CatalogData.FromLegacy(saved);
@@ -32,6 +33,8 @@ internal static class ProfileBackups
                 BuilderPresets = saved.BuilderPresets, Presets = saved.Presets, LastBuilder = saved.LastBuilder,
                 LastPreset = saved.LastBuilder == null ? saved.LastPreset : null, Drawing = saved.Drawing ?? new DrawingPreferences()
             };
+            if (replaceProduction)
+                settings = settings.WithProduction(TransferProduction.From(ProductionOptions.FromPreferences(saved, true)));
             PortableFiles.Write(Path.Combine(folder, PortableFiles.SettingsName), settings);
         }
         File.WriteAllText(Path.Combine(folder, Marker), "KompasDrawingTools");

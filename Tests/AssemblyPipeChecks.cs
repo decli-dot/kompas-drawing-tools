@@ -98,7 +98,7 @@ internal static partial class Program
         form.Controls.Add(preview);
         form.Show();
         var flat = preview.Controls.OfType<CommandButton>().Single(b => b.Text == "Развёртка");
-        var dimensions = preview.Controls.OfType<CheckBox>().Single(c => c.Text == "Показывать размеры");
+        var dimensions = preview.Controls.OfType<CommandButton>().Single(c => c.Text == "Размеры");
         bool finished = false;
         string status = "";
         preview.SheetStatus += (_, issue) => { finished = true; status = issue.Text; };
@@ -121,10 +121,11 @@ internal static partial class Program
                 image.Save(Path.Combine(output, "sheet-" + part.ExportMarking + suffix + ".png"));
             }
             Capture(1260, 680, "");
-            Check(dimensions.Visible && dimensions.Checked, "Missing dimensions toggle");
-            dimensions.Checked = false;
+            Check(dimensions.Visible && dimensions.Icon==Symbol.Preview, "Missing dimension layers");
+            dimensions.PerformClick();
+            Check(dimensions.Icon==Symbol.PreviewOff, "Dimensions still visible");
             Capture(1260, 680, "-plain");
-            dimensions.Checked = true;
+            dimensions.PerformClick();
             Check(preview.Ready && !preview.BuildingSheet, "Changing dimensions rebuilt the sheet");
             Capture(148, 540, "-narrow");
             Capture(320, 606, "-small");
@@ -164,7 +165,7 @@ internal static partial class Program
         var controls = Descendants(page).ToList();
         var grid = controls.OfType<AssemblyGrid>().Single();
         var preview = controls.OfType<AssemblyPreview>().Single();
-        var path = controls.OfType<TextBox>().Single(t => t.AccessibleName == "Папка выгрузки");
+        PageField<ProductionOptions>(page,"production").Levels=new[]{0,0,0};
         var modes = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Вид таблицы");
         modes.SelectedIndex = 1;
         if (snapshot.Rows.Count > 2)
@@ -178,7 +179,6 @@ internal static partial class Program
             tube.Cells["threads"].Value is false && tube.Cells["chamfers"].Value is false,
             "Tube controls unavailable or selected by default");
         page.ChangeParameters(AssemblyPage.ParameterView.Off);
-        var export = controls.OfType<CommandButton>().Single(b => b.Text == "Выгрузить выбранное (1)");
         void WaitUntil(Func<bool> ready)
         {
             var watch = Stopwatch.StartNew();
@@ -201,8 +201,8 @@ internal static partial class Program
                 preview.DrawToBitmap(picture,preview.ClientRectangle);
                 picture.Save(Path.Combine(output,$"sizes-{mask}.png"));
             }
-            path.Text = Path.Combine(dir.FullName, labels[mask]);
-            export.PerformClick();
+            SetExportDirectory(page,Path.Combine(dir.FullName,labels[mask]));
+            RunExport(page,1);
             WaitUntil(() => !page.Busy);
             // Stay on the assembly tab. Pausing for a tab switch here would also
             // suspend the next IGES preview while the test waits for it.
@@ -213,7 +213,7 @@ internal static partial class Program
             Check(info.Contains("по материалу") || info.Contains("Сечение отличается") ||
                 info.Contains("Сечение не подтверждено"),"Missing material check for a round pipe");
             Check(info.Contains("Исключено операций фаски") == chamfer && info.Contains("Исключено резьб") == thread &&
-                File.Exists(Directory.GetFiles(path.Text, "*.igs").Single()), "Unexpected tube export");
+                File.Exists(Directory.GetFiles(page.ExportFolder, "*.igs").Single()), "Unexpected tube export");
             Check(hash == Hash() && intact(), "Modified inputs or leaked model");
             if (mask == 3)
             {

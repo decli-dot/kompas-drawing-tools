@@ -14,9 +14,20 @@ internal sealed class ReportAttachment
 {
     internal const int Limit = 10_000_000;
     internal const string BundleName = "KOMPAS-Report.zip";
+    internal const string ModelCopy = "Копия с заменой имён";
+    internal const string RecoveryMap = "Таблица восстановления";
+    internal const string Reversible = "Автор с ключом может вернуть имена по таблице. Названия БЧ сохраняются. Геометрия и авторство могут раскрыть проект.";
     internal string Name { get; }
     internal byte[] Bytes { get; }
     internal string? ModelGroup { get; private set; }
+    private bool cleanedText;
+    // A user-selected file can have the same name as a generated report.
+    // Only a prepared snapshot can carry a processing label.
+    internal string Handling => ModelGroup!=null ? PreparedLabel(Name) :
+        cleanedText ? "Текст после очистки" : "Исходник";
+    internal static string PreparedLabel(string path) =>
+        path.EndsWith(".kdtmap",StringComparison.OrdinalIgnoreCase) ? RecoveryMap : ModelCopy;
+    internal string Description => Name+" · "+Handling;
 
     private ReportAttachment(string name, byte[] bytes)
     {
@@ -32,7 +43,7 @@ internal sealed class ReportAttachment
         if (string.IsNullOrWhiteSpace(report) || Encoding.UTF8.GetByteCount(report)+3L+
             current.Sum(f=>(long)f.Bytes.Length)>Limit)
             throw new UserInputException("Проверьте текст анализа и общий размер вложений до 10 МБ.");
-        var file=new ReportAttachment(name,Encoding.UTF8.GetBytes("\uFEFF"+report));
+        var file=new ReportAttachment(name,Encoding.UTF8.GetBytes("\uFEFF"+report)) {cleanedText=true};
         return current.Concat(new[]{file}).ToArray();
     }
 
@@ -74,6 +85,16 @@ internal sealed class ReportAttachment
         return new ReportAttachment(BundleName, buffer.ToArray());
     }
 
+    internal static void SaveBundle(string path,ReportAttachment[] files)
+    {
+        CheckModels(files);
+        if (files.Length==0 || !path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase))
+            throw new UserInputException("Выберите файлы и укажите новое имя ZIP.");
+        var result=new ExportResult();
+        ExportFiles.Write(result,path,temp=>File.WriteAllBytes(temp,Bundle(files,CancellationToken.None).Bytes));
+        if (result.Errors.Count>0) throw new UserInputException("Не удалось сохранить ZIP. Выберите другое имя и проверьте доступ к папке.");
+    }
+
     internal static ReportAttachment[] Add(IReadOnlyList<ReportAttachment> existing, string[] paths)
     {
         var items = existing.ToList();
@@ -83,7 +104,10 @@ internal sealed class ReportAttachment
         foreach (string path in paths)
         {
             string name = Path.GetFileName(path);
-            if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            // Win32 can resolve "part.m3d." or "part.m3d " to the original
+            // model even though the apparent extension is different.
+            if (string.IsNullOrWhiteSpace(name) || name!=name.TrimEnd(' ','.') ||
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                 throw new UserInputException("Выберите обычный файл.");
             if (!names.Add(name))
                 throw new UserInputException($"Файл «{name}» уже есть в списке. Выберите другое имя или уберите прежнее вложение.");

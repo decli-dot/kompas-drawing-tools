@@ -20,6 +20,19 @@ internal static partial class Program
         var pairs=SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Доп. замена на поз. 7"),
             (1,"Т.001","Доп. замена на поз. 7"),(7,"Т.010 СБ","")});
         Check(pairs.Count==1 && pairs[0].Replacement==assembly.Item,"Repeated specification entries");
+        using (var choice=ProductionDialog.Alternatives(tree,pairs))
+        {
+            choice.Opacity=0;
+            choice.Show();
+            choice.Size=choice.MinimumSize;
+            var grid=Descendants(choice).OfType<WorkshopGrid>().Single();
+            var cell=(DataGridViewComboBoxCell)grid[2,0];
+            Check(!cell.ReadOnly && grid[0,0].ReadOnly && grid[1,0].ReadOnly,"Only the alternative can be edited");
+            cell.Value=cell.Items[1];
+            choice.AcceptButton!.PerformClick();
+            Check(choice.Tag is string[] omitted && omitted.Single()==assembly.Item.Key && tree.Omitted.Length==0,
+                "Alternative dialog changed the original assembly or returned the wrong key");
+        }
         Check(SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Другой текст")}).Count==0,"Unrelated notes");
         Reject(()=>SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Замена на поз. 9")}));
         Reject(()=>SpecificationAlternative.Match(tree,new[]{(1,"Т.001","Замена на поз. 1")}));
@@ -45,9 +58,11 @@ internal static partial class Program
             Check(dialog.Controls.Cast<Control>().Where(c=>c.Visible).All(c=>dialog.ClientRectangle.Contains(c.Bounds)) &&
                 Math.Abs(dialog.ClientSize.Width-dialog.Dp(670))<=1, "Sheet format controls exceed dialog bounds");
             w.Value=10;
+            Check(!((Button)dialog.AcceptButton!).Enabled,"Invalid dimensions must disable Apply immediately");
             dialog.AcceptButton!.PerformClick();
             Check(options.Formats.Length==0 && dialog.Visible,"Invalid width committed");
             w.Value=2000;l.Value=1000;
+            Check(((Button)dialog.AcceptButton).Enabled,"Correcting dimensions must re-enable Apply");
             dialog.AcceptButton.PerformClick();
         }
         var spec=sheet.Spec.StockKey;

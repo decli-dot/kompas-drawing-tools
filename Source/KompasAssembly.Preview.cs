@@ -120,7 +120,9 @@ internal sealed partial class KompasAssembly
             using var feature = As(part, "IFeature7");
             if (part.GetInt("Reference") != item.PartReference ||
                 item.Occurrence is PartOccurrence occurrence && part.GetBool("LeftHandedCS") != occurrence.LeftHanded ||
-                Convert.ToInt64(feature.Get<object>("UpdateStamp")) != item.Stamp)
+                Convert.ToInt64(feature.Get<object>("UpdateStamp")) != item.Stamp ||
+                item.HasSheetVolume && !item.AssemblyMachining &&
+                    !FlatParameters.SameVolume(item.Amount.M3,ReadAmount(part).M3))
                 throw new UserInputException(changed);
             read?.Invoke(part);
         }
@@ -144,23 +146,7 @@ internal sealed partial class KompasAssembly
             if (selected != null && (body.GetInt("BodyId") != selected.BodyId ||
                 body.Get<string>("Name").Trim() != selected.BodyName)) continue;
             if (selected == null && body.GetBool("Hidden")) continue;
-            using var solid = As(body, "IFeature7");
-            var faces = solid.GetOptional("ModelObjects", 6) ?? throw new MissingMeshException();
-            foreach (var entity in Objects(faces))
-            {
-                token.ThrowIfCancellationRequested();
-                using var face = As(entity, "IFace");
-                // In v23 the Automation spelling differs from IFace.Tessellation.
-                using var facets = face.GetById(12, "Tessellation") as ComDispatch;
-                using var points = new ComDispatch.OutValue();
-                using var indexes = new ComDispatch.OutValue();
-                using var normals = new ComDispatch.OutValue();
-                // ITessellation7, v23 SDK. Avoid a second COM round trip per face.
-                if (facets == null || !Convert.ToBoolean(facets.CallById(2006, "GetFacetPoints", points, indexes, normals)) ||
-                    points.Variant is not double[] xyz || indexes.Variant is not int[] indices)
-                    throw new MissingMeshException();
-                data.Append(xyz, indices, normals.Variant as double[], position);
-            }
+            ReadBodyFacets(body,token,(_,xyz,indices,normals)=>data.Append(xyz,indices,normals,position));
         }
         if (selected != null) return;
         // Before the first machining operation a part can have no resulting
@@ -178,6 +164,28 @@ internal sealed partial class KompasAssembly
             var local = new Matrix4x4(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
                 m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
             ReadGeometry(child, null, local * position, depth + 1, data, token);
+        }
+    }
+
+    private void ReadBodyFacets(ComDispatch body,CancellationToken token,
+        Action<ComDispatch,double[],int[],double[]?> append)
+    {
+        using var solid = As(body, "IFeature7");
+        var faces = solid.GetOptional("ModelObjects", 6) ?? throw new MissingMeshException();
+        foreach (var entity in Objects(faces))
+        {
+            token.ThrowIfCancellationRequested();
+            using var face = As(entity, "IFace");
+            // In v23 the Automation spelling differs from IFace.Tessellation.
+            using var facets = face.GetById(12, "Tessellation") as ComDispatch;
+            using var points = new ComDispatch.OutValue();
+            using var indexes = new ComDispatch.OutValue();
+            using var normals = new ComDispatch.OutValue();
+            // ITessellation7, v23 SDK. Avoid a second COM round trip per face.
+            if (facets == null || !Convert.ToBoolean(facets.CallById(2006, "GetFacetPoints", points, indexes, normals)) ||
+                points.Variant is not double[] xyz || indexes.Variant is not int[] indices)
+                throw new MissingMeshException();
+            append(face,xyz,indices,normals.Variant as double[]);
         }
     }
 }

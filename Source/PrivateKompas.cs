@@ -74,8 +74,15 @@ internal sealed class PrivateKompas : IDisposable
         finally { Marshal.ReleaseComObject(raw); }
     }
 
-    internal bool StillPrivate => !disposed && !process.HasExited &&
-        HiddenOwner(MainWindow(Application)) == process.Id && !Application.GetBool("Visible");
+    internal bool StillPrivate => CheckPrivate(out _);
+
+    private bool CheckPrivate(out IntPtr window)
+    {
+        window = IntPtr.Zero;
+        if (disposed || process.HasExited) return false;
+        window = MainWindow(Application);
+        return HiddenOwner(window) == process.Id && !Application.GetBool("Visible");
+    }
 
     // Once shown to the user, this instance belongs to the editor even if
     // its window is subsequently hidden. Never send Quit to it.
@@ -109,23 +116,52 @@ internal sealed class PrivateKompas : IDisposable
         return count < 0 || docs.GetInt("Count") != count;
     }
 
-    private void RequestExit()
+    internal static void RequestExit(Action quit,Action fallback)
     {
-        try { Application.Call("Quit"); }
-        catch (COMException ex) { SessionDiagnostics.Note($"КОМПАС · Quit · 0x{ex.HResult:X8}"); }
-        // Some v23 sessions still accept requests after Quit. If the COM
-        // connection is gone, release it and let the server finish instead.
-        if (process.WaitForExit(2000) || !StillPrivate || HasOpenDocuments(Application)) return;
+        // Once Quit has been accepted, the server may be waiting for our
+        // references. Do not call it again while its COM apartment shuts down.
+        var wait=Stopwatch.StartNew();
+        try { quit(); return; }
+        catch (COMException ex)
+        {
+            SessionDiagnostics.Note($"КОМПАС · Quit · 0x{ex.HResult:X8}");
+            if (AssemblyUnavailableException.Disconnected(ex)) return;
+        }
+        finally { SessionDiagnostics.Note($"КОМПАС · Quit · {wait.ElapsedMilliseconds} мс"); }
+        fallback();
+    }
+
+    private void RequestWindowClose()
+    {
+        // A failed call can still initiate shutdown. Only a live, empty,
+        // verified private editor may receive a normal window-close request.
+        var wait=Stopwatch.StartNew();
+        bool finished=process.WaitForExit(2000);
+        SessionDiagnostics.Note($"КОМПАС · ожидание после отказа Quit · {wait.ElapsedMilliseconds} мс");
+        if (finished || !StillPrivate || HasOpenDocuments(Application)) return;
         var frame = MainWindow(Application);
         const uint close = 0x0010; // WM_CLOSE, subject to the editor's normal checks
         if (!Application.GetBool("Visible") && !process.HasExited && HiddenOwner(frame) == process.Id)
             PostMessage(frame,close,IntPtr.Zero,IntPtr.Zero);
     }
 
+    // A private v23 editor may spend several seconds finishing background
+    // file checks after its window has gone. Wait only on our process handle.
+    // Never re-enter COM or send another close to try to speed it up.
+    internal static bool WaitForShutdown(Func<int, bool> waitForExit, Func<bool> windowGone)
+    {
+        AssemblyWorker.WaitingForProcessExit();
+        if (waitForExit(10000)) return true;
+        if (!windowGone()) return false;
+        SessionDiagnostics.Note("КОМПАС · окно уже закрыто · ожидание процесса продлено на 5 с");
+        return waitForExit(5000);
+    }
+
     public void Dispose()
     {
         if (disposed) return;
         bool requested = false;
+        IntPtr window = IntPtr.Zero;
         try
         {
             if (!StillPrivate) return;
@@ -134,9 +170,9 @@ internal sealed class PrivateKompas : IDisposable
                 ShutdownStatus = "Завершение КОМПАСа пропущено · остались открытые документы.";
                 return;
             }
-            if (!StillPrivate) return;
+            if (!CheckPrivate(out window)) return;
             requested = true;
-            RequestExit();
+            RequestExit(()=>Application.Call("Quit"),RequestWindowClose);
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or UserInputException)
         {
@@ -144,12 +180,21 @@ internal sealed class PrivateKompas : IDisposable
         }
         finally
         {
-            Release();
             using (process)
             {
-                Exited = process.HasExited || requested && process.WaitForExit(10000);
-                if (requested) ShutdownStatus = Exited ? "Отдельный КОМПАС завершён." :
-                    "Отдельный КОМПАС не завершился за 10 секунд.";
+                var wait=Stopwatch.StartNew();
+                try { Release(); }
+                finally { SessionDiagnostics.Note($"КОМПАС · освобождение API · {wait.ElapsedMilliseconds} мс"); }
+                wait.Restart();
+                Exited = process.HasExited;
+                if (requested && !Exited)
+                {
+                    Exited = WaitForShutdown(process.WaitForExit,
+                        () => WindowProcess(window, out uint pid) == 0 || pid != process.Id) || process.HasExited;
+                }
+                if (requested) SessionDiagnostics.Note($"КОМПАС · ожидание после освобождения API · {wait.ElapsedMilliseconds} мс");
+                if (Exited) ShutdownStatus = "Отдельный КОМПАС завершён.";
+                else if (requested) ShutdownStatus = "Не удалось подтвердить выход отдельного КОМПАСа.";
                 SessionDiagnostics.Note(ShutdownStatus);
             }
         }

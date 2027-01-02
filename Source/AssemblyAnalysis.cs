@@ -22,9 +22,13 @@ internal sealed class AssemblyAnalysis
     internal readonly int Affected;
     internal readonly AssemblyComposition? Assembly;
     internal readonly AssemblyComposition? Scope;
+    // Text from a failed read needs the previous snapshot's names, without
+    // granting access to its CAD models, worker or selectable positions.
+    internal readonly SupportText? PreviousNames;
     internal readonly Dictionary<ComponentRow, string> Issues = new();
     internal readonly HashSet<ComponentRow> Failures = new();
     internal readonly AssemblyWorker? Worker;
+    internal bool CanSelectComponents => Worker != null && Scope is { Rows.Count: > 0 };
 
     internal AssemblyAnalysis(AssemblyComposition? assembly = null, AssemblyWorker? worker = null)
     {
@@ -40,14 +44,15 @@ internal sealed class AssemblyAnalysis
         Text = SessionDiagnostics.Snapshot();
     }
 
-    internal static string Clean(string s)
+    internal static string HidePaths(string s)
     {
         // COM, converters and IO exceptions often put the document path in
         // free text. Omit the rest of that line instead of guessing its end.
-        string value=Regex.Replace(s,@"(?i)(?:[a-z]:[\\/]|\\\\|//|file:|/users/|/home/|(?<!\d)[\\/][^\s\\/]+[\\/]).*",
+        return Regex.Replace(s,@"(?i)(?:[a-z]:[\\/]|\\\\|//|file:|/users/|/home/|(?<!\d)[\\/][^\s\\/]+[\\/]).*",
             "[путь скрыт]");
-        return Regex.Replace(value,@"\s+"," ").Trim();
     }
+
+    internal static string Clean(string s) => Regex.Replace(HidePaths(s),@"\s+"," ").Trim();
 
     internal AssemblyAnalysis(AssemblyComposition? data, IEnumerable<string> operations,
         IEnumerable<(ComponentRow Item,string Text)> errors, IEnumerable<(ComponentRow Item,ReviewIssue Issue)> messages,
@@ -57,7 +62,14 @@ internal sealed class AssemblyAnalysis
     {
         Assembly = previousOnly ? null : data?.Complete;
         Scope = previousOnly ? null : data;
-        Worker = worker;
+        Worker = previousOnly ? null : worker;
+        const string unavailable="Последнее чтение не завершено. Сведения о предыдущем составе скрыты.";
+        if (previousOnly)
+        {
+            PreviousNames=new SupportText();
+            if (data is { Rows.Count: >0 }) PreviousNames.IncludeRows(data.Complete.Rows,previous:true);
+            if (!PreviousNames.HasNames) { Text=unavailable; return; }
+        }
         var report=new StringBuilder();
         report.AppendLine($"Анализ сборки · {DateTime.Now:dd.MM.yyyy HH:mm} · приложение {SupportMail.Version}");
         report.AppendLine($"Windows {Environment.OSVersion.Version} · CLR {Environment.Version} · процесс {IntPtr.Size*8} бит");
@@ -170,7 +182,9 @@ internal sealed class AssemblyAnalysis
         foreach (var pair in counts.OrderByDescending(p=>p.Value)) report.AppendLine($"  {pair.Key} · {pair.Value}");
         if (Affected==0) report.AppendLine("Для перечисленных этапов замечания по позициям не зарегистрированы.");
         if (Affected > 0) report.AppendLine("Замечания по позициям").Append(details);
-        Text=report.AppendLine().Append(SessionDiagnostics.Snapshot()).ToString();
+        var text=report.AppendLine().Append(SessionDiagnostics.Snapshot()).ToString();
+        try { Text=PreviousNames?.Clean(text) ?? text; }
+        catch (RegexMatchTimeoutException) { Text=unavailable; }
     }
 
     private static bool IsPartPath(string path) => Regex.IsMatch(path,@"^[A-Za-z]:[\\/][^:|*?""<>]+\.m3d$",

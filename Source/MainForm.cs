@@ -17,10 +17,11 @@ internal sealed partial class MainForm : Form
     private readonly TabPage drawingPage;
     private Preferences preferences = new Preferences();
     private bool preferencesAvailable = true;
-    private string? preferencesError;
+    private (string Title,string Reason,string File,string Details)? preferencesError;
 
     private readonly ComboBox author = Choice();
-    private readonly Label authorHint = Caption("Добавьте фамилии в «Профиле организации»", Small, Muted);
+    private readonly Label authorHint = Caption("Откройте «Профиль…» и добавьте фамилии", Small, Muted);
+    private readonly InputField authorField;
     private readonly OptionCheck rememberAuthor = new OptionCheck("Запомнить выбор");
     private readonly TextBox company = new TextBox { MaxLength = 256 };
     private readonly OptionCheck fillAuthor = new OptionCheck("Фамилия разработчика");
@@ -40,30 +41,48 @@ internal sealed partial class MainForm : Form
         BackColor = Surface, ForeColor = Ink, BorderStyle = BorderStyle.None, Font = Body,
         AccessibleName = "Предпросмотр технических требований"
     };
-    private readonly Label drawingName = Caption("Подключение к КОМПАСу…", Body);
-    private string? drawingPath;
+    private readonly LinkLabel drawingName = new()
+    {
+        Text="Подключение к КОМПАСу…", Font=Body, ForeColor=Ink, Dock=DockStyle.Fill, Margin=Padding.Empty,
+        TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true, UseMnemonic=false, TabStop=false, LinkArea=default,
+        LinkBehavior=LinkBehavior.HoverUnderline, LinkColor=Blue, ActiveLinkColor=Blue, VisitedLinkColor=Blue
+    };
+    private DrawingTarget? preparedDrawing, shownDrawing;
     private string? connectionError;
     private readonly Label status = Caption("", Small, Muted);
+    private readonly CommandButton applyDrawing = new("Применить к чертежу", style: CommandStyle.Accent)
+        { Anchor = AnchorStyles.Right, Icon = Symbol.Drawing };
+    private const string SaveDrawingReminder = "Изменения внесены · сохраните чертёж в КОМПАСе.";
+    private string drawingNotes = "";
     private readonly Label emptyPreview = Caption("", Body, Muted);
-    private const string AutomaticHint = "Выберите тип детали в конструкторе ТТ или отключите автоматический выбор и задайте шероховатость вручную.";
+    private const string AutomaticHint = "Выберите тип детали в ТТ или задайте значение вручную.";
     private readonly Label roughnessHint = Caption(AutomaticHint, Small, Error);
     private readonly RoughnessPreview symbolPreview = new RoughnessPreview { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private DemandTemplate? SelectedTemplate => (template.SelectedItem as ReadyVariant)?.Template;
 
     internal MainForm() : this(new PreferencesStore(PreferencesStore.DefaultPath), new CatalogStore(CatalogStore.DefaultPath))
     {
-        Shown += (_, _) => ScheduleUpdates();
+        Shown += (_, _) => BeginInvoke(new Action(async () => await StartChecksAsync()));
     }
 
     internal MainForm(PreferencesStore store, CatalogStore catalogStore)
+        : this(store, catalogStore, null) { }
+
+    internal MainForm(PreferencesStore store, CatalogStore catalogStore, UpdateSession? updates)
     {
         this.store = store; this.catalogStore = catalogStore;
+        updateSession = updates ?? new UpdateSession(readCatalog: () => store.ReadCatalog(catalogStore));
         Configure(this, Program.ProductName + " · КОМПАС-3D v23", new Size(1050, 780), new Size(470, 590));
         StartPosition = FormStartPosition.CenterScreen;
-        frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true));
+        frameMonitor = new DemandFrameMonitor(message => SetStatus(message, isError: true), message =>
+        {
+            if (IsHandleCreated && !Disposing && !IsDisposed)
+                ContentDialog.Warn(this, "Сохранение чертежа отложено", message);
+        });
         FormClosed += (_, _) => frameMonitor.Dispose();
         LoadPreferences();
 
+        authorField=new InputField(author,"Фамилия разработчика","Выберите фамилию");
         drawingPage = BuildDrawingPage();
         tabs.TabPages.Add(drawingPage);
         var assemblyPage = new AssemblyPage(preferences.PreviewWidth, store.Folder, preferences.LayoutAutosave ?? true,
@@ -76,7 +95,7 @@ internal sealed partial class MainForm : Form
             {
                 assemblyPage.ShowViewSaveError(ex.Message);
             }
-            catch (Exception ex) { ShowError(ex.Message); }
+            catch (Exception ex) { ShowError(ex); }
         }
         assemblyPage.ViewChanged += () => SaveView(assemblyPage.SaveView);
         assemblyPage.ProductionPreferencesChanged += SavePreferences;
@@ -85,6 +104,7 @@ internal sealed partial class MainForm : Form
             if (preferences.PreviewWidth != width) SaveView(p => p.PreviewWidth = width);
         };
         tabs.TabPages.Add(assemblyPage);
+        assemblyPage.CompositionAvailable += () => ResumeIssue(assemblyPage);
         var package = new AssemblyPackagePage(preferences.Designations,
             list => SavePreferences(p => p.Designations = list));
         tabs.TabPages.Add(package);
@@ -115,14 +135,12 @@ internal sealed partial class MainForm : Form
             }
             else if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && !assemblyPage.CanClose())
                 e.Cancel = true;
+            if (!e.Cancel) frameMonitor.ReportDeferred();
         };
         var root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(20, 6, 20, 0) };
-        var about = new CommandButton("О программе", style: CommandStyle.Quiet)
-            { Name = "about", CompactGlyph = "", IconColor = Blue, AccessibleName = "О программе и связь с автором" };
-        var hints = new ToolTip();
-        BindUpdates(about, hints);
-        Disposed += (_, _) => hints.Dispose();
+        BindUpdates();
         about.Click += (_, _) => ShowAbout();
+        root.Controls.Add(notice.View);
         root.Controls.Add(about);
         root.Controls.Add(tabs);
         void PlaceAbout()
@@ -136,6 +154,7 @@ internal sealed partial class MainForm : Form
             int height = this.Dp(34);
             int top = root.Padding.Top + (header - height) / 2;
             about.SetBounds(root.DisplayRectangle.Right - aboutWidth, top, aboutWidth, height);
+            notice.Place(about);
         }
         // The parent may lay out before the native tab control has fitted its new captions.
         root.Layout += (_, _) => PlaceAbout();
@@ -146,8 +165,14 @@ internal sealed partial class MainForm : Form
         LoadCatalog();
         company.Text = preferences.Company ?? "";
         fillAuthor.Checked = author.SelectedIndex >= 0;
-        fillCompany.Checked = company.TextLength > 0;
+        fillCompany.Checked = preferences.FillCompany ?? company.TextLength > 0;
         BindToggle(fillCompany, company);
+        fillCompany.CheckedChanged += (_, _) =>
+        {
+            if (!preferencesAvailable || preferences.FillCompany == fillCompany.Checked) return;
+            try { RememberCompany(); }
+            catch (Exception ex) { ShowError(ex); }
+        };
         rememberAuthor.Checked = preferences.RememberAuthor && author.SelectedIndex >= 0;
         rememberAuthor.CheckedChanged += (_, _) => SaveIdentity();
         author.SelectionChangeCommitted += (_, _) =>
@@ -167,30 +192,52 @@ internal sealed partial class MainForm : Form
                 if (tabs.SelectedTab == assemblyPage) assemblyPage.ShowComposition();
             };
             Activated += RefreshAfterActivation;
-            if (preferencesError != null) ShowError(preferencesError);
+            if (preferencesError is { } error)
+            {
+                SetStatus(error.Title,true);
+                ContentDialog.Fail(this,error.Title,error.Reason,error.Details,DialogSubject.File(error.File));
+            }
         };
+    }
+
+    private IssueDialog.Draft? pendingIssue;
+
+    private void ResumeIssue(AssemblyPage page)
+    {
+        if (pendingIssue == null || !IsHandleCreated || !page.CanAnalyze) return;
+        // Wait for the read command and any source-selection dialogs to unwind.
+        BeginInvoke(new Action(() =>
+        {
+            if (pendingIssue == null || !Enabled || IsDisposed || Disposing || !page.CanAnalyze ||
+                tabs.SelectedTab != page) return;
+            using var issue = new IssueDialog(SupportPage.Technology, analysis: page.Analyze, draft: pendingIssue);
+            pendingIssue = null;
+            issue.ShowDialog(this);
+        }));
     }
 
     private void ShowAbout()
     {
         if (!Enabled || IsDisposed || Disposing) return;
+        if (pendingComponents == null) DismissNotice();
         var page=tabs.SelectedTab as AssemblyPage;
         var package = tabs.SelectedTab as AssemblyPackagePage;
         Func<AssemblyAnalysis>? analysis = page is { Busy:false } ? page.Analyze :
             package is { Busy:false } ? package.Analyze : null;
         var context = package != null ? SupportPage.Package : page != null ? SupportPage.Technology : SupportPage.Drawing;
-        using var dialog = new AboutDialog(context, analysis, updateSession);
-        if (dialog.ShowDialog(this) != DialogResult.OK || !updateSession.Ready) return;
         var assembly = (AssemblyPage)tabs.TabPages[1];
-        if (assembly.Busy || assembly.Measuring || ((AssemblyPackagePage)tabs.TabPages[2]).Busy)
+        updateSession.RefreshSource();
+        using var dialog = new AboutDialog(context, analysis, updateSession,
+            canNavigate: !assembly.Busy && package?.Busy != true, draft: pendingIssue);
+        var result = dialog.ShowDialog(this);
+        pendingIssue = dialog.PendingDraft;
+        if (result == DialogResult.Retry && pendingIssue != null)
         {
-            ContentDialog.Inform(this, "Обновление готово",
-                "Дождитесь завершения операции со сборкой. После этого выберите установку в окне «О программе».");
+            tabs.SelectedTab = assembly;
+            ResumeIssue(assembly);
             return;
         }
-        installOnClose = true;
-        try { Close(); }
-        finally { installOnClose = false; }
+        if (result == DialogResult.OK) InstallUpdate();
     }
 
     private TabPage BuildDrawingPage()
@@ -220,7 +267,14 @@ internal sealed partial class MainForm : Form
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.Controls.Add(DrawingCaption("", Body, Symbol.Drawing), 0, 0);
-        layout.Controls.Add(drawingName, 1, 0);
+        // Measure the allocated column, independent of the link's previous text.
+        var title = new Panel { Dock=DockStyle.Fill, Margin=Padding.Empty };
+        title.Controls.Add(drawingName);
+        layout.Controls.Add(title, 1, 0);
+        drawingName.LinkClicked += (_, _) => ShowDrawingInfo();
+        title.SizeChanged += (_, _) => FitDrawingCaption();
+        drawingName.DpiChangedAfterParent += (_, _) => FitDrawingCaption();
+        drawingName.FontChanged += (_, _) => FitDrawingCaption();
         var refresh = new CommandButton("Обновить") { Anchor = AnchorStyles.Right, Icon = Symbol.Refresh, IconColor = Blue };
         refresh.Click += (_, _) => { if (RefreshCatalog()) RefreshDrawing(); };
         layout.Controls.Add(refresh, 2, 0);
@@ -260,55 +314,59 @@ internal sealed partial class MainForm : Form
 
     private Control BuildStamp()
     {
-        var layout = Grid(1, 7);
-        Rows(layout, 34, 24, 32, 28, 25, 32, 40);
-        layout.Controls.Add(DrawingCaption("Основная надпись", Section, Symbol.Stamp), 0, 0);
-        layout.Controls.Add(fillAuthor, 0, 1);
-        layout.Controls.Add(new InputField(author, "Фамилия разработчика", "Выберите фамилию"), 0, 2);
-        var identity = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-        identity.Controls.Add(rememberAuthor);
+        var layout=Grid(1,6);
+        Rows(layout,36,26,32,28,32,0);
+        var title=Grid(2,1);
+        title.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        title.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var profile=new CommandButton("Профиль…",style:CommandStyle.Quiet)
+            { Anchor=AnchorStyles.Right,Icon=Symbol.Company,IconColor=Blue,AccessibleName="Профиль организации…" };
+        profile.Click+=(_,_)=>ShowProfile();
+        title.Controls.Add(DrawingCaption("Основная надпись",Section,Symbol.Stamp),0,0);
+        title.Controls.Add(profile,1,0);
+        layout.Controls.Add(title,0,0);
+        var authorRow=Grid(2,1);
+        authorRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        FixedLastColumn(authorRow,162);
+        authorRow.Controls.Add(fillAuthor,0,0);
+        authorRow.Controls.Add(rememberAuthor,1,0);
+        layout.Controls.Add(authorRow,0,1);
+        var identity=new Panel { Dock=DockStyle.Fill,Margin=Padding.Empty };
+        identity.Controls.Add(authorField);
         identity.Controls.Add(authorHint);
-        layout.Controls.Add(identity, 0, 3);
-        layout.Controls.Add(fillCompany, 0, 4);
-        layout.Controls.Add(new InputField(company, "Организация-разработчик"), 0, 5);
-        signatures.Anchor = AnchorStyles.Left;
-        signatures.Click += (_, _) =>
-        {
-            using var dialog = new SignatureDialog(catalog.Developers, signers);
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            signers = dialog.Values;
-            ShowSignerCount();
-        };
-        var actions = Grid(2, 1);
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var profile = new CommandButton("Профиль организации…", style: CommandStyle.Quiet)
-            { Anchor = AnchorStyles.Right, Icon = Symbol.Company, IconColor = Blue };
-        profile.Click += (_, _) => ShowProfile();
-        actions.Controls.Add(signatures, 0, 0);
-        actions.Controls.Add(profile, 1, 0);
-        layout.Controls.Add(actions, 0, 6);
+        layout.Controls.Add(identity,0,2);
+        layout.Controls.Add(fillCompany,0,3);
+        layout.Controls.Add(new InputField(company,"Организация-разработчик"),0,4);
+        layout.Controls.Add(signatures,0,5);
         return Card(layout);
     }
 
     private Control BuildRoughness()
     {
-        var layout = Grid(1, 8);
-        Rows(layout, 38, 32, 24, 32, 30, 32, 34, 0);
-        layout.Controls.Add(SectionHeader("Общая шероховатость", fillRoughness, icon: Symbol.Roughness), 0, 0);
-        layout.Controls.Add(SectionHeader("На основе типа изделия", autoRough, Body), 0, 1);
-        var fields = RoughnessFields(
-            new InputField(parameter, "Параметр шероховатости"),
-            new InputField(value, "Значение шероховатости в микрометрах"));
-        layout.Controls.Add(fields, 0, 2);
-        layout.SetRowSpan(fields, 2);
-        layout.Controls.Add(Caption("Способ получения поверхности", Small, Muted), 0, 4);
-        layout.Controls.Add(new InputField(sign, "Способ получения поверхности"), 0, 5);
-        layout.Controls.Add(brackets, 0, 6);
-        var preview = new SurfacePanel(Preview, 4) { Dock = DockStyle.Fill, Padding = new Padding(3) };
+        var layout=Grid(2,6);
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,68));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,32));
+        Rows(layout,34,30,56,26,32,32);
+        var title=SectionHeader("Общая шероховатость",fillRoughness,icon:Symbol.Roughness);
+        var automatic=SectionHeader("На основе типа изделия",autoRough,Body);
+        layout.Controls.Add(title,0,0);
+        layout.SetColumnSpan(title,2);
+        layout.Controls.Add(automatic,0,1);
+        layout.SetColumnSpan(automatic,2);
+        var fields=RoughnessFields(
+            new InputField(parameter,"Параметр шероховатости"),
+            new InputField(value,"Значение шероховатости в микрометрах"));
+        layout.Controls.Add(fields,0,2);
+        layout.Controls.Add(Caption("Способ получения поверхности",Small,Muted),0,3);
+        layout.Controls.Add(new InputField(sign,"Способ получения поверхности"),0,4);
+        layout.Controls.Add(brackets,0,5);
+        var preview=new SurfacePanel(Preview,4)
+            { Dock=DockStyle.Fill,Padding=new Padding(4),Margin=new Padding(10,7,0,2) };
+        roughnessHint.TextAlign=ContentAlignment.MiddleCenter;
         preview.Controls.Add(roughnessHint);
         preview.Controls.Add(symbolPreview);
-        layout.Controls.Add(preview, 0, 7);
+        layout.Controls.Add(preview,1,2);
+        layout.SetRowSpan(preview,4);
         return Card(layout);
     }
 
@@ -372,9 +430,8 @@ internal sealed partial class MainForm : Form
         status.AccessibleDescription = "Открыть полный текст и сводку. Ctrl+Shift+D";
         status.Click += (_, _) => ShowDiagnostics();
         row.Controls.Add(status, 0, 0);
-        var apply = new CommandButton("Применить к чертежу", style: CommandStyle.Accent) { Anchor = AnchorStyles.Right, Icon = Symbol.Drawing };
-        apply.Click += (_, _) => Apply();
-        row.Controls.Add(apply, 1, 0);
+        applyDrawing.Click += (_, _) => Apply();
+        row.Controls.Add(applyDrawing, 1, 0);
         return row;
     }
 
@@ -409,18 +466,27 @@ internal sealed partial class MainForm : Form
         UpdateRoughnessPreview();
     }
 
-    private void UpdateRoughnessPreview() =>
-        symbolPreview.SetSymbol(autoRough.Checked && active.Filter.AutoRa == null ? "" : Roughness.PreviewText(parameter.Text, value.Text),
-            (RoughnessSign)sign.SelectedIndex, brackets.Checked);
+    private void UpdateRoughnessPreview()
+    {
+        bool valid = Roughness.TryText(parameter.Text, value.Text, out string text, out string error);
+        bool missing = autoRough.Checked && active.Filter.AutoRa == null;
+        bool blocked = fillRoughness.Checked && (!valid || missing);
+        roughnessHint.Text = missing ? AutomaticHint : error;
+        roughnessHint.Visible = blocked;
+        symbolPreview.Visible = !blocked;
+        symbolPreview.SetSymbol(missing ? "" : text, (RoughnessSign)sign.SelectedIndex, brackets.Checked);
+        applyDrawing.Enabled = !blocked;
+    }
 
     private void LoadPreferences()
     {
-        try { preferences = store.Load(catalogStore); }
+        try { preferences = store.Load(catalogStore, ProfileDialog.ConfirmRecovery); }
         catch (Exception ex)
         {
             preferencesAvailable = false;
-            preferencesError = "Не удалось прочитать настройки. Файл оставлен для восстановления." +
-                Environment.NewLine + PreferencesStore.DefaultPath + Environment.NewLine + ex.Message;
+            preferencesError=("Не удалось прочитать настройки",
+                "Файл оставлен для восстановления. Проверьте его содержимое и права доступа.",
+                store.FilePath,ex.Message);
         }
     }
 
@@ -436,8 +502,12 @@ internal sealed partial class MainForm : Form
         technicalCharacteristic.Enabled = selected != null && fillDemand.Checked;
         emptyPreview.Visible = selected == null || requiresFilters;
         emptyPreview.Text = template.Items.Count == 0
-            ? "Создайте набор в «Конструкторе ТТ» и нажмите «Запомнить как…»."
+            ? "Создайте набор для чертежа в «Конструкторе ТТ» и нажмите «Выбрать ТТ»." +
+                Environment.NewLine + "Для повторного применения нажмите «Запомнить как…»."
             : "Выберите готовый вариант технических требований.";
+        if (selected == null && !string.IsNullOrEmpty(active.Variant))
+            emptyPreview.Text = "Сохранённый вариант «" + active.Variant +
+                "» изменён или недоступен. Выберите вариант заново.";
         if (requiresFilters) emptyPreview.Text = "Выберите материал и применимые фильтры изделия.";
         if (builderSelection != null && selected == null) emptyPreview.Text = "Набор требует проверки. Откройте конструктор ТТ.";
         demandPreview.Visible = selected != null && !requiresFilters;
@@ -471,35 +541,75 @@ internal sealed partial class MainForm : Form
         try
         {
             using var doc = KompasDrawing.Connect();
-            DisplayDrawing(doc, resetStatus);
+            DisplayDrawing(doc.Target(), resetStatus);
             SessionDiagnostics.Finish("Чтение чертежа", timer.Elapsed);
         }
         catch (Exception ex)
         {
-            drawingName.Text = "Активный чертёж · нет подключения";
-            drawingPath = null;
-            if (resetStatus || connectionError != ex.Message)
-                SetStatus(ex.Message, isError: true);
+            DisplayConnectionError(ex, resetStatus);
             diagnostics = DrawingDiagnostics.Failure("Подключение", ex);
             SessionDiagnostics.Finish("Чтение чертежа", timer.Elapsed, ex);
-            connectionError = ex.Message;
         }
     }
 
-    private string DisplayDrawing(KompasDrawing doc, bool resetStatus = false)
+    private void DisplayConnectionError(Exception error, bool resetStatus)
     {
-        string path = doc.PathName;
-        string name = doc.Name;
-        if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileName(path);
-        if (string.IsNullOrWhiteSpace(name)) name = "Чертёж без имени";
-        string caption = "Активный чертёж · " + name;
-        // Keep the last operation's result when returning to the same drawing.
-        if (resetStatus || drawingPath != path || drawingName.Text != caption)
-            SetStatus("Выберите данные для первого листа.");
-        drawingPath = path;
-        drawingName.Text = caption;
+        shownDrawing = null;
+        drawingName.LinkArea = default;
+        drawingName.TabStop = false;
+        drawingName.Text = (error as DrawingConnectionException)?.Caption ?? "КОМПАС · ошибка чтения документа";
+        drawingName.AccessibleName = drawingName.Text;
+        drawingName.AccessibleDescription = error.Message;
+        if (resetStatus || connectionError != error.Message)
+            SetStatus(error.Message, isError: true);
+        connectionError = error.Message;
+    }
+
+    private void DisplayDrawing(DrawingTarget target, bool resetStatus = false)
+    {
+        // Refreshes on activation must not silently transfer the prepared data to a new drawing.
+        preparedDrawing ??= target;
+        if (resetStatus || shownDrawing?.Caption != target.Caption || connectionError != null)
+            SetStatus(preparedDrawing.SameDrawing(target) ? "Выберите данные для первого листа." :
+                "Активный чертёж изменился. Перед заполнением проверьте путь и обозначение.");
+        shownDrawing = target;
+        FitDrawingCaption();
+        drawingName.LinkArea = new LinkArea(0,-1);
+        drawingName.TabStop = true;
+        drawingName.AccessibleName = target.Caption;
+        drawingName.AccessibleDescription = "Полный путь и обозначение чертежа. Enter или Ctrl+I";
         connectionError = null;
-        return name;
+    }
+
+    private void ShowDrawingInfo()
+    {
+        if (shownDrawing is { } target)
+            ContentDialog.Inform(this,"Активный чертёж",target.Description);
+    }
+
+    private void FitDrawingCaption()
+    {
+        if (shownDrawing is not { } target) return;
+        int room=drawingName.Parent?.ClientSize.Width ?? drawingName.ClientSize.Width;
+        bool Fits(string text) => TextRenderer.MeasureText(text,drawingName.Font,Size.Empty,
+            TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine).Width+drawingName.Dp(4)<=room;
+        drawingName.Text = drawingName.IsHandleCreated ? DrawingHeaderText(target,Fits) : target.Caption;
+    }
+
+    internal static string DrawingHeaderText(DrawingTarget target,Func<string,bool> fits)
+    {
+        if (fits(target.Caption)) return target.Caption;
+        string Field(string label,string value) => label+(fits(label+value) ? value :
+            WorkshopGrid.ShortenCell(value,part=>fits(label+part)));
+        var folders=target.PathName.Split(new[]{'\\','/'},StringSplitOptions.RemoveEmptyEntries);
+        string title="Активный чертёж"+(target.Marking=="" ? "" : " · "+target.Marking);
+        if (folders.Length>1 && fits(title) && fits(target.PathName)) return title+"\n"+target.PathName;
+        string file=Field("Чертёж · ",folders.Length==0 ? target.Name : folders[folders.Length-1]);
+        string note=folders.Length>1 ? Field("Папка · ",folders[folders.Length-2]) :
+            target.PathName=="" ? "Без сохранения · № "+target.Reference : "";
+        if (target.Marking!="" && fits(note+" · "+target.Marking))
+            note=note=="" ? target.Marking : note+" · "+target.Marking;
+        return note=="" ? file : file+"\n"+note;
     }
 
     private void Apply()
@@ -510,12 +620,19 @@ internal sealed partial class MainForm : Form
         {
             var options = ReadOptions();
             using var doc = KompasDrawing.Connect();
-            string name = DisplayDrawing(doc);
-            if (!Confirm(name, options))
-                return;
+            var target = doc.Target();
+            DisplayDrawing(target);
+            if (preparedDrawing != null && !preparedDrawing.SameDrawing(target) &&
+                !ContentDialog.Ask(this, "Активный чертёж изменился",
+                    "Ранее выбран" + Environment.NewLine + preparedDrawing.Description +
+                    Environment.NewLine + Environment.NewLine + "Сейчас активен" + Environment.NewLine +
+                    target.Description + Environment.NewLine + Environment.NewLine +
+                    "Перенести выбранные параметры на активный чертёж?", "Продолжить")) return;
+            if (!Confirm(target, options)) return;
 
             EnsureCurrentCatalog();
-            DrawingResult result = doc.Apply(options);
+            DrawingResult result = doc.Apply(options, target: target);
+            preparedDrawing = target;
             if (result.DemandFrame != null)
             {
                 try { frameMonitor.Watch(doc, result.DemandFrame); }
@@ -535,26 +652,34 @@ internal sealed partial class MainForm : Form
 
             try
             {
-                string organization = company.Text.Trim();
-                if (preferencesAvailable && organization != preferences.Company)
-                    SavePreferences(p => p.Company = organization);
-                if (result.Errors.Count == 0)
-                    SetStatus(result.Notes.Count > 0 ? string.Join(" ", result.Notes) : options.Template == null
-                        ? "Изменения внесены. Сохраните чертёж в КОМПАСе."
-                        : "Проверьте размещение требований на первом листе и сохраните чертёж.");
+                if (result.Errors.Count == 0) ShowDrawingSuccess(result);
+                RememberCompany();
             }
             catch (Exception ex)
             {
-                SetStatus("Чертёж обновлён. Не удалось запомнить поля основной надписи.", isError: true);
-                ContentDialog.Inform(this, "Сохранение настроек", ex.Message);
+                ContentDialog.Fail(this, "Сохранение настроек", ex);
             }
         }
         catch (Exception ex)
         {
             diagnostics = DrawingDiagnostics.Failure("Применение", ex);
             SessionDiagnostics.Finish("Оформление чертежа", timer.Elapsed, ex);
-            ShowError(ex.Message);
+            if (ex is DrawingConnectionException) DisplayConnectionError(ex, true);
+            ShowError(ex);
         }
+    }
+
+    private void RememberCompany()
+    {
+        string organization = company.Text.Trim();
+        if (preferencesAvailable && (organization != preferences.Company || preferences.FillCompany != fillCompany.Checked))
+            SavePreferences(p => { p.Company = organization; p.FillCompany = fillCompany.Checked; });
+    }
+
+    private void ShowDrawingSuccess(DrawingResult result)
+    {
+        SetStatus(SaveDrawingReminder);
+        drawingNotes = string.Join(Environment.NewLine, result.Notes);
     }
 
     private string diagnostics = "Операций ещё не было.";
@@ -564,16 +689,18 @@ internal sealed partial class MainForm : Form
         if (catalog.Migration.Count > 0)
             summary += Environment.NewLine + string.Join(Environment.NewLine, catalog.Migration);
         if (!ContentDialog.Ask(this, "Состояние и диагностика",
-            status.Text + Environment.NewLine + Environment.NewLine +
+            status.Text + (drawingNotes.Length == 0 ? "" : Environment.NewLine + drawingNotes) +
+            Environment.NewLine + Environment.NewLine +
             "Для копирования без имён, путей и текста чертежа" + Environment.NewLine + summary,
-            "Копировать сводку")) return;
+            "Копировать сводку",kind:NoticeKind.Information)) return;
         try { Clipboard.SetText(summary); }
-        catch (Exception ex) { ContentDialog.Inform(this, "Буфер обмена", ex.Message); }
+        catch (Exception ex) { ContentDialog.Fail(this, "Буфер обмена", ex); }
     }
 
     private DrawingOptions ReadOptions()
     {
         EnsureCurrentCatalog();
+        var signers=signatures.Values;
         var options = new DrawingOptions
         {
             Author = fillAuthor.Checked ? author.SelectedItem as string ?? throw new UserInputException("Выберите фамилию разработчика из справочника.") : null,
@@ -589,9 +716,9 @@ internal sealed partial class MainForm : Form
         return options;
     }
 
-    private bool Confirm(string name, DrawingOptions options)
+    private bool Confirm(DrawingTarget target, DrawingOptions options)
     {
-        var lines = new List<string> { $"Первый лист чертежа «{name}»", "" };
+        var lines = new List<string> { "Первый лист чертежа", target.Description, "" };
         foreach (var field in options.StampFields()) lines.Add(field.Label + " · " + field.Value);
         if (options.Roughness != null)
             lines.Add("Общая шероховатость · " + options.Roughness.Text + ", " +
@@ -620,9 +747,16 @@ internal sealed partial class MainForm : Form
             if (result.UndoGrouped && (result.Completed.Count > 0 || result.RecoveryUncertain))
                 lines.Add("Проверьте чертёж. Внесённые правки можно отменить в КОМПАСе командой Ctrl+Z.");
         }
-        bool hasErrors = result.Errors.Count > 0;
+        bool hasErrors = result.Errors.Count>0 || result.RecoveryUncertain;
         SetStatus(hasErrors ? "Проверьте результат применения к чертежу." : "Изменения внесены.", hasErrors);
-        ContentDialog.Inform(this, "Результат заполнения чертежа", string.Join(Environment.NewLine + Environment.NewLine, lines));
+        var report=string.Join(Environment.NewLine+Environment.NewLine,lines);
+        if (result.RecoveryUncertain)
+            ContentDialog.Warn(this,"Проверьте чертёж","Восстановление не подтверждено. Не сохраняйте поверх исходного файла, пока не сверите чертёж."+
+                (result.UndoGrouped ? " Изменения можно отменить в КОМПАСе командой Ctrl+Z." : ""),report);
+        else if (hasErrors)
+            ContentDialog.Fail(this,"Ошибка заполнения чертежа",DialogProblem.Brief(result.Errors[0])+
+                (result.UndoGrouped && result.Completed.Count>0 ? "\r\nВ КОМПАСе можно отменить правки командой Ctrl+Z." : ""),report);
+        else ContentDialog.Inform(this,"Результат заполнения чертежа",report);
     }
 
     private static string RequiredText(TextBox field, string message)
@@ -636,14 +770,15 @@ internal sealed partial class MainForm : Form
         return text;
     }
 
-    private void ShowError(string message)
+    private void ShowError(Exception error)
     {
-        SetStatus(message.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? message, isError: true);
-        ContentDialog.Inform(this, "Не удалось выполнить операцию", message);
+        SetStatus(error.Message.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? error.Message,true);
+        ContentDialog.Fail(this,error is UserInputException ? "Проверьте данные" : "Не удалось выполнить операцию",error);
     }
 
     private void SetStatus(string message, bool isError = false)
     {
+        drawingNotes = "";
         status.ForeColor = isError ? Error : Muted;
         SetLiveText(status, message, isError);
     }

@@ -12,7 +12,9 @@ namespace KompasDrawingTools;
 internal sealed partial class AssemblyPage : TabPage
 {
     private readonly Label title = Caption("", Body);
-    private readonly AssemblySourcePicker sourcePicker = new(allowPart: true) { Dock = DockStyle.Fill };
+    private readonly AssemblySourcePicker sourcePicker;
+    private readonly CommandButton otherActions = new("Другие действия ▾", style: CommandStyle.Quiet)
+        { AccessibleName = "Другие действия", AccessibleRole = AccessibleRole.ButtonMenu };
     private readonly Label totals = Caption("", Small, Muted);
     private readonly Label status = Caption("", Small, Muted);
     private readonly Label detail = Caption("", Small, Muted);
@@ -25,13 +27,9 @@ internal sealed partial class AssemblyPage : TabPage
     private readonly OptionCheck showPreview = new OptionCheck("Предпросмотр") { Checked = true };
     private readonly OptionCheck detailed = new("Отдельные столбцы");
     private readonly AssemblyPreview preview = new AssemblyPreview();
-    private readonly TextBox folder = new TextBox();
-    private readonly CommandButton browse = new CommandButton("Выбрать…");
     private readonly CommandButton refresh = new CommandButton("Обновить состав", Glyph.Refresh);
-    private readonly CommandButton open = new CommandButton("Модель ▾");
-    private readonly CommandButton export = new CommandButton("Выгрузить выбранное");
-    private readonly CommandButton exportAll = new CommandButton("Выгрузить всё", style: CommandStyle.Accent);
-    private readonly CommandButton report = new CommandButton("Отчёт", style: CommandStyle.Quiet) { Enabled = false };
+    private readonly CommandButton open = new("");
+    private readonly CommandButton export = new("Экспорт",style:CommandStyle.Accent) { Icon=Symbol.Download };
     private readonly HashSet<ComponentRow> selected = new();
     private readonly HashSet<ComponentNode> collapsed = new();
     private readonly Dictionary<ComponentNode, DataGridViewRow> headings = new();
@@ -41,7 +39,7 @@ internal sealed partial class AssemblyPage : TabPage
     private bool Volume => units.SelectedIndex == 1;
     private string productKey = "";
     private readonly AssemblyGrid table = new();
-    private readonly ContextMenuStrip commandMenu = new() { Font = Body, Renderer = new ChoiceMenuRenderer() };
+    private readonly ContextMenuStrip commandMenu = new WorkshopMenu();
     private readonly List<string> log = new();
     private AssemblyComposition? composition;
     private bool showModelOrigin;
@@ -66,14 +64,14 @@ internal sealed partial class AssemblyPage : TabPage
     private void StopOperation()
     {
         if (operation==null || operation.IsCancellationRequested) return;
-        activity.CancelPending();
+        ActiveMeter.CancelPending();
         if (InReports && reportView==null)
         {
             reportHint.SetStep(-1);
             reportHint.Text="Останавливаем расчёт…";
         }
         operation.Cancel();
-        exportAll.Enabled=false;
+        export.Enabled=false;
     }
 
     internal bool CanClose()
@@ -116,11 +114,12 @@ internal sealed partial class AssemblyPage : TabPage
         Preferences? preferences = null) : base(PageTitle)
     {
         recoveryRoot = settingsFolder;
-        production.LayoutAutosave = autosave;
-        production.Naming = ExportNaming.Restore(preferences);
+        production=ProductionOptions.FromPreferences(preferences,autosave);
+        reportDestinations=new ReportDestinations(preferences);
         Name = "assembly";
         BackColor = Canvas;
         Font = Body;
+        sourcePicker = new AssemblySourcePicker(allowPart: true, more: otherActions) { Dock = DockStyle.Fill };
         BuildWorkspace(savedWidth, preferences);
         DpiChangedAfterParent += (_, _) =>
         {
@@ -155,6 +154,7 @@ internal sealed partial class AssemblyPage : TabPage
         if (disposing)
         {
             measuring?.Cancel();
+            actions?.Dispose();
             commandMenu.Dispose();
             hints.Dispose();
         }
@@ -168,13 +168,16 @@ internal sealed partial class AssemblyPage : TabPage
             StopOperation();
             return true;
         }
+        if (keyData == Keys.Escape && preview.CancelSheetTool()) return true;
         if (!Busy && composition!=null && (keyData==Keys.F8 || keyData==(Keys.Shift | Keys.F8)))
         {
             MoveToIssue(keyData.HasFlag(Keys.Shift));
             return true;
         }
-        if (InReports && !Busy && (keyData==Keys.Escape && !editFolder || keyData==(Keys.Control | Keys.F)))
+        if (InReports && !Busy && (keyData==Keys.Escape || keyData==(Keys.Control | Keys.F)))
         {
+            if (keyData==Keys.Escape && reportView?.ActiveControl is ComboBox { DroppedDown:true })
+                return base.ProcessCmdKey(ref msg,keyData);
             SwitchReport(ReportTab.Details);
             if (keyData==Keys.Escape) return true;
         }
@@ -187,7 +190,6 @@ internal sealed partial class AssemblyPage : TabPage
             return true;
         }
         if (keyData == Keys.Escape && expandedPreview) { preview.ToggleExpand(); return true; }
-        if (keyData == Keys.Escape && editFolder) { editFolder=false; resizeTools(); table.Focus(); return true; }
         if (keyData == Keys.Escape && viewOptions) { viewOptions=false; resizeTools(); table.Focus(); return true; }
         if (keyData == Keys.Escape && EditingParameters) { ChangeParameters(ParameterView.Off); return true; }
         if (keyData == Keys.Escape && search.TextLength > 0 && search.Enabled)
@@ -205,7 +207,7 @@ internal sealed partial class AssemblyPage : TabPage
             onlyIssues.Checked = false;
             return true;
         }
-        if (keyData == (Keys.Control | Keys.O) && open.Enabled) { ChooseDocument(); return true; }
+        if (keyData == (Keys.Control | Keys.O) && !Busy) { ChooseDocument(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
@@ -294,6 +296,7 @@ internal sealed partial class AssemblyPage : TabPage
         ConfigureColumnActions();
         table.CopyFailed += problem => Message(problem, true);
         table.OpenModelRequested += node => OpenInKompas(node);
+        table.DetailsRequested += () => ShowDetail();
         // SelectionChanged can still expose the previous CurrentRow.
         table.CurrentCellChanged += (_, _) => { if (!filling) ShowDetail(false); };
         table.CellClick += (_, e) =>
@@ -424,19 +427,26 @@ internal sealed partial class AssemblyPage : TabPage
         var tree=composition?.Complete;
         if (Busy || closeAfter || tree==null) return;
         if (!FromDisk && !ContentDialog.Ask(this,"Прочитать сохранённую версию?",
-            tree.SavedVersionNotice(),"Прочитать с диска")) return;
+            "Модель откроется отдельно в КОМПАСе. Несохранённые правки останутся в исходном окне."+
+            (tree.StandalonePart ? " Проверьте исполнение перед выгрузкой." :
+                " Выбор позиций и замен потребуется повторить. Проверьте исполнение, состав и количество до выгрузки."),
+            "Прочитать с диска",SourceSubject(tree,"Сохранённая версия"),tree.SavedVersionNotice())) return;
         LoadSavedVersion(tree);
     }
 
-    private void LoadSavedVersion(AssemblyComposition tree)
+    private void LoadSavedVersion(AssemblyComposition tree) => ReadFileFromDisk(tree.Product.FileName);
+
+    private void ReadFileFromDisk(string path)
     {
         if (!ConfirmLayoutChanges("Чтение сохранённой версии")) return;
         Run("Чтение сохранённой модели в отдельном КОМПАСе…",
-            token=>preview.Worker.ReadSaved(tree.Product.FileName,token),data=>
+            token=>preview.Worker.ReadSaved(path,token),data=>
             {
                 searchFolder=null;
                 Display(data);
-                Message("Сохранённая версия · проверьте состав перед выгрузкой. Для возврата откройте меню «С диска».");
+                Message(data.LocalizedReferences > 0
+                    ? "Исходные файлы не изменены. Проверьте состав перед выгрузкой."
+                    : "Сохранённая версия · проверьте состав перед выгрузкой. Для возврата откройте меню «С диска».");
             },"Чтение сохранённой версии отменено.");
     }
 
@@ -446,24 +456,64 @@ internal sealed partial class AssemblyPage : TabPage
         if (Busy || !ConfirmLayoutChanges("Возврат к открытому документу")) return false;
         // The STA closes its own copy before the next live read. The UI must
         // never keep a disk snapshot attached to the interactive editor.
-        preview.Worker.Post(preview.Worker.LeaveSaved);
+        var worker = preview.Worker;
         Display(null);
+        string stage = AssemblyWorker.QueuedCloseStage + "…";
+        Message(stage);
+        var pulse = new System.Windows.Forms.Timer { Interval = 250 };
+        pulse.Tick += (_, _) =>
+        {
+            if (IsDisposed || Disposing || Busy || !worker.Closing || status.Text != stage)
+            {
+                pulse.Dispose();
+                return;
+            }
+            if (worker.ClosingText(System.Diagnostics.Stopwatch.GetTimestamp()) is string text && stage != text)
+                Message(stage = text);
+        };
+        pulse.Start();
+        worker.QueueClose(worker.LeaveSaved, () => Post(() =>
+        {
+            pulse.Dispose();
+            // A read posted immediately after LeaveSaved owns the progress meter
+            // and will consume any warning after it has installed its new table.
+            if (!IsDisposed && !Busy && !ReportShutdownWarning(includeStatus: false) &&
+                composition == null && status.Text == stage)
+            {
+                Message("Сохранённая версия закрыта.");
+            }
+        }));
         return true;
     }
 
-    private void ChooseDocument()
+    private bool ReportShutdownWarning(bool includeStatus)
     {
-        if (Busy) return;
+        if (preview.Worker.TakeShutdownWarning() is not string warning) return false;
+        log.Add(warning);
+        string prior = includeStatus ? status.Text : "";
+        status.ForeColor = Warning;
+        SetLiveText(status, prior.Length == 0 ? warning : warning + " " + prior, true);
+        return true;
+    }
+
+    private void ChooseDocument() => ChooseModelFile(false);
+    private void ChooseSavedDocument() => ChooseModelFile(true);
+
+    private void ChooseModelFile(bool fromDisk)
+    {
+        if (Busy || closeAfter) return;
         using var picker = new OpenFileDialog
         {
-            Title = "Открыть документ в КОМПАС-3D",
+            Title = fromDisk ? "Прочитать с диска в отдельном КОМПАСе" : "Открыть документ в КОМПАС-3D",
             Filter = "Сборки и детали КОМПАС-3D (*.a3d, *.m3d)|*.a3d;*.m3d|Сборки (*.a3d)|*.a3d|Детали (*.m3d)|*.m3d",
             CheckFileExists = true, Multiselect = false, RestoreDirectory = true,
             AutoUpgradeEnabled = true
         };
         if (composition != null && File.Exists(composition.Product.FileName))
             picker.InitialDirectory = Path.GetDirectoryName(composition.Product.FileName);
-        if (picker.ShowDialog(this) == DialogResult.OK) OpenDocument(picker.FileName);
+        if (picker.ShowDialog(this) != DialogResult.OK || Busy || closeAfter) return;
+        if (fromDisk) ReadFileFromDisk(picker.FileName);
+        else OpenDocument(picker.FileName);
     }
 
     internal void OpenDocument(string file)
@@ -559,14 +609,12 @@ internal sealed partial class AssemblyPage : TabPage
         UpdateSourceTitle();
         if (data != null)
         {
-            if (productKey != data.Product.Key || string.IsNullOrWhiteSpace(folder.Text))
+            if (productKey != data.Product.Key || string.IsNullOrWhiteSpace(ExportFolder))
             {
                 productKey = data.Product.Key;
                 string parent = File.Exists(data.Product.FileName) ? Path.GetDirectoryName(data.Product.FileName)! :
                     Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-                folder.Text = ExportFiles.ProductFolder(parent, data.Product);
-                folder.Select(folder.TextLength, 0);
-                folder.ScrollToCaret();
+                SetDestination(ExportFiles.ProductFolder(parent,data.Product));
             }
         }
         RebuildRows(data);
@@ -755,6 +803,7 @@ internal sealed partial class AssemblyPage : TabPage
             }
         }
         // Searching opens only the paths to matches, without changing collapsed branches.
+        hasBranches=false;
         int hiddenBelow = int.MaxValue;
         var changed = new List<(DataGridViewRow Row, bool Visible)>();
         foreach (DataGridViewRow row in table.Rows)
@@ -771,6 +820,7 @@ internal sealed partial class AssemblyPage : TabPage
             if (Summary) continue;
             if (show) hiddenBelow = collapsed.Contains(node) ? node.Depth : int.MaxValue;
             if (node.Children.Count == 0) continue;
+            if (node.Depth>0) hasBranches=true;
             var cell = row.Cells["name"];
             string text = (filtering ? "" : collapsed.Contains(node) ? "▶  " : "▼  ") + node.Item.DisplayName;
             if (!Equals(cell.Value, text)) cell.Value = text;
@@ -890,13 +940,21 @@ internal sealed partial class AssemblyPage : TabPage
         hints.SetToolTip(positionInfo, information);
         if (!dialog) return;
         string message = item.Description + "\r\n\r\n" + string.Join("\r\n", text.Distinct());
-        if (Busy || node.ModelOwner.Item.MissingLink)
-            ContentDialog.Inform(this, "Сведения о позиции", message);
-        else
-        {
-            using var info = new ContentDialog("Сведения о позиции", message, "Открыть в КОМПАСе", closeText: "Закрыть");
-            if (info.ShowDialog(this) == DialogResult.OK) OpenInKompas(node);
-        }
+        bool canOpen=!Busy && !node.ModelOwner.Item.MissingLink;
+        string? action=canOpen ? "Открыть в КОМПАСе" : null;
+        using var info=issues is { Length: >0 }
+            ? new ContentDialog("Проверка позиции",DialogProblem.Brief(issues[0].Description)+
+                (item.MissingLink ? "\r\nВыберите «Сборка → Восстановить связи…»." : ""),
+                action,closeText:"Закрыть",kind:issues[0].Level switch
+                {
+                    IssueLevel.Error=>NoticeKind.Error,
+                    IssueLevel.Warning=>NoticeKind.Warning,
+                    _=>NoticeKind.Information
+                },details:message,subject:new DialogSubject(item.Description,
+                    item.TypeName+" · Замечаний "+issues.Length,
+                    item.Kind is ComponentKind.Assembly or ComponentKind.Product ? Symbol.Assembly : Symbol.Drawing))
+            : new ContentDialog("Сведения о позиции",message,action,closeText:"Закрыть",kind:NoticeKind.Information);
+        if (info.ShowDialog(this)==DialogResult.OK && canOpen) OpenInKompas(node);
     }
 
     internal void ShowViewSaveError(string reason) =>
@@ -906,41 +964,19 @@ internal sealed partial class AssemblyPage : TabPage
     {
         status.ForeColor = error ? Error : Muted;
         SetLiveText(status, text, error);
-        activity.Report(text);
+        ActiveMeter.Report(text);
     }
 
     // Counts come from the worker, not from parsing localized status messages.
     private void InspectProgress(string stage,string part,int completed,int total) =>
         Post(() =>
         {
-            if (!Busy || activity.Cancelling) return;
+            if (!Busy || ActiveMeter.Cancelling) return;
             if (InReports && reportView==null) reportHint.SetStep(1);
             string description=stage+" · "+part;
             SetLiveText(status,$"{stage} · {completed+1} из {total} · {part}");
-            activity.Report(description,completed,total,stage);
+            ActiveMeter.Report(description,completed,total,stage);
         });
-
-    private string? OutputFolder()
-    {
-        if (composition==null || string.IsNullOrWhiteSpace(folder.Text)) return null;
-        try { return ExportFiles.ProductFolder(Path.GetFullPath(folder.Text.Trim()),composition.Product); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { return null; }
-    }
-
-    private void UpdateOpenFolder() => openFolder.Enabled = !Busy && Directory.Exists(OutputFolder());
-
-    private void OpenOutputFolder()
-    {
-        var path=OutputFolder();
-        if (Busy || path==null || !Directory.Exists(path))
-        {
-            UpdateOpenFolder();
-            Message("Папка выгрузки ещё не создана.",true);
-            return;
-        }
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute=true, Verb="open" })?.Dispose(); }
-        catch (Exception ex) { Message("Не удалось открыть папку. "+ex.Message,true); }
-    }
 
     internal static (string Title, ExportOptions Options)[] PartDxfModes(ComponentRow part)
     {
@@ -956,7 +992,7 @@ internal sealed partial class AssemblyPage : TabPage
 
     private void ExportPart()
     {
-        (ExportTargets.Target Target, ExportOptions Options)? Choose(ComponentRow part)
+        (string Path,ExportOptions Options)? Pick(ComponentRow part)
         {
             if (closeAfter || operation!.IsCancellationRequested) return null;
             var modes = PartDxfModes(part);
@@ -969,85 +1005,71 @@ internal sealed partial class AssemblyPage : TabPage
             if (picker.ShowDialog(this) != DialogResult.OK) return null;
             if (!picker.FileName.EndsWith(".dxf", StringComparison.OrdinalIgnoreCase))
                 throw new UserInputException("Укажите имя с расширением .dxf.");
-            var target = new ExportTargets.Target(Path.ChangeExtension(picker.FileName,null),
-                new List<string>{".dxf"},checkExisting:true);
-            if (target.Previous.Count != 0 && !ContentDialog.Ask(this,"Заменить DXF?",picker.FileName,"Заменить"))
-                return null;
-            return (target,modes[picker.FilterIndex-1].Options);
+            return (picker.FileName,modes[picker.FilterIndex-1].Options);
         }
-        Run("Выгрузка открытой детали…", token => preview.Worker.Connect(refresh:true).ExportActivePart(token,
-            part => ((ExportTargets.Target,ExportOptions)?)Invoke(new Func<ComponentRow,(ExportTargets.Target,ExportOptions)?>(Choose),part)),
+        Run("Выгрузка открытой детали…", token => preview.Worker.Connect(refresh:true).ExportActivePart(token,part =>
+        {
+            var picked=((string Path,ExportOptions Options)?)Invoke(new Func<ComponentRow,(string,ExportOptions)?>(Pick),part);
+            if (picked is not { } file) return null;
+            var target=new ExportTargets.Target(Path.ChangeExtension(file.Path,null),new List<string>{".dxf"},
+                checkExisting:true,deferRead:true);
+            target.ReadExisting(token);
+            if (target.Previous.Count!=0 && !(bool)Invoke(new Func<bool>(()=>
+                !closeAfter && !token.IsCancellationRequested && ContentDialog.Ask(this,"Заменить DXF?",
+                    "Существующий файл будет заменён новой выгрузкой.","Заменить",DialogSubject.File(file.Path),file.Path))))
+                return null;
+            return (target,file.Options);
+        }),
             result =>
             {
                 if (result == null) { Message("Выгрузка отменена."); return; }
                 bool failed = result.Errors.Count != 0;
                 Message(failed ? "Ошибка выгрузки DXF" : "DXF сохранён · "+result.Files.Single(),failed);
-                if (!closeAfter) ContentDialog.Inform(this,failed ? "Ошибка выгрузки DXF" : "DXF из детали",result.Details);
+                if (closeAfter) return;
+                if (failed) ContentDialog.Fail(this,"Не удалось выгрузить DXF",DialogProblem.Brief(result.Errors[0]),result.Details);
+                else ContentDialog.Inform(this,"DXF из детали",result.Details);
             },keepTable:true);
     }
 
-    private void ChooseFolder()
-    {
-        var product = composition?.Product;
-        if (product == null) return;
-        try
-        {
-            string current = folder.Text.Trim();
-            string initial = Directory.Exists(current) ? current : Path.GetDirectoryName(current) ?? "";
-            var parent = FolderPicker.Show(this, initial, ExportFiles.Stem(product));
-            if (parent == null) return;
-            folder.Text = ExportFiles.ProductFolder(parent, product);
-            folder.Select(folder.TextLength, 0);
-            folder.ScrollToCaret();
-        }
-        catch (Exception ex) { Message("Не удалось выбрать папку. " + ex.Message, true); }
-    }
-
-    private void Export(bool all, HashSet<ComponentRow>? changed = null, bool compared = false)
+    private void Export(bool all, HashSet<ComponentRow>? changed = null, bool compared = false,ExportDialog? dialog=null)
     {
         var data = composition;
         if (data == null || Busy) return;
         table.EndEdit();
-        var choices = data.Rows.Where(row => (changed?.Contains(row) ?? (all || selected.Contains(row))) && (row.CanDxf || row.CanIges))
+        var choices = dialog?.Scope.Choices ?? data.Rows.Where(row => (changed?.Contains(row) ?? (all || selected.Contains(row))) && (row.CanDxf || row.CanIges))
             .Select(row => new ExportChoice(row, true, true, OptionsFor(row))).ToArray();
-        if (choices.Length == 0 || Target(data) is not string target) return;
-        ExportTargets targets;
-        try
+        if (choices.Length==0) return;
+        Control owner=dialog ?? (Control)this;
+        if (Target(data) is not string target)
         {
-            if (all && !compared && production.Versions && AssemblyVersion.Latest(target) is string prior)
-            {
-                VersionAction(false, prior);
-                return;
-            }
-            targets = new ExportTargets(choices,target,production,keepBoth:false);
-            if (targets.Existing.Count!=0)
-            {
-                using var ask = ProductionDialog.ExistingFiles(target, targets.Existing);
-                var answer=ask.ShowDialog(this);
-                if (answer==DialogResult.OK) targets=new ExportTargets(choices,target,production,keepBoth:true);
-                else if (answer!=DialogResult.Yes) return;
-            }
+            if(dialog!=null) ContentDialog.Fail(owner,"Не удалось начать выгрузку",status.Text);
+            return;
         }
-        catch (Exception ex) { Message(ex.Message, true); return; }
-        log.Clear();
-        review.Clear();
-        verified.Clear();
-        if (onlyIssues.Checked) onlyIssues.Checked = false;
-        else if (issueFilter is IssueLevel level) ToggleIssueFilter(level);
-        ClearIssues();
-        results.Clear();
-        foreach (var choice in choices)
-            if (choice.Row.Warning.Length > 0) notices.Add((choice.Row, ProductionItem.ModelNotice(choice.Row,choice.Row.Warning)));
-        if (all)
+        bool started=false;
+        void StartResults()
         {
-            foreach (var skipped in data.Rows.Where(r => r.IsItem && (r.Spec.Sheet || r.Spec.Pipe) &&
-                         !r.CanDxf && !r.CanIges))
+            started=true;
+            log.Clear();
+            review.Clear();
+            verified.Clear();
+            if (onlyIssues.Checked) onlyIssues.Checked = false;
+            else if (issueFilter is IssueLevel level) ToggleIssueFilter(level);
+            ClearIssues();
+            results.Clear();
+            foreach (var choice in choices)
+                if (choice.Row.Warning.Length > 0) notices.Add((choice.Row, ProductionItem.ModelNotice(choice.Row,choice.Row.Warning)));
+            if (all)
             {
-                notices.Add((skipped, new ReviewIssue(skipped.Status)));
-                log.Add("Пропущено · " + skipped.Description + " · " + skipped.Status);
+                foreach (var skipped in data.Rows.Where(r => r.IsItem && (r.Spec.Sheet || r.Spec.Pipe) &&
+                             !r.CanDxf && !r.CanIges))
+                {
+                    notices.Add((skipped, new ReviewIssue(skipped.Status)));
+                    log.Add("Пропущено · " + skipped.Description + " · " + skipped.Status);
+                }
             }
+            RefreshChecks();
         }
-        RefreshChecks();
+        int missed=0;
         void Progress(int index, ExportResult result)
         {
             var component = choices[index].Row;
@@ -1061,25 +1083,44 @@ internal sealed partial class AssemblyPage : TabPage
             string warning = component.Warning.Length > 0 ? "\r\nВнимание! " + component.Warning : "";
             log.Add(component.Description + " · " + component.Quantity + " шт." + auto + warning + "\r\n" + result.Details);
             SetLiveText(status, $"Выгрузка файлов · {index + 1} из {choices.Length} · {component.Description}");
-            activity.Report("Выгрузка файлов · "+component.Description,index+1,choices.Length);
+            ActiveMeter.Report("Выгрузка файлов · "+component.Description,index+1,choices.Length);
         }
         var settings = CurrentOptions(data);
         var order = production.ForOrder(!all, Volume);
         order.Corrections=corrections.ToArray();
-        bool track = production.Versions && (all || changed != null);
-        Run("Проверка состава перед выгрузкой…", token =>
+        dialog?.BeginExport();
+        Run("Проверяем имена файлов…", token =>
         {
+            using var history=new ExportHistory(recoveryRoot);
+            var targets=new ExportTargets(choices,target,order,false,true,token,history);
+            token.ThrowIfCancellationRequested();
+            if (targets.Existing.Count!=0 || targets.Preserved.Count!=0)
+            {
+                var answer=(DialogResult)Invoke(new Func<DialogResult>(()=>
+                {
+                    if(closeAfter || token.IsCancellationRequested) return DialogResult.Cancel;
+                    using var ask=ProductionDialog.ConfirmExport(target,targets);
+                    return ask.ShowDialog(owner);
+                }));
+                token.ThrowIfCancellationRequested();
+                if(answer==DialogResult.OK && targets.Existing.Count!=0)
+                    targets=new ExportTargets(choices,target,order,true,false,token,history);
+                else if(answer!=DialogResult.Yes && answer!=DialogResult.OK) throw new OperationCanceledException();
+            }
+            token.ThrowIfCancellationRequested();
+            Invoke(new Action(StartResults));
+            Post(()=>Message("Проверка состава перед выгрузкой…"));
             var session = preview.Worker.Connect();
             int index = 0, files = 0;
             bool ok = true;
             void Status(string value) => Post(() => Message(value));
             bool KeepThreads(ExportChoice choice,string reason) => (bool)Invoke(new Func<bool>(() =>
-                !closeAfter && !token.IsCancellationRequested && ContentDialog.Ask(this,
-                    "Сохранить резьбу в IGES?", choice.Row.Description +
-                    "\r\n\r\n"+reason+" Файл не создан. " +
+                !closeAfter && !token.IsCancellationRequested && ContentDialog.Ask(owner,
+                    "Сохранить резьбу в IGES?",reason+" Файл не создан. " +
                     "Повторить выгрузку этой детали с сохранением резьбы? " +
                     (choice.Options.HasFlag(ExportOptions.RemoveChamfers) ? "Удаление фасок останется включённым. " : "") +
-                    "При отмене деталь будет пропущена.", "Повторить с резьбой")));
+                    "При отмене деталь будет пропущена.", "Повторить с резьбой",
+                    new DialogSubject(choice.Row.Description,"Деталь · IGES",Symbol.Pipe))));
             var flats = new Dictionary<ComponentRow,ExportResult>();
             session.Export(data, choices, target, token, (choice, result) =>
             {
@@ -1111,12 +1152,12 @@ internal sealed partial class AssemblyPage : TabPage
             }, order, KeepThreads, targets);
             var requested = all ? settings : choices.ToDictionary(c => c.Row, c => settings[c.Row]);
             var docs = session.InspectProduct(data, requested, order.Report, true, token, Status, flats, order.Cards,
-                blankReport: order.Pdo || order.BlankReport, prepareVersion: all && track && ok, progress:InspectProgress);
+                blankReport: order.Pdo || order.BlankReport, prepareVersion: all && compared && ok, progress:InspectProgress);
             Status("Расчёт раскроя листов и труб…");
             session.CheckOutputSources(data,token,docs.Items);
             docs.WriteDocuments(target, order, token, true, ()=>session.CheckOutputSources(data,token,docs.Items));
             var extra = docs.Output;
-            if (track && ok && extra.Errors.Count == 0)
+            if (compared && ok && extra.Errors.Count == 0)
             {
                 token.ThrowIfCancellationRequested();
                 try
@@ -1136,7 +1177,7 @@ internal sealed partial class AssemblyPage : TabPage
             var notes = result.Plan?.ExportNotes(order, data.StandalonePart) ?? Array.Empty<StockNote>();
             foreach (var note in notes) notices.Add((note.Item.Row,note.Finding));
             var omitted = notes.Where(n => n.Omitted).ToArray();
-            int missed = omitted.Sum(n => n.Item.Row.Quantity);
+            missed = omitted.Sum(n => n.Item.Row.Quantity);
             if (missed == 0 && result.Plan?.Missed > 0) result.extra.StockSummary = "";
             CompleteFiles(result.extra, result.files);
             if (missed > 0 || errors.Count > 0)
@@ -1147,8 +1188,44 @@ internal sealed partial class AssemblyPage : TabPage
                         n.Item.Row.Description + " · " + n.Item.Row.Quantity + " шт. · " + n.Note));
                 string notice = summary + "\r\n\r\n" + string.Join("\r\n", details.Distinct());
                 log.Insert(0, notice);
-                if (!closeAfter && Visible) ContentDialog.Inform(this, "Комплект неполный", notice);
+                if (dialog==null && !closeAfter && Visible && !results.Values.Any(r=>r.Recovery.Count!=0))
+                    ContentDialog.Warn(owner,"Комплект неполный",summary+"\r\nСверьте пропущенные позиции перед изготовлением.",notice);
             }
+        },finished:failure=>
+        {
+            if (!started)
+            {
+                if (failure is OperationCanceledException) Message("Выгрузка отменена. Файлы не менялись.");
+                if (dialog!=null && !dialog.IsDisposed)
+                {
+                    dialog.ResumeSetup();
+                    if (failure!=null && failure is not OperationCanceledException && !closeAfter)
+                        ContentDialog.Fail(dialog,"Не удалось подготовить выгрузку",failure);
+                }
+                return;
+            }
+            // Missing stock affects the cutting plan, not the location of the files already written.
+            if(failure==null && errors.Count==0 && ExportScope.AllWritten(choices,results))
+                RememberReportFolder(data.Product,target,true);
+            var recovery=results.SelectMany(r=>r.Value.Recovery.Select(file=>(r.Key,file))).ToArray();
+            if (failure!=null) log.Insert(0,status.Text);
+            void ShowRecovery()
+            {
+                if (closeAfter || owner.IsDisposed || !owner.Visible) return;
+                using var notice=new ExportRecoveryDialog(recovery);
+                notice.ShowDialog(owner);
+            }
+            if (recovery.Length!=0)
+            {
+                const string warning="Версии файлов могут различаться. Повторите выгрузку в пустую папку.";
+                log.Insert(0,warning);
+                Message(warning,true);
+            }
+            // A sheet layout may create additional DXFs. Only part files belong to the two counters.
+            if (dialog!=null && !dialog.IsDisposed)
+                dialog.FinishExport(results.Values.SelectMany(r=>r.Files),results.Count,errors.Count,failure,status.Text,missed,
+                    recovery.Length==0 ? null : ShowRecovery);
+            if (recovery.Length!=0) ShowRecovery();
         });
     }
 
@@ -1156,8 +1233,8 @@ internal sealed partial class AssemblyPage : TabPage
     {
         bool ready = !Busy && composition != null;
         sourcePicker.Enabled = sourceAction.Enabled = !Busy;
-        inspect.Enabled = productionMenu.Enabled = reportsMenu.Enabled = onlyIssues.Enabled = ready;
-        view.Enabled = open.Enabled = refresh.Enabled = !Busy;
+        open.Enabled = inspect.Enabled = productionMenu.Enabled = reportsMenu.Enabled = onlyIssues.Enabled = ready;
+        view.Enabled = refresh.Enabled = !Busy;
         units.Enabled = ready && composition!.Rows.Any(r => r.Section == SpecificationSection.Materials);
         parameters.Enabled = markMenu.Enabled = search.Enabled = resetSearch.Enabled = ready;
         viewMenu.Enabled = showPreview.Enabled = detailed.Enabled = !Busy;
@@ -1166,13 +1243,10 @@ internal sealed partial class AssemblyPage : TabPage
         backToProduct.Enabled = !Busy;
         preview.WaitingForAssembly = inspectingModel;
         preview.Paused = Busy || closeAfter || afterMeasurement != null || inspectingModel || InReports;
-        folder.Enabled = browse.Enabled = !Busy && composition != null;
-        UpdateOpenFolder();
         table.Enabled = ready;
-        report.Enabled = !Busy && log.Count > 0;
         resizeTools();
-        exportAll.Enabled = Busy || composition?.Rows.Any(r => r.CanDxf || r.CanIges) == true;
-        export.Enabled = !Busy && selected.Count > 0;
+        if (actions != null && (Busy || !actions.AnchorButton.Visible)) actions.Close();
+        if (CanAnalyze) CompositionAvailable?.Invoke();
     }
 
     private void Post(Action action)
@@ -1237,7 +1311,7 @@ internal sealed partial class AssemblyPage : TabPage
         int completed=0;
         var measurementTime = System.Diagnostics.Stopwatch.StartNew();
         int failed = 0;
-        var observer = new CadActivity();
+        var observer = new CadActivity { Worker=preview.Worker };
         dimensionsProgress.Start("Габариты",pending.Length,observer);
         try
         {
@@ -1306,15 +1380,15 @@ internal sealed partial class AssemblyPage : TabPage
     }
 
     private void Run<T>(string message, Func<CancellationToken, T> work, Action<T> show,
-        string cancelled = "Остановлено. Готовые файлы оставлены в папке.", Action? after=null, bool keepTable=false)
+        string cancelled = "Остановлено. Готовые файлы оставлены в папке.", Action? after=null, bool keepTable=false,Action<Exception?>? finished=null)
     {
         var watch=System.Diagnostics.Stopwatch.StartNew();
         SessionDiagnostics.Note("Начало · " + message.TrimEnd('…'));
         measuring?.Cancel();
         dimensionsProgress.Stop();
         var request = operation = new CancellationTokenSource();
-        var observer = new CadActivity();
-        activity.Start(message, observer: observer);
+        var observer = new CadActivity { Worker=preview.Worker };
+        ActiveMeter.Start(message, observer: observer);
         SetBusyState();
         Message(message);
         void Finish(Action display,Exception? failure=null)
@@ -1326,7 +1400,7 @@ internal sealed partial class AssemblyPage : TabPage
             {
                 RecordOperation(message,watch.Elapsed,failure);
                 SessionDiagnostics.Finish(message,watch.Elapsed,failure);
-                activity.Stop();
+                ActiveMeter.Stop();
                 operation = null;
                 request.Dispose();
                 SetBusyState();
@@ -1338,6 +1412,8 @@ internal sealed partial class AssemblyPage : TabPage
                     FitColumns("size", "result");
                     if (sortBy == "result") SortTree();
                 }
+                ReportShutdownWarning(includeStatus: true);
+                finished?.Invoke(failure);
                 if (closeAfter && !Measuring) FindForm()?.Close();
                 else MeasureMissingSheets();
                 if (after!=null && !closeAfter && failure is not OperationCanceledException)

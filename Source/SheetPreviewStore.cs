@@ -5,6 +5,7 @@ using System.Linq;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace KompasDrawingTools;
 
@@ -17,6 +18,14 @@ internal sealed class SheetPreviewStore
     private const int MaxRecord = 16 * 1024 * 1024;
     private readonly string folder;
     private readonly long capacity;
+    // A second window may have used the space reserved on the previous
+    // pass. Invalidate on a writer switch or an external directory change.
+    private static long revision;
+    private long observed,remaining;
+    private DateTime modified;
+    private int writesSinceScan;
+    internal int Scans { get; private set; }
+
     internal SheetPreviewStore(string folder, long capacity = Capacity)
         => (this.folder, this.capacity) = (folder, capacity);
 
@@ -27,7 +36,8 @@ internal sealed class SheetPreviewStore
             !string.Equals(Path.GetExtension(row.FileName), ".m3d", StringComparison.OrdinalIgnoreCase)) return null;
         var id = string.Join("\0", typeof(SheetPreviewStore).Module.ModuleVersionId, row.SourceDigest,
             row.Key, row.FileTime.Ticks, row.Stamp, row.ExportMarking, row.NoDrawing, row.Unfold,
-            row.ModelThickness?.ToString("R", CultureInfo.InvariantCulture), row.RolledShell);
+            row.ModelThickness?.ToString("R", CultureInfo.InvariantCulture), row.RolledShell,
+            row.Amount.M3?.ToString("R", CultureInfo.InvariantCulture));
         using var sha = SHA256.Create();
         var key = sha.ComputeHash(Encoding.UTF8.GetBytes(id));
         return (Path.Combine(folder, BitConverter.ToString(key).Replace("-", "") + ".kdtflat"), key);
@@ -92,25 +102,67 @@ internal sealed class SheetPreviewStore
             if (buffer.Length > MaxRecord) return;
             var bytes = ProtectedData.Protect(buffer.ToArray(), address.Key, DataProtectionScope.CurrentUser);
             if (bytes.Length > MaxRecord || bytes.Length > capacity) return;
-            var dir = Directory.CreateDirectory(folder);
-            string temp = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
-            try
-            {
-                File.WriteAllBytes(temp, bytes);
-                if (File.Exists(address.File)) File.Replace(temp, address.File, null);
-                else File.Move(temp, address.File);
-            }
-            finally { if (File.Exists(temp)) File.Delete(temp); }
-
-            long size = 0;
-            foreach (var entry in dir.EnumerateFiles("*.kdtflat").Where(f => f.Name.Length == 72 &&
-                f.Name.Take(64).All(Uri.IsHexDigit)).OrderByDescending(f => f.LastWriteTimeUtc))
-            {
-                size += entry.Length;
-                if (size > capacity) entry.Delete();
-            }
+            // A cache miss is harmless. Never queue production behind a
+            // concurrent cache writer. The OS releases an abandoned lock.
+            using var writer=new Mutex(false,@"Local\KompasDrawingTools.SheetPreview.v1");
+            bool abandoned=false;
+            try { if (!writer.WaitOne(0)) return; }
+            catch (AbandonedMutexException) { abandoned=true; }
+            try { Store(address.File,bytes,abandoned); }
+            finally { writer.ReleaseMutex(); }
         }
-        catch (Exception ex) when (Unavailable(ex)) { /* Preview caching is optional. */ }
+        catch (Exception ex) when (Unavailable(ex) || ex is WaitHandleCannotBeOpenedException)
+        { /* Preview caching is optional. */ }
+    }
+
+    private void Store(string file,byte[] bytes,bool abandoned)
+    {
+        var dir=Directory.CreateDirectory(folder);
+        if ((dir.Attributes&FileAttributes.ReparsePoint)!=0) return;
+        long update=Interlocked.Increment(ref revision);
+        bool same=!abandoned && observed==update-1 && dir.LastWriteTimeUtc==modified;
+        string temp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
+        try
+        {
+            File.WriteAllBytes(temp,bytes);
+            if (File.Exists(file))
+            {
+                if ((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0) return;
+                File.Replace(temp,file,null);
+            }
+            else File.Move(temp,file);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+
+        // Count even a rewrite as a new record. Reconcile periodically,
+        // and leave headroom so a full cache does not sort on every write.
+        if (same && remaining>=bytes.Length && ++writesSinceScan<64)
+            remaining-=bytes.Length;
+        else
+        {
+            ++Scans;
+            var entries=dir.EnumerateFiles("*.kdtflat").Where(f => f.Name.Length==72 &&
+                f.Name.Take(64).All(Uri.IsHexDigit) && (f.Attributes&FileAttributes.ReparsePoint)==0).ToArray();
+            long used=entries.Sum(f=>f.Length);
+            if (used>capacity)
+            {
+                long target=Math.Max(bytes.Length,capacity-capacity/10);
+                string latest=Path.GetFullPath(file);
+                foreach (var entry in entries.OrderBy(f=>f.LastWriteTimeUtc))
+                {
+                    if (string.Equals(entry.FullName,latest,StringComparison.OrdinalIgnoreCase)) continue;
+                    long size=entry.Length;
+                    entry.Delete();
+                    used-=size;
+                    if (used<=target) break;
+                }
+            }
+            remaining=capacity-used;
+            writesSinceScan=0;
+        }
+        dir.Refresh();
+        modified=dir.LastWriteTimeUtc;
+        observed=update;
     }
 
     private static void WriteVector(BinaryWriter output, Vector3 p)
@@ -158,6 +210,7 @@ internal sealed class SheetPreviewStore
                 // Chamfers are the only thin geometry allowed in this display-only cache.
                 case ("LINE", CuttingDxf.Thin, 4): flat.Line(p[0],p[1],p[2],p[3],chamfer:true); break;
                 case ("ARC", CuttingDxf.Thin, 5): flat.Arc(p[0],p[1],p[2],p[3],p[4],false,chamfer:true); break;
+                case ("CIRCLE", CuttingDxf.Thin, 3): flat.Circle(p[0],p[1],p[2],chamfer:true); break;
                 case ("CIRCLE", CuttingDxf.Cut, 3): flat.Circle(p[0],p[1],p[2]); break;
                 case ("ARC", CuttingDxf.Cut, 5): flat.Arc(p[0],p[1],p[2],p[3],p[4],false); break;
                 case ("SPLINE", CuttingDxf.Cut, _): flat.Spline(p,weights,knots,ellipseArea:area==0 ? null : area); break;

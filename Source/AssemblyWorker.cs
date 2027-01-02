@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,22 +12,82 @@ namespace KompasDrawingTools;
 // Neither a raw COM pointer nor a live document crosses the thread boundary.
 internal sealed class AssemblyWorker : IDisposable
 {
+    [ThreadStatic] private static AssemblyWorker? current;
     private readonly BlockingCollection<Action> commands = new();
     private Thread? thread;
     private KompasAssembly? session, saved;
     private bool disposed;
+    private readonly string threadName;
+    private readonly bool drainOnExit;
+    private int closing;
+    private long closeStarted;
+    private volatile bool waitingForExit;
+    private readonly List<string> shutdownWarnings = new();
+    internal bool Closing => Volatile.Read(ref closing)!=0;
+    internal const string ClosingStage="Закрытие отдельного КОМПАСа";
+    internal const string QueuedCloseStage="Ожидание закрытия отдельного КОМПАСа";
+    internal const string ProcessExitStage="Ожидание выхода КОМПАСа";
+    internal AssemblyWorker() : this("КОМПАС — состав изделия") { }
+    internal AssemblyWorker(string name, bool drainOnExit = true) =>
+        (threadName, this.drainOnExit) = (name, drainOnExit);
+
+    internal string? ClosingText(long now)
+    {
+        if (!Closing) return null;
+        long started = Volatile.Read(ref closeStarted);
+        if (started == 0) return QueuedCloseStage + "…";
+        long seconds = Math.Max(0, now - started) / Stopwatch.Frequency;
+        if (seconds == 0) return ClosingStage + "…";
+        return (waitingForExit ? ProcessExitStage : ClosingStage) + " · " + seconds + " с";
+    }
+
+    // The owning STA has released the API. The UI needs only the phase,
+    // never the editor handle or any COM objects.
+    internal static void WaitingForProcessExit()
+    {
+        var worker = current;
+        if (worker != null && worker.closeStarted != 0) worker.waitingForExit = true;
+    }
+
+    // A new read can be queued before the previous session has closed. Its
+    // success must not hide an earlier, unconfirmed shutdown.
+    private void RememberShutdownWarning(string text)
+    {
+        lock (shutdownWarnings)
+            if (!shutdownWarnings.Contains(text)) shutdownWarnings.Add(text);
+    }
+
+    internal string? TakeShutdownWarning()
+    {
+        lock (shutdownWarnings)
+        {
+            if (shutdownWarnings.Count == 0) return null;
+            string text = string.Join(" ", shutdownWarnings);
+            shutdownWarnings.Clear();
+            return text;
+        }
+    }
 
     // Posting and shutdown are serialized by the WinForms thread.
-    internal void Post(Action work)
+    internal void Post(Action work) => Post(work, closingSession: false);
+
+    private void Post(Action work, bool closingSession)
     {
         if (disposed) throw new ObjectDisposedException(nameof(AssemblyWorker));
         if (thread == null)
         {
-            thread = new Thread(Dispatch) { Name = "КОМПАС — состав изделия", IsBackground = true };
+            thread = new Thread(Dispatch) { Name = threadName, IsBackground = true };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
         }
-        commands.Add(work);
+        long queued=Stopwatch.GetTimestamp();
+        commands.Add(() =>
+        {
+            long waited=(Stopwatch.GetTimestamp()-queued)*1000/Stopwatch.Frequency;
+            if (closingSession) SessionDiagnostics.Note($"{QueuedCloseStage} · очередь · {waited} мс");
+            else if (waited>=100) SessionDiagnostics.Note($"{threadName} · очередь · {waited} мс");
+            work();
+        });
     }
 
     internal Task<T> InvokeAsync<T>(Func<T> work, [System.Runtime.CompilerServices.CallerMemberName] string stage = "")
@@ -43,6 +105,7 @@ internal sealed class AssemblyWorker : IDisposable
 
     private void Dispatch()
     {
+        current = this;
         try
         {
             foreach (var work in commands.GetConsumingEnumerable()) work();
@@ -52,8 +115,8 @@ internal sealed class AssemblyWorker : IDisposable
             try { saved?.Dispose(); }
             finally
             {
-                session?.Dispose();
-                commands.Dispose();
+                try { session?.Dispose(); }
+                finally { current = null; commands.Dispose(); }
             }
         }
     }
@@ -66,6 +129,71 @@ internal sealed class AssemblyWorker : IDisposable
         saved=next.Session;
         previous?.Dispose();
         return next.Data;
+    }
+
+    // Mark the wait before posting, so an immediate read already explains the
+    // queue. Shutdown and all COM releases stay serialized on the owning STA.
+    internal void QueueClose(Action release, Action? completed = null)
+    {
+        Interlocked.Increment(ref closing);
+        try
+        {
+            Post(() =>
+            {
+                CloseSession(release, queued: true);
+                try { completed?.Invoke(); }
+                catch (InvalidOperationException ex)
+                {
+                    // The form may already have released its handle.
+                    SessionDiagnostics.Note($"Сообщение о закрытии · 0x{ex.HResult:X8}");
+                }
+            }, closingSession: true);
+        }
+        catch { Interlocked.Decrement(ref closing); throw; }
+    }
+
+    // Called at the owner boundary, including constructor failures and cancelled
+    // opens. The worker and the COM references never leave the creating STA.
+    internal static void CloseOwned(Action release, Func<(bool Exited, string Status)> readOutcome)
+    {
+        var worker = current;
+        if (worker == null) { release(); return; }
+        void Close()
+        {
+            release();
+            var result = readOutcome();
+            if (!result.Exited) worker.RememberShutdownWarning(result.Status);
+        }
+        // A queued LeaveSaved operation already owns the visible closing stage.
+        if (worker.closeStarted != 0) Close();
+        else worker.CloseSession(Close);
+    }
+
+    private void CloseSession(Action release,bool queued=false)
+    {
+        if (!queued) Interlocked.Increment(ref closing);
+        Volatile.Write(ref closeStarted, Stopwatch.GetTimestamp());
+        var watch=Stopwatch.StartNew();
+        try
+        {
+            using var scope = SessionDiagnostics.Begin(ClosingStage);
+            release();
+        }
+        catch (Exception ex)
+        {
+            // Preserve the original read/cancellation result and keep the queue alive.
+            // Raw exception messages can include paths to a model.
+            string warning = $"Не удалось подтвердить завершение отдельного КОМПАСа · 0x{ex.HResult:X8}.";
+            RememberShutdownWarning(warning);
+            SessionDiagnostics.Note(warning);
+        }
+        finally
+        {
+            waitingForExit = false;
+            Volatile.Write(ref closeStarted, 0);
+            Interlocked.Decrement(ref closing);
+            SessionDiagnostics.Note($"{ClosingStage} · {watch.ElapsedMilliseconds} мс");
+        }
     }
 
     internal void LeaveSaved()
@@ -125,9 +253,9 @@ internal sealed class AssemblyWorker : IDisposable
         if (thread == null) commands.Dispose();
         else
         {
-            // WinForms can exit before a background STA reaches its finally.
-            // Let the STA drain the queue and close its own session off the UI.
-            thread.IsBackground = false;
+            // An owned session must close on its STA. A passive observer must
+            // never keep the process alive while waiting for a busy editor.
+            if (drainOnExit) thread.IsBackground = false;
             commands.CompleteAdding();
         }
     }

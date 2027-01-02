@@ -186,6 +186,7 @@ internal sealed partial class KompasAssembly
 
     private void ReadOwnerFields(string path,StockFields fields)
     {
+        path = WorkingModel(path);
         using var docs=application.RequireObject("Documents");
         using var existing=docs.GetObject("Item",path);
         using var manager=As(application,"IPropertyMng");

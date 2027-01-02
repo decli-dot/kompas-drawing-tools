@@ -71,7 +71,12 @@ internal sealed partial class KompasAssembly : IDisposable
                 catch (Exception ex) when (ex is COMException or UserInputException) { }
             }
         }
-        catch { legacy?.Dispose(); application.Dispose(); owner?.Dispose(); throw; }
+        catch
+        {
+            try { legacy?.Dispose(); application.Dispose(); }
+            finally { if (owner != null) ClosePrivate(owner, owner.Dispose); }
+            throw;
+        }
     }
 
     internal bool Connected()
@@ -165,7 +170,11 @@ internal sealed partial class KompasAssembly : IDisposable
         var modified = ModifiedFiles(docs, token);
         SessionDiagnostics.Note($"Документов {docs.GetInt("Count")} · с изменениями {modified.Count}");
         using var top = ReadAssemblyRoot(doc, token);
-        var composition = new AssemblyComposition { Reference = doc.GetInt("Reference") };
+        var composition = new AssemblyComposition
+        {
+            Reference = doc.GetInt("Reference"), ReaderPath = savedCopy?.Document,
+            LocalizedReferences = savedCopy?.Count ?? 0
+        };
         using var properties = As(application, "IPropertyMng");
         using var material = Property(properties, doc, 9d);
         using var section = Property(properties, doc, 20d);
@@ -203,7 +212,7 @@ internal sealed partial class KompasAssembly : IDisposable
         return composition;
     }
 
-    private static HashSet<string> ModifiedFiles(ComDispatch docs, CancellationToken token)
+    private HashSet<string> ModifiedFiles(ComDispatch docs, CancellationToken token)
     {
         var modified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int count = docs.GetInt("Count");
@@ -211,7 +220,11 @@ internal sealed partial class KompasAssembly : IDisposable
         {
             token.ThrowIfCancellationRequested();
             using var current = docs.GetObject("Item", i);
-            if (current != null && current.GetBool("Changed")) modified.Add(current.Get<string>("PathName"));
+            if (current != null && current.GetBool("Changed"))
+            {
+                string file = current.Get<string>("PathName");
+                modified.Add(savedCopy?.OriginalIfCopied(file) ?? file);
+            }
         }
         return modified;
     }
@@ -423,6 +436,7 @@ internal sealed partial class KompasAssembly : IDisposable
             throw new AssemblyUnavailableException("Тип модели не совпадает с документом. Завершите редактирование и обновите состав.");
         bool local = parent != null && part.GetBool("IsLocal");
         string source = standalonePath ?? part.Get<string>("FileName");
+        if (savedCopy != null && !local) source = savedCopy.Original(source);
         // On first access KOMPAS can finish computing an M3D's inertia
         // and advance its UpdateStamp. Take the snapshot only afterwards.
         MaterialAmount? initial=standalonePath!=null && !forPackage ? ReadAmount(part) : null;
@@ -455,7 +469,11 @@ internal sealed partial class KompasAssembly : IDisposable
         bool IsLoaded() => loaded ??= part.GetInt("LoadState") == 0;
         bool inspectLocalBodies=false;
         if (standalonePath != null && !modified.HasValue) row.Problem = "Сохраните деталь в КОМПАСе и обновите состав";
-        else if (local) row.Problem = "Локальный компонент";
+        else if (local)
+        {
+            row.Problem = "Локальный компонент";
+            if (detail && row.Section==SpecificationSection.Materials) row.PartiallyLoaded=!IsLoaded();
+        }
         else if (parent != null && !modified.HasValue)
         {
             row.MissingLink=true;
@@ -886,6 +904,7 @@ internal sealed partial class KompasAssembly : IDisposable
         }
         if (bodies.Count>0 && (BendRules.MetalSheet(row) || bodies.Any(BendRules.MetalSheet)))
             ReadRolledShells(part,row,bodies,detail);
+        if (bodies.Count>1) DistinguishBodies(feature,bodies,token);
         if (detail && bodies.Count == 1 && row.Sheet && row.CanDxf && !row.FromSolid && !row.RolledShell)
         {
             // An occurrence may not expose its operations. Keep the choice available
@@ -1024,6 +1043,15 @@ internal sealed partial class KompasAssembly : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        if (owner == null) ReleaseSession();
+        else ClosePrivate(owner, ReleaseSession);
+    }
+
+    private static void ClosePrivate(PrivateKompas process, Action release) =>
+        AssemblyWorker.CloseOwned(release, () => (process.Exited, process.ShutdownStatus));
+
+    private void ReleaseSession()
+    {
         try
         {
             if (savedSource != null) CloseSavedSource();
@@ -1034,7 +1062,11 @@ internal sealed partial class KompasAssembly : IDisposable
         finally
         {
             try { owner?.Dispose(); }
-            finally { AssemblyScratch.RetryCleanup(); }
+            finally
+            {
+                savedCopy?.Release(owner?.Exited == true);
+                AssemblyScratch.RetryCleanup();
+            }
         }
     }
 }

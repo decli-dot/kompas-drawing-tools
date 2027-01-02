@@ -12,42 +12,74 @@ internal static partial class ProductionDialog
 {
     internal static Form Links(string product, ModelLinkSearch search)
     {
-        var form = Window("Восстановить связи с моделями", 862, 487);
+        var form=new Form { StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,ShowInTaskbar=false };
+        Configure(form,"Восстановить связи с моделями",new Size(862,558),new Size(623,535));
+        var body=DialogLayout.Body(40,32,46,0,88,56);
+        body.Padding=new Padding(20,10,20,6);
         var owners = search.Links.Select(l => l.Owner).Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(f => string.Equals(f, product, StringComparison.OrdinalIgnoreCase)).ToList();
-        Caption(form, "Потерянные связи", 10, Section, 35);
-        var info = Caption(form, "", 48, Small);
-        var scope = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Сборка со связями" };
+        body.Controls.Add(DialogLayout.Heading("Потерянные связи",Symbol.Link,Blue),0,0);
+        var info=Caption("",Small,Muted);
+        body.Controls.Add(info,0,1);
+        var scope=Choice();
         foreach (var path in owners)
             scope.Items.Add(string.Equals(path, product, StringComparison.OrdinalIgnoreCase) ?
                 "Текущая сборка · " + Path.GetFileName(path) : "Подсборка · " + path);
-        FieldAt(form,scope,22,81,818);
-        var grid = new WorkshopGrid
+        body.Controls.Add(new InputField(scope,"Сборка со связями") { Margin=new Padding(0,0,0,12) },0,2);
+        var grid=DialogLayout.Table(form,"Потерянные связи и найденные модели",wrap:true);
+        grid.ReadOnly=false;
+        grid.SelectionMode=DataGridViewSelectionMode.CellSelect;
+        grid.EditMode=DataGridViewEditMode.EditOnEnter;
+        DialogLayout.Column(grid,"component","Компонент и вхождения",39);
+        grid.Columns[0].ReadOnly=true;
+        grid.Columns.Add(new WorkshopChoiceColumn { HeaderText="Найденный файл",FillWeight=61,
+            FlatStyle=FlatStyle.Flat,SortMode=DataGridViewColumnSortMode.NotSortable });
+        body.Controls.Add(grid,0,3);
+
+        var paths=Grid(2,2);
+        paths.BackColor=Subtle;
+        paths.Margin=new Padding(0,10,0,4);
+        paths.Padding=new Padding(10,3,10,3);
+        paths.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,114));
+        paths.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        paths.RowStyles.Add(new RowStyle(SizeType.Percent,50));
+        paths.RowStyles.Add(new RowStyle(SizeType.Percent,50));
+        body.Controls.Add(paths,0,4);
+        var tips=new ToolTip { ShowAlways=true,AutoPopDelay=12000 };
+        form.Disposed+=(_,_)=>tips.Dispose();
+        Action<string,string> PathRow(int index)
         {
-            AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
-            BackgroundColor = Surface, GridColor = Border, RowHeadersVisible = false, MultiSelect = false,
-            EditMode = DataGridViewEditMode.EditOnEnter, EnableHeadersVisualStyles = false,
-            AccessibleName = "Потерянные связи и найденные модели",
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
-            DefaultCellStyle = new DataGridViewCellStyle { BackColor = Surface, ForeColor = Ink, Font = Body,
-                SelectionBackColor = Selection, SelectionForeColor = SelectionInk, WrapMode = DataGridViewTriState.True,
-                Padding = new Padding(4, 6, 4, 6) }
-        };
-        grid.SetBounds(22, 124, 818, 155);
-        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Компонент и вхождения", Width = 302,
-            ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
-        grid.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "Найденный файл",
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, FlatStyle = FlatStyle.Flat,
-            SortMode = DataGridViewColumnSortMode.NotSortable });
-        form.Controls.Add(grid);
-        var paths = new TextBox { Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None,
-            Font = Small, BackColor = Surface, ForeColor = Muted, ScrollBars = ScrollBars.Vertical,
-            AccessibleName = "Исходный и новый пути" };
-        paths.SetBounds(22, 288, 818, 85);
-        form.Controls.Add(paths);
-        var hint = Caption(form, "", 378, Small, 48);
+            var title=Caption("",Small,Muted);
+            paths.Controls.Add(title,0,index);
+            var box=new TextBox { BorderStyle=BorderStyle.None,ReadOnly=true,BackColor=Subtle,
+                ForeColor=Ink,Font=Small,Anchor=AnchorStyles.Left|AnchorStyles.Right };
+            paths.Controls.Add(box,1,index);
+            string full="";
+            void Fit()
+            {
+                box.Text=box.Focused ? full : ExportDestination.Compact(full,
+                    value=>TextRenderer.MeasureText(value,box.Font).Width<=box.ClientSize.Width);
+                if (box.Focused) box.SelectAll();
+            }
+            box.SizeChanged+=(_,_)=>Fit();
+            box.GotFocus+=(_,_)=>Fit();
+            box.LostFocus+=(_,_)=>Fit();
+            return (caption,value)=>{
+                title.Text=box.AccessibleName=caption;
+                full=value;
+                box.AccessibleDescription=full;
+                tips.SetToolTip(box,full);
+                Fit();
+            };
+        }
+        var original=PathRow(0);
+        var target=PathRow(1);
+        var hint=Caption("",Small,Muted);
+        body.Controls.Add(hint,0,5);
+        var apply=new CommandButton("Восстановить",style:CommandStyle.Accent) { Enabled=false };
+        DialogLayout.Editor(form,body,apply);
         // Enter in the file selector should not start replacing assembly links.
-        var apply = Actions(form, "Восстановить", 218, result: DialogResult.None, acceptOnEnter: false);
+        form.AcceptButton=null;
         var choices = new Dictionary<LostModel, ModelCandidate>();
         bool loading = false;
         bool Nested() => !string.Equals(owners[scope.SelectedIndex], product, StringComparison.OrdinalIgnoreCase);
@@ -56,11 +88,13 @@ internal static partial class ProductionDialog
             if (loading || scope.SelectedIndex < 0) return;
             if (grid.CurrentRow?.Tag is LostModel link)
             {
-                paths.Text = "Было   " + link.Source + "\r\n" + (choices.TryGetValue(link, out var match)
-                    ? "Новый путь   " + match.Path : "Папка поиска   " + search.Root);
+                original("Исходный путь",link.Source);
+                if (choices.TryGetValue(link,out var match)) target("Новый путь",match.Path);
+                else target("Папка поиска",search.Root);
             }
             apply.Enabled = Nested() || choices.Count != 0;
             apply.Text = Nested() ? "Открыть подсборку" : "Восстановить (" + choices.Count + ")";
+            apply.Parent?.PerformLayout();
         }
         grid.CurrentCellDirtyStateChanged += (_, _) =>
         {
@@ -119,6 +153,6 @@ internal static partial class ProductionDialog
             form.Tag = Nested() ? owners[scope.SelectedIndex] : choices;
             form.DialogResult = DialogResult.OK;
         };
-        return ScaleWindow(form);
+        return form;
     }
 }

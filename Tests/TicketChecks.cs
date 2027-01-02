@@ -48,8 +48,9 @@ internal static partial class Program
             Check(refresh.Enabled && reply.Text == answer && saved.Answer == answer && saved.Number == "KDT-0000" &&
                 saved.Status == state && saved.Description == probe.Description, "UI and encrypted history must agree");
         }
-        WaitForReply("В работе", "Проверка №1");
-        Console.WriteLine("PASS: automatic sync in My Reports.");
+        Check(refresh.Enabled && store.All().Single().Answer.Length == 0,
+            "Opening My Reports keeps the saved answer until the user requests a refresh");
+        Console.WriteLine("PASS: local history only on opening My Reports.");
         Pause("Set E=Выпущено, F=999.0.1 and G=Проверка №2.");
         refresh.PerformClick();
         WaitForReply("Выпущено", "Проверка №2");

@@ -117,6 +117,34 @@ internal sealed class SheetCanvas : Control
             drawings.Add(new Drawing(p));
         }
         Hover(-1);
+        TransferKey(Keys.Home);
+    }
+
+    // Keep the trial transform in millimetres. A tenth of a millimetre can
+    // be much less than one screen pixel at the current scale.
+    internal void TransferKey(Keys keys)
+    {
+        if (!Placing || drag.HasValue) return;
+        bool fine=(keys&Keys.Control)!=0, shift=(keys&Keys.Shift)!=0;
+        double step=fine ? shift ? .1 : 1 : shift ? 100 : 10;
+        switch (keys&Keys.KeyCode)
+        {
+            case Keys.Left: dx-=step; break;
+            case Keys.Right: dx+=step; break;
+            case Keys.Down: dy-=step; break;
+            case Keys.Up: dy+=step; break;
+            case Keys.Home:
+                dx=length/2-Edge-pivot.X;
+                dy=width/2-Edge-pivot.Y;
+                break;
+            case Keys.Enter when keys==Keys.Enter: break;
+            default: return;
+        }
+        dx=Math.Round(dx,1);
+        dy=Math.Round(dy,1);
+        placement=Point.Round(Project(pivot.X+dx,pivot.Y+dy));
+        invalid=MovePart?.Invoke(dx,dy,0,keys==Keys.Enter)==false;
+        Invalidate();
     }
 
     protected override void OnSizeChanged(EventArgs e)

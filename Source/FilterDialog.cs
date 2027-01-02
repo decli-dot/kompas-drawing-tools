@@ -97,7 +97,7 @@ internal sealed class FilterDialog : Form
             remember.Click += (_, _) =>
             {
                 var preset = GetPreset();
-                if (!preset.Filter.Complete) { ContentDialog.Inform(this, "Запомнить фильтры", "Завершите выбор типа изделия и его параметров."); return; }
+                if (!preset.Filter.Complete) { ContentDialog.Warn(this, "Запомнить фильтры", "Завершите выбор типа изделия и его параметров."); return; }
                 try
                 {
                     persist(preset, true);
@@ -106,13 +106,14 @@ internal sealed class FilterDialog : Form
                     ReloadPresets(); saved.SelectedItem = current = preset;
                     Result = preset; DialogResult = DialogResult.OK;
                 }
-                catch (Exception ex) { ContentDialog.Inform(this, "Сохранение фильтров", ex.Message); }
+                catch (Exception ex) { ContentDialog.Fail(this, "Сохранение фильтров", ex); }
             };
             forget.Click += (_, _) =>
             {
                 if (!(saved.SelectedItem is FilterPreset preset)) return;
-                if (!ContentDialog.Ask(this, "Удалить набор?", preset.Label + Environment.NewLine +
-                    "Набор сразу исчезнет из сохранённых фильтров. Шаблоны останутся в каталоге.", "Удалить набор")) return;
+                if (!ContentDialog.Ask(this,"Удалить набор?",
+                    "Набор исчезнет из сохранённых фильтров. Шаблоны останутся в каталоге.","Удалить набор",
+                    new DialogSubject(preset.Label,"Набор фильтров",Symbol.Bookmark))) return;
                 try
                 {
                     persist(preset, false);
@@ -121,7 +122,7 @@ internal sealed class FilterDialog : Form
                     forget.Enabled = false;
                     SetLiveText(status, "Набор удалён. Можно запомнить заново.");
                 }
-                catch (Exception ex) { ContentDialog.Inform(this, "Сохранение фильтров", ex.Message); }
+                catch (Exception ex) { ContentDialog.Fail(this, "Сохранение фильтров", ex); }
             };
         }
         var actions = AdminWindows.Actions(out var accept, out var cancel, editingScope ? "Готово" : "Подобрать");
@@ -137,7 +138,7 @@ internal sealed class FilterDialog : Form
         {
             var preset = GetPreset();
             if (!editingScope && preset.Filter.Product != null && !preset.Filter.Complete)
-            { ContentDialog.Inform(this, "Подбор требований", "Выберите значение в каждом открытом фильтре."); return; }
+            { ContentDialog.Warn(this, "Подбор требований", "Выберите значение в каждом открытом фильтре."); return; }
             Result = preset; DialogResult = DialogResult.OK;
         };
         DpiChanged += (_, _) => BeginInvoke(new Action(() =>
@@ -154,7 +155,14 @@ internal sealed class FilterDialog : Form
     private FilterPreset GetPreset()
     {
         var filter = Read();
-        return new FilterPreset { Filter = filter, Components = filter.Type == ProductFilter.Combined ? components : null, Variant = current.Filter.Title == filter.Title || current.Filter.Includes(filter) ? current.Variant : null };
+        bool same = current.Filter.Title == filter.Title;
+        return new FilterPreset
+        {
+            Filter = filter, Components = filter.Type == ProductFilter.Combined ? components : null,
+            Variant = same || current.Filter.Includes(filter) ? current.Variant : null,
+            VariantFingerprint = same ? current.VariantFingerprint : null,
+            InsertDemand = same ? current.InsertDemand : null
+        };
     }
 
     private ProductFilter Read()

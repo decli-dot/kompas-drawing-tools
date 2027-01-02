@@ -17,9 +17,8 @@ internal sealed partial class MainForm
     private readonly Label filterSummary = Caption("Все шаблоны", Small, Muted);
     private readonly CommandButton rememberFilters = new("Запомнить", style: CommandStyle.Quiet)
         { Icon = Symbol.Bookmark, IconColor = Blue, CompactGlyph = "", AccessibleName = "Запомнить фильтры" };
-    private readonly CommandButton signatures = new("Подписи…") { Icon = Symbol.Pen, IconColor = Blue };
+    private readonly SignatureFields signatures=new();
     private readonly OptionCheck autoRough = new OptionCheck("Общая шероховатость на основе типа изделия", toggle: true);
-    private string?[] signers = new string?[4];
     private string manualParameter = "Ra", manualValue = "6,3";
     private int manualSign;
     private bool loadingPeople;
@@ -27,7 +26,19 @@ internal sealed partial class MainForm
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.F1) { ShowAbout(); return true; }
-        if (keyData == (Keys.Control | Keys.Shift | Keys.D)) { ShowDiagnostics(); return true; }
+        if (keyData == Keys.Escape && notice.View.Visible) { DismissNotice(); return true; }
+        if (keyData == (Keys.Control | Keys.I) && tabs.SelectedTab == drawingPage && shownDrawing != null)
+        {
+            ShowDrawingInfo();
+            return true;
+        }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.D))
+        {
+            if (tabs.SelectedTab is AssemblyPage assembly) assembly.ShowStatus();
+            else if (tabs.SelectedTab is AssemblyPackagePage package) package.ShowStatus();
+            else ShowDiagnostics();
+            return true;
+        }
         if (keyData != (Keys.Control | Keys.Shift | Keys.A)) return base.ProcessCmdKey(ref msg, keyData);
         AdminWindows.Open(this, catalogStore, () => CatalogData.FromLegacy(preferences), false);
         RefreshCatalog();
@@ -36,13 +47,19 @@ internal sealed partial class MainForm
 
     private void LoadCatalog()
     {
-        try { catalog = store.ReadCatalog(catalogStore) ?? CatalogData.FromLegacy(preferences); }
+        try
+        {
+            var latest = store.ReadCatalog(catalogStore);
+            updateSession.SetCatalog(latest);
+            catalog = latest ?? CatalogData.FromLegacy(preferences);
+        }
         catch (Exception ex)
         {
+            updateSession.SourceUnavailable();
             catalog = new CatalogData();
-            preferencesError = "Не удалось открыть каталог ТТ." + Environment.NewLine + ex.Message;
+            preferencesError=("Не удалось открыть каталог ТТ",
+                "Проверьте расположение каталога и доступ к файлу.",catalogStore.FilePath,ex.Message);
         }
-        updateSession.SetSource(catalog.UpdateFolder);
         LoadPeople(preferences.RememberAuthor ? preferences.RememberedDeveloper : null);
     }
 
@@ -53,15 +70,14 @@ internal sealed partial class MainForm
         {
             bool hasPeople = catalog.Developers.Count > 0;
             authorHint.Visible = !hasPeople;
+            authorField.Visible = hasPeople;
             rememberAuthor.Visible = hasPeople;
-            author.Enabled = fillAuthor.Enabled = rememberAuthor.Enabled = signatures.Enabled = hasPeople;
+            author.Enabled = fillAuthor.Enabled = rememberAuthor.Enabled = hasPeople;
             if (!hasPeople) { fillAuthor.Checked = false; rememberAuthor.Checked = false; }
             author.Items.Clear();
             author.Items.AddRange(catalog.Developers.ToArray());
             if (selected != null) author.SelectedItem = selected;
-            for (int i = 0; i < signers.Length; i++)
-                if (signers[i] != null && !catalog.Developers.Contains(signers[i]!)) signers[i] = null;
-            ShowSignerCount();
+            signatures.Bind(catalog.Developers,authorField);
         }
         finally { loadingPeople = false; }
     }
@@ -80,27 +96,28 @@ internal sealed partial class MainForm
         try
         {
             var latest = store.ReadCatalog(catalogStore);
+            updateSession.SetCatalog(latest);
             if ((latest?.Revision ?? "") == catalog.Revision) return true;
             var selected = author.SelectedItem as string;
-            string? variant = SelectedTemplate?.Name;
+            var current = CurrentFilter();
             bool insert = fillDemand.Checked;
             catalog = latest ?? CatalogData.FromLegacy(preferences);
-            updateSession.SetSource(catalog.UpdateFolder);
             LoadPeople(selected);
             if (author.SelectedIndex < 0) fillAuthor.Checked = false;
             if (builderSelection != null) SetBuilder(builderSelection);
-            else SetFilter(new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = variant });
+            else SetFilter(current);
             if (!insert) fillDemand.Checked = false;
             return true;
         }
-        catch (Exception ex) { ShowError("Не удалось обновить каталог ТТ." + Environment.NewLine + ex.Message); return false; }
-    }
-
-    private void ShowSignerCount()
-    {
-        int count = signers.Count(s => s != null);
-        signatures.Text = count == 0 ? "Подписи…" : "Подписи (" + count + ")…";
-        signatures.Size = signatures.GetPreferredSize(Size.Empty);
+        catch (Exception ex)
+        {
+            updateSession.SourceUnavailable();
+            const string title="Не удалось обновить каталог ТТ";
+            SetStatus(title,true);
+            ContentDialog.Fail(this,title,"Проверьте расположение каталога и доступ к файлу.",
+                ex.Message,DialogSubject.File(catalogStore.FilePath));
+            return false;
+        }
     }
 
     private void SavePreferences(Action<Preferences> change)
@@ -126,7 +143,7 @@ internal sealed partial class MainForm
         {
             SavePreferences(p => { p.RememberAuthor = rememberAuthor.Checked; p.RememberedDeveloper = p.RememberAuthor ? person : null; });
         }
-        catch (Exception ex) { ShowError(ex.Message); }
+        catch (Exception ex) { ShowError(ex); }
     }
 
     private bool NeedsConditions(DemandTemplate selected) => !active.Filter.Complete &&
@@ -140,7 +157,7 @@ internal sealed partial class MainForm
             if (SelectedTemplate != null && preferences.BuilderPresets.Any(p => SameName(p.Name, choice.Preset.Name)))
             {
                 try { SavePreferences(p => { p.LastBuilder = builderSelection!.Copy(); p.LastPreset = null; p.EnableInsertion(); }); }
-                catch (Exception ex) { ShowError(ex.Message); }
+                catch (Exception ex) { ShowError(ex); }
             }
             return;
         }
@@ -169,18 +186,47 @@ internal sealed partial class MainForm
 
     private void ChooseFilter()
     {
-        var initial = builderSelection != null ? new FilterPreset() : new FilterPreset { Filter = active.Filter.Product == null && SelectedTemplate?.Scope?.IsWeld == true ?
-            SelectedTemplate.Scope : active.Filter, Variant = SelectedTemplate?.Name, Components = active.Components };
+        var initial = builderSelection != null ? new FilterPreset() : CurrentFilter();
+        if (builderSelection == null && active.Filter.Product == null && SelectedTemplate?.Scope?.IsWeld == true)
+            initial.Filter = SelectedTemplate.Scope;
         using var dialog = new FilterDialog(initial, false, preferences.Presets, PersistPreset, catalog.Templates);
         if (dialog.ShowDialog(this) == DialogResult.OK) SetFilter(dialog.Result);
     }
 
+    private FilterPreset CurrentFilter() => new FilterPreset
+    {
+        Filter = active.Filter, Components = active.Components,
+        Variant = SelectedTemplate?.Name ?? active.Variant,
+        VariantFingerprint = SelectedTemplate is { } chosen ? ReadyVariant.Fingerprint(chosen) : active.VariantFingerprint,
+        InsertDemand = fillDemand.Checked
+    };
+
     private void PersistPreset(FilterPreset preset, bool add)
     {
+        if (add)
+        {
+            preset.InsertDemand = fillDemand.Checked;
+            var selected = ReadyVariant.Select(catalog, preset).Selected;
+            if (selected != null)
+            {
+                preset.Variant = selected.Name;
+                preset.VariantFingerprint = ReadyVariant.Fingerprint(selected);
+            }
+        }
         SavePreferences(p =>
         {
             p.Presets = p.Presets.Where(i => i.Label != preset.Label).ToList();
-            if (add) { p.Presets.Add(preset); p.LastPreset = preset; p.LastBuilder = null; p.EnableInsertion(); }
+            if (add)
+            {
+                p.Presets.Add(preset);
+                p.LastPreset = preset;
+                p.LastBuilder = null;
+                if (p.Drawing != null)
+                {
+                    p.Drawing = p.Drawing.Copy();
+                    p.Drawing.InsertDemand = preset.InsertDemand;
+                }
+            }
             else if (p.LastPreset?.Label == preset.Label) p.LastPreset = null;
         });
     }
@@ -189,10 +235,11 @@ internal sealed partial class MainForm
     {
         try
         {
-            PersistPreset(new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = SelectedTemplate?.Name }, true);
-            SetStatus("Фильтры и готовый вариант сохранены.");
+            PersistPreset(CurrentFilter(), true);
+            SetStatus(fillDemand.Checked ? "Фильтры и готовый вариант сохранены." :
+                "Фильтры и вариант сохранены. Вставка ТТ выключена.");
         }
-        catch (Exception ex) { ShowError(ex.Message); }
+        catch (Exception ex) { ShowError(ex); }
     }
 
     private void ChooseBuilder()
@@ -226,7 +273,7 @@ internal sealed partial class MainForm
             if (SameName(builderSelection.Name, preset.Name)) SetFilter(new FilterPreset());
             else SetBuilder(builderSelection);
         }
-        else SetFilter(new FilterPreset { Filter = active.Filter, Components = active.Components, Variant = SelectedTemplate?.Name });
+        else SetFilter(CurrentFilter());
         if (!insert) fillDemand.Checked = false;
     }
 
@@ -246,7 +293,7 @@ internal sealed partial class MainForm
             int width = items.Count > 100 ? this.Dp(780) : items.Select(t =>
                 TextRenderer.MeasureText(t.Name, template.Font).Width + this.Dp(38)).DefaultIfEmpty(0).Max();
             template.DropDownWidth = Math.Max(template.Width, Math.Min(width, Screen.FromControl(this).WorkingArea.Width));
-            fillDemand.Checked = selected != null && !NeedsConditions(selected);
+            fillDemand.Checked = selected != null && !NeedsConditions(selected) && active.InsertDemand != false;
         }
         finally { template.EndUpdate(); }
         UpdateDemandPreview();
@@ -297,9 +344,6 @@ internal sealed partial class MainForm
             parameter.SelectedItem = "Ra"; value.Text = active.Filter.AutoRa ?? "";
             sign.SelectedIndex = (int)RoughnessSign.WithRemoval;
         }
-        bool missing = automatic && fillRoughness.Checked && active.Filter.AutoRa == null;
-        roughnessHint.Visible = missing;
-        symbolPreview.Visible = !missing;
         parameter.Enabled = value.Enabled = sign.Enabled = fillRoughness.Checked && !automatic;
         brackets.Enabled = fillRoughness.Checked && (!automatic || active.Filter.AutoRa != null);
         UpdateRoughnessPreview();

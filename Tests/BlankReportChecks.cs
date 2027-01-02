@@ -156,7 +156,9 @@ internal static partial class Program
         XNamespace ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         var page=XDocument.Load(stream).Root!;
         var cells=page.Descendants(ns+"c").ToDictionary(c=>(string)c.Attribute("r")!);
-        Check(cells["A2"].Value.Contains(StockPlan.Incomplete(1)) && batch.Output.StockSummary.Contains(StockPlan.Incomplete(1)),
+        var header=page.Descendants(ns+"row").Single(r=>(string?)r.Attribute("r")=="2");
+        Check(header.Value.Contains(StockPlan.Incomplete(1)) && cells["A2"].Value.StartsWith("Обозначение изделия",StringComparison.Ordinal) &&
+            header.Value.Contains("Наименование изделия\n"+tree.Product.Name) && batch.Output.StockSummary.Contains(StockPlan.Incomplete(1)),
             "Missing assemblies must remain visible in a parts-only workbook, including when no plan is needed");
         double Number(string address) => double.Parse(cells[address].Element(ns+"v")!.Value,CultureInfo.InvariantCulture);
         Check(book.GetEntry("xl/worksheets/sheet2.xml")==null &&

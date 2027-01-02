@@ -61,29 +61,55 @@ internal static class CompositeSelection
     }
 }
 
-internal sealed class ComponentDialog : Form
+internal sealed class ComponentDialog : ListDialog
 {
-    internal List<CatalogComponent> Result { get; private set; } = new List<CatalogComponent>();
-    internal ComponentDialog(IReadOnlyList<DemandTemplate> catalog, List<CatalogComponent>? selected)
+    internal List<CatalogComponent> Result { get; private set; }=new();
+
+    internal ComponentDialog(IReadOnlyList<DemandTemplate> catalog,List<CatalogComponent>? selected)
+        : base("Состав комбинированной сборки",new Size(840,490),new Size(540,390),
+            "Соединения сборки",Symbol.Assembly,"Тип соединения, материал или шаблон",60)
     {
-        Configure(this, "Состав комбинированной сборки", new Size(840, 455), new Size(530, 340));
-        StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false;
-        var grid = Grid(1, 3); grid.Padding = new Padding(16, 8, 16, 4);
-        InterfaceStyle.Rows(grid, 44, 0, 54); Controls.Add(grid);
-        grid.Controls.Add(Caption("Выберите сварные и разъёмные соединения сборки", Strong), 0, 0);
-        var rows = new SquareCheckedList { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false,
-            HorizontalScrollbar = true, BackColor = Surface, ForeColor = Ink, AccessibleName = "Соединения сборки" };
-        foreach (var component in CompositeSelection.Available(catalog))
-            rows.Items.Add(component, selected?.Any(c => c.Key == component.Key) == true);
-        grid.Controls.Add(rows, 0, 1);
-        grid.Controls.Add(AdminWindows.Actions(out var ok, out var cancel, "Готово"), 0, 2);
-        AcceptButton = ok; CancelButton = cancel;
-        ok.Click += (_, _) =>
+        var all=CompositeSelection.Available(catalog).ToList();
+        var chosen=new HashSet<string>(all.Where(c=>selected?.Any(s=>s.Key==c.Key)==true).Select(c=>c.Key));
+        var rows=new SquareCheckedList { Dock=DockStyle.Fill,Margin=Padding.Empty,CheckOnClick=true,
+            IntegralHeight=false,HorizontalScrollbar=true,BackColor=Surface,ForeColor=Ink,
+            BorderStyle=BorderStyle.None,AccessibleName="Соединения сборки" };
+        ThemeScrollBar(rows);
+        var ok=new CommandButton("Готово",style:CommandStyle.Accent);
+        Attach(rows,ok);
+        bool filling=false;
+        void UpdateSelection()
         {
-            var chosen = rows.CheckedItems.Cast<CatalogComponent>().ToList();
-            if (!chosen.Any(c => c.Filter.Type == ProductFilter.Permanent) || !chosen.Any(c => c.Filter.Type == ProductFilter.Detachable))
-            { ContentDialog.Inform(this, "Состав сборки", "Отметьте хотя бы одно сварное и одно разъёмное соединение."); return; }
-            Result = chosen; DialogResult = DialogResult.OK;
+            int welded=all.Count(c=>c.Filter.Type==ProductFilter.Permanent && chosen.Contains(c.Key));
+            int detachable=all.Count(c=>c.Filter.Type==ProductFilter.Detachable && chosen.Contains(c.Key));
+            int hidden=chosen.Count-rows.Items.Cast<CatalogComponent>().Count(c=>chosen.Contains(c.Key));
+            ok.Enabled=welded>0 && detachable>0;
+            string counts=$"Сварных · {welded}     Разъёмных · {detachable}"+(hidden>0 ? $"     Скрыто выбранных · {hidden}" : "");
+            SetLiveText(Note,counts+(ok.Enabled ? "" : "\r\nВыберите хотя бы одно сварное и одно разъёмное соединение."));
+        }
+        void Fill()
+        {
+            filling=true;
+            rows.BeginUpdate();
+            rows.Items.Clear();
+            foreach (var component in all)
+                if (Matches(component.Key,component.ToString())) rows.Items.Add(component,chosen.Contains(component.Key));
+            rows.EndUpdate();
+            filling=false;
+            Results(rows.Items.Count,all.Count,"Вариантов","Добавьте в каталог шаблоны для сварных и разъёмных соединений.");
+            UpdateSelection();
+        }
+        rows.ItemCheck+=(_,e)=>{
+            if (filling) return;
+            string key=((CatalogComponent)rows.Items[e.Index]).Key;
+            if (e.NewValue==CheckState.Checked) chosen.Add(key); else chosen.Remove(key);
+            UpdateSelection();
         };
+        ok.Click+=(_,_)=>{
+            Result=all.Where(c=>chosen.Contains(c.Key)).ToList();
+            DialogResult=DialogResult.OK;
+        };
+        QueryChanged+=Fill;
+        Fill();
     }
 }

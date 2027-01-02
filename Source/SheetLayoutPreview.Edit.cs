@@ -23,7 +23,7 @@ internal sealed partial class SheetLayoutPreview
     private readonly Label mode=Caption("",Small,Muted);
 
     private readonly OptionCheck allow=new("Разрешить в вырезах") { Dock=DockStyle.None };
-    private readonly ContextMenuStrip destinations=new();
+    private readonly ContextMenuStrip destinations=new WorkshopMenu();
     private readonly CommandButton transfer=new("На другой лист…");
     private readonly CommandButton saveCurrent=new("Текущий лист в DXF")
         { AccessibleName="Выгрузить текущий лист из предпросмотра в DXF" };
@@ -71,7 +71,9 @@ internal sealed partial class SheetLayoutPreview
             edits.AllowCutouts=allow.Checked; Describe(); Checkpoint();
         };
         tips.SetToolTip(allow,"Разрешить новые вложения при ручной правке. На автоматический расчёт не влияет.");
-        tips.SetToolTip(transfer,"Выберите деталь или группу и укажите место на листе того же материала и толщины.");
+        transfer.AccessibleDescription="Ctrl + M — перенос на совместимый лист. PgUp и PgDn — лист, стрелки — 10 мм, " +
+            "Shift — 100 мм, Ctrl — 1 мм, Ctrl + Shift — 0,1 мм. Home — центр. Enter — разместить, Esc — отменить.";
+        tips.SetToolTip(transfer,transfer.AccessibleDescription);
         var step=Caption("Шаг, °",Body);
         var help=Caption("ЛКМ — перенос     ·     ПКМ — поворот     ·     Ctrl + щелчок — выбор",Small,Muted);
         mode.Dock=step.Dock=help.Dock=DockStyle.None;
@@ -163,7 +165,7 @@ internal sealed partial class SheetLayoutPreview
     }
 
     private int[] Destinations() => Enumerable.Range(0,edits.Count)
-        .Where(i=>edits.Compatible(sheets.SelectedIndex,i)).ToArray();
+        .Where(i=>edits.Compatible(Transferring ? sourceSheet : sheets.SelectedIndex,i)).ToArray();
 
     private void UpdateEditor()
     {
@@ -171,12 +173,13 @@ internal sealed partial class SheetLayoutPreview
         caption.Text=$"Детали · {Board.Parts.Count}" + (nested>0 ? $"    В вырезах · {nested}" : "");
         bool dirty=edits.Unsaved;
         bool copied=recoveryFolder!=null && edits.AutosavedAt.HasValue;
-        mode.Text=Transferring ? "Укажите место на листе" : autosaveFailed ? "Сбой автосохранения" :
+        mode.Text=Transferring ? "Укажите место на листе" : autosaveFailed ? (dirty ? "Сбой автосохранения" : "Старая копия осталась") :
+            copied && edits.SavedSeparately ? $"Отдельная копия {edits.AutosavedAt:HH:mm}" :
             copied ? $"Автокопия {edits.AutosavedAt:HH:mm:ss}" :
             dirty ? "Правки не сохранены" :
             edits.IsSaved ? "Раскрой сохранён" : "Автоматический раскрой";
         Text=(dirty ? "* " : "")+windowTitle+(edits.FileName==null ? "" : "  ·  "+System.IO.Path.GetFileName(edits.FileName))+
-            (autosaveFailed ? "  ·  Сбой автосохранения" : "");
+            (autosaveFailed ? (dirty ? "  ·  Сбой автосохранения" : "  ·  Старая копия осталась") : "");
         mode.ForeColor=autosaveFailed ? Error : Transferring || edits.IsSaved || copied ? Accent : dirty ? Warning : Muted;
         openProject.Enabled=saveProject.Enabled=!Transferring;
         manual.ForeColor=edits.Changed ? Accent : Ink;
@@ -193,15 +196,17 @@ internal sealed partial class SheetLayoutPreview
         UpdateGapControls();
     }
 
-    private void ChooseDestination()
+    private void ChooseDestination(bool keyboard=false)
     {
         if (Transferring) { CancelTransfer();return; }
         var targets=Destinations();
-        if (targets.Length==1) { BeginTransfer(targets[0]);return; }
+        if (targets.Length==0) return;
+        if (keyboard || targets.Length==1) { BeginTransfer(targets[0]);return; }
         for (int i=destinations.Items.Count-1;i>=0;i--) destinations.Items[i].Dispose();
         foreach (int n in targets)
             destinations.Items.Add($"Лист № {n+1}   ·   {edits.Group(n).Format} мм",null,(_,_)=>BeginTransfer(n));
         destinations.Show(transfer,0,transfer.Height);
+        if (destinations.Items.Count>0) destinations.Items[0].Select();
     }
 
     private void BeginTransfer(int target)
@@ -209,11 +214,30 @@ internal sealed partial class SheetLayoutPreview
         if (!edits.Compatible(sheets.SelectedIndex,target) || parts.SelectedIndex<0) return;
         sourceSheet=sheets.SelectedIndex;
         sourceParts=Selection;
-        var board=Board;
+        ShowDestination(target);
+    }
+
+    private void ShowDestination(int target)
+    {
+        var board=edits.Current(sourceSheet);
         var pieces=SheetEdits.Expand(board,sourceParts).Select(i=>board.Parts[i]).ToArray();
         LoadSheet(target,Array.Empty<int>(),true);
         viewer.BeginTransfer(pieces);
         viewer.Focus();
+    }
+
+    private void TransferKey(Keys keys)
+    {
+        if (keys==Keys.Escape) { viewer.CancelMove(); return; }
+        if (keys is Keys.PageUp or Keys.PageDown)
+        {
+            var targets=Destinations();
+            if (targets.Length<2) return;
+            int index=Array.IndexOf(targets,sheets.SelectedIndex);
+            ShowDestination(targets[(index+targets.Length+(keys==Keys.PageUp ? -1 : 1))%targets.Length]);
+            return;
+        }
+        viewer.TransferKey(keys);
     }
 
     private void CancelTransfer()
@@ -246,9 +270,9 @@ internal sealed partial class SheetLayoutPreview
         {
             var p=trial.Parts[from==sheet ? selection[0] : Board.Parts.Count];
             details.ForeColor=Accent;
-            string action=Transferring ? "Щёлкните для размещения" : "Отпустите для размещения";
-            details.Text=$"X {ProductMaterial.Dimension(p.X+StockPlan.Edge)}   Y {ProductMaterial.Dimension(p.Y+StockPlan.Edge)} мм   ·   "+
-                (angle==0 ? "" : $"Поворот {ProductMaterial.Dimension(p.Shape.Angle)}°    ·    ")+action;
+            string action=Transferring ? "Enter или щелчок — разместить" : "Отпустите для размещения";
+            SetLiveText(details,$"X {ProductMaterial.Dimension(p.X+StockPlan.Edge)}   Y {ProductMaterial.Dimension(p.Y+StockPlan.Edge)} мм   ·   "+
+                (angle==0 ? "" : $"Поворот {ProductMaterial.Dimension(p.Shape.Angle)}°    ·    ")+action);
             return true;
         }
         details.ForeColor=Error;
@@ -276,6 +300,7 @@ internal sealed partial class SheetLayoutPreview
         if (keys==(Keys.Control|Keys.Z)) { History(false);return true; }
         if (keys==(Keys.Control|Keys.Y)) { History(true);return true; }
         if (parts.SelectedIndex<0) return false;
+        if (keys==(Keys.Control|Keys.M) && transfer.Enabled) { ChooseDestination(keyboard:true);return true; }
         if (keys==Keys.R || keys==(Keys.Shift|Keys.R)) { Rotate(keys==Keys.R ? 1 : -1);return true; }
         if ((keys&Keys.Control)==0) return false;
         double step=(keys&Keys.Shift)==0 ? 1 : .1;

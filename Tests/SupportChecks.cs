@@ -67,7 +67,7 @@ internal static partial class Program
             {
                 var prompt = Application.OpenForms.OfType<ContentDialog>().FirstOrDefault();
                 if (prompt == null) return;
-                warned = prompt.Text == "Возможна повторная отправка";
+                warned = prompt.AccessibleName == "Возможна повторная отправка" && Descendants(prompt).OfType<Label>().Any(c=>c.Visible && c.Text==prompt.AccessibleName);
                 prompt.Close();
             };
             dismiss.Start();

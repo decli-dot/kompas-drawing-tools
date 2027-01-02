@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -58,7 +59,7 @@ internal static class SupportMail
         try { Clipboard.SetText(text); return true; }
         catch (Exception ex)
         {
-            ContentDialog.Inform(owner, "Не удалось скопировать", ex.Message);
+            ContentDialog.Fail(owner, "Не удалось скопировать", ex);
             return false;
         }
     }
@@ -68,40 +69,57 @@ internal enum SupportPage { Drawing, Technology, Package }
 
 internal sealed class AboutDialog : Form
 {
-    internal AboutDialog(SupportPage context, Func<AssemblyAnalysis>? analysis=null, UpdateSession? updates=null)
+    internal IssueDialog.Draft? PendingDraft { get; private set; }
+
+    internal AboutDialog(SupportPage context, Func<AssemblyAnalysis>? analysis=null, UpdateSession? updates=null,
+        bool canNavigate=false, IssueDialog.Draft? draft=null)
     {
+        PendingDraft = draft;
         bool owner = System.IO.File.Exists(SupportOwner.LocalKey);
-        Configure(this, "О программе", new Size(612, owner ? 422 : 376), new Size(510, 354));
+        int height=owner ? 578 : 532;
+        Configure(this, "О программе", new Size(612, height), new Size(618, 510));
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ShowInTaskbar = MaximizeBox = MinimizeBox = false;
+        // On short desktops the header contains an action. Scroll the cards
+        // instead of collapsing the only row with a relative height.
+        var viewport=new Panel { Dock=DockStyle.Fill, AutoScroll=true, Margin=Padding.Empty };
+        ThemeScrollBar(viewport);
         var body = Grid(1, 5);
-        Rows(body, 0, 112, 94, owner ? 46 : 0, 58);
-        body.RowStyles[3] = new RowStyle(SizeType.Absolute, owner ? 46 : 0);
-        Controls.Add(body);
+        body.Dock=DockStyle.Top;
+        body.Height=height-58;
+        Rows(body, 0, 132, 136, 94, owner ? 46 : 0);
+        body.RowStyles[4] = new RowStyle(SizeType.Absolute, owner ? 46 : 0);
+        viewport.Controls.Add(body);
+        Controls.Add(viewport);
         body.Controls.Add(AboutArtwork.Header(), 0, 0);
+        body.Controls.Add(QuickStart(context), 0, 1);
 
         if (updates == null)
         {
             updates = new UpdateSession();
             Disposed += (_, _) => updates.Dispose();
         }
-        body.Controls.Add(UpdatePanel(updates), 0, 1);
-        body.Controls.Add(ContactPanel(), 0, 2);
+        body.Controls.Add(UpdatePanel(updates), 0, 2);
+        body.Controls.Add(ContactPanel(), 0, 3);
 
         var footer = Grid(3, 1);
         footer.Padding = new Padding(14, 0, 22, 4);
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         FixedLastColumn(footer, 98);
-        var report = new CommandButton("Сообщить об ошибке…", style: CommandStyle.Quiet)
+        const string newReport = "Сообщить об ошибке…";
+        var report = new CommandButton(draft == null ? newReport : "Продолжить обращение…", style: CommandStyle.Quiet)
         {
             Icon = Symbol.Bug, IconColor = Blue, Anchor = AnchorStyles.Left, Name = "reportIssue"
         };
         report.Click += (_, _) =>
         {
-            using var dialog = new IssueDialog(context, analysis: analysis);
+            using var dialog = new IssueDialog(context, analysis: analysis, canNavigate: canNavigate, draft: PendingDraft);
             dialog.ShowDialog(this);
+            PendingDraft = dialog.Suspended;
+            if (PendingDraft != null) DialogResult = DialogResult.Retry;
+            else report.Text = newReport;
         };
         var history = new CommandButton("Мои обращения", style: CommandStyle.Quiet)
         {
@@ -118,8 +136,13 @@ internal sealed class AboutDialog : Form
         Disposed += (_, _) => store.Changed -= ShowCount;
         history.Click += (_, _) =>
         {
-            using var dialog = new TicketDialog(context, analysis, updates);
+            using var dialog = new TicketDialog(context, analysis, updates, canNavigate: canNavigate && PendingDraft == null);
             if (dialog.ShowDialog(this) == DialogResult.OK && updates.Ready) DialogResult = DialogResult.OK;
+            if (dialog.PendingDraft != null)
+            {
+                PendingDraft = dialog.PendingDraft;
+                DialogResult = DialogResult.Retry;
+            }
         };
         var close = new CommandButton("Закрыть")
         {
@@ -138,7 +161,7 @@ internal sealed class AboutDialog : Form
             var recover = new CommandButton("Восстановить имена моделей…", style: CommandStyle.Quiet)
                 { Icon = Symbol.Layers, Anchor = AnchorStyles.Left, Margin = new Padding(14, 0, 0, 0) };
             recover.Click += (_, _) => Recover();
-            body.Controls.Add(recover, 0, 3);
+            body.Controls.Add(recover, 0, 4);
         }
         KeyPreview = true;
         KeyDown += (_, e) =>
@@ -147,8 +170,43 @@ internal sealed class AboutDialog : Form
             e.SuppressKeyPress = true;
             Recover();
         };
-        body.Controls.Add(footer, 0, 4);
+        footer.Dock=DockStyle.Bottom;
+        footer.Height=58;
+        footer.TabIndex=1;
+        Controls.Add(footer);
         CancelButton = close;
+    }
+
+    private static Control QuickStart(SupportPage context)
+    {
+        var (section, source, command, result) = context switch
+        {
+            SupportPage.Technology => (AssemblyPage.PageTitle,
+                "Откройте в КОМПАСе сборку A3D или деталь M3D.",
+                "«Из открытого документа», затем «Проверить» → «Проверить изделие».",
+                "Смотрите столбец «Проверка детали» в таблице состава."),
+            SupportPage.Package => ("Сборка и КД",
+                "Откройте сборку A3D в КОМПАСе.",
+                "Нажмите «Из активной сборки» и укажите папку для копии.",
+                "Нажмите «Создать копию…». Проверьте файлы в выбранной папке."),
+            _ => ("Заполнение чертежа",
+                "Откройте чертёж CDW в КОМПАСе.",
+                "Нажмите «Обновить» и выберите поля для заполнения.",
+                "Нажмите «Применить к чертежу». Проверьте и сохраните его в КОМПАСе.")
+        };
+        var card = new SurfacePanel(Surface, 10)
+        {
+            Dock = DockStyle.Fill, Margin = new Padding(22, 10, 22, 0), Padding = new Padding(16, 6, 16, 6),
+            Name = "quickStart"
+        };
+        var grid = Grid(1, 4);
+        Rows(grid, 32, 26, 26, 0);
+        grid.Controls.Add(DialogLayout.Heading("Как начать · " + section, Symbol.Info, Blue), 0, 0);
+        grid.Controls.Add(Caption("1. " + source, Body), 0, 1);
+        grid.Controls.Add(Caption("2. " + command, Body), 0, 2);
+        grid.Controls.Add(Caption("3. " + result, Body), 0, 3);
+        card.Controls.Add(grid);
+        return card;
     }
 
     private Control ContactPanel()
@@ -164,18 +222,28 @@ internal sealed class AboutDialog : Form
     {
         var action = new CommandButton("Проверить обновления") { Name = "updates" };
         var card = new InfoCard(action, 16);
+        var notes = new CommandButton("Что нового",style:CommandStyle.Quiet)
+        {
+            Icon=Symbol.List, IconColor=Blue, Name="releaseNotes", Visible=false
+        };
+        notes.Click+=(_,_)=>ShowNotes(this,updates);
+        var source = card.AddSource(notes);
         var meter = new OperationMeter { PercentOnly = true };
         card.Detail.Controls.Add(meter);
 
         void RefreshPanel()
         {
             bool ready = updates.Ready, busy = updates.Busy, error = updates.Error;
+            notes.Visible = updates.Available!=null && updates.Notes.Length!=0;
             bool verified = ready || updates.UpToDate;
             var icon = error ? Symbol.Warning : ready ? Symbol.Download : updates.Local ? Symbol.Folder :
                 updates.Percent >= 0 ? Symbol.Download : busy ? Symbol.Refresh : Symbol.Cloud;
             card.SetIcon(icon, error ? Error : verified ? Positive : Blue);
-            card.Heading.Text = ready ? "Готова версия " + updates.Available!.ToString(3) :
+            card.Heading.Text = !updates.SourceAvailable ? "Источник недоступен" :
+                ready ? "Готова версия " + updates.Available!.ToString(3) :
                 updates.Local ? "Обновления организации" : "Обновления с GitHub";
+            SetLiveText(source, updates.SourceDescription, !updates.SourceAvailable);
+            source.AccessibleName = updates.SourceDescription;
             card.Heading.ForeColor = verified ? Positive : Ink;
             card.WideDetail(busy || error);
             action.Icon = busy ? Symbol.Stop : ready ? Symbol.Restart : Symbol.Refresh;
@@ -191,16 +259,37 @@ internal sealed class AboutDialog : Form
             }
         }
 
+        // Finishing verification while cancelling must never reinterpret
+        // the same press as permission to restart.
+        bool? pressedReady=null;
+        action.MouseDown+=(_,e)=>{ if (e.Button==MouseButtons.Left) pressedReady=updates.Ready; };
+        action.MouseUp+=(_,_)=>pressedReady=null;
+        action.KeyDown+=(_,e)=>{ if (e.KeyCode==Keys.Space) pressedReady ??= updates.Ready; };
+        action.KeyUp+=(_,_)=>pressedReady=null;
+        action.Leave+=(_,_)=>pressedReady=null;
         action.Click += async (_, _) =>
         {
+            if (pressedReady==false && updates.Ready) return;
             if (updates.Busy) updates.Cancel();
-            else if (updates.Ready) DialogResult = DialogResult.OK;
+            else if (updates.Ready)
+            {
+                if (updates.RefreshSource()) DialogResult = DialogResult.OK;
+            }
             else await updates.CheckAsync(this);
         };
         updates.Changed += RefreshPanel;
         Disposed += (_, _) => updates.Changed -= RefreshPanel;
         RefreshPanel();
         return card.Panel;
+    }
+
+    internal static void ShowNotes(Form owner,UpdateSession updates)
+    {
+        if (updates.Available==null) return;
+        using var dialog=new ContentDialog("Что нового в версии "+updates.Available.ToString(3),
+            string.IsNullOrWhiteSpace(updates.Notes) ? "К выпуску не добавлено описание." : updates.Notes,
+            null,kind:NoticeKind.Information,closeText:"Назад",dialogWidth:612);
+        dialog.ShowDialog(owner);
     }
 
     private sealed class InfoCard
@@ -247,6 +336,23 @@ internal sealed class AboutDialog : Form
             symbol = icon;
             badge.ForeColor = color;
             badge.Invalidate();
+        }
+
+        internal Label AddSource(CommandButton notes)
+        {
+            var label = Caption("", Small, Muted);
+            label.Name = "updateSource";
+            grid.RowCount = 3;
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            var line=Grid(2,1);
+            line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            line.Controls.Add(label,0,0);
+            notes.Anchor=AnchorStyles.Right;
+            line.Controls.Add(notes,1,0);
+            grid.Controls.Add(line, 1, 2);
+            grid.SetColumnSpan(line, 2);
+            return label;
         }
 
         internal void WideDetail(bool wide)
@@ -297,27 +403,34 @@ internal sealed partial class IssueDialog : Form
     private string? lastReport;
     private string eventId = "";
     private ReportAttachment[]? sentFiles;
-    internal string? TicketHash => ticket?.Hash;
+    internal string? TicketHash { get; private set; }
 
     internal IssueDialog(SupportPage context, Action<string>? compose = null,
         Func<string, string, ReportAttachment[], CancellationToken, Task<ReportStatus>>? deliver = null,
-        Func<AssemblyAnalysis>? analysis=null, bool showAnalysis=false, SupportTicket? parentTicket=null)
+        Func<AssemblyAnalysis>? analysis=null, bool showAnalysis=false, SupportTicket? parentTicket=null,
+        Func<string, bool>? copyText=null, bool canNavigate=false, Draft? draft=null, Func<bool>? confirmLongMail=null)
     {
+        parentTicket = draft?.Parent ?? parentTicket;
         this.parentTicket = parentTicket;
+        var session = analysis?.Invoke();
+        canSelect = session?.CanSelectComponents == true;
+        if (session?.PreviousNames != null) privateNames.Include(session);
         launch = compose ?? (uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose());
         submit = deliver ?? SupportDelivery.SendAsync;
-        Configure(this, "Сообщить об ошибке", new Size(810, 654), new Size(690, 590));
+        int extra = canSelect ? 0 : 48;
+        Configure(this, "Сообщить об ошибке", new Size(810, 664 + extra), new Size(690, 600 + extra));
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = MinimizeBox = false;
         BackColor = Surface;
         var root = Grid(1, 2);
         Rows(root, 0, 64);
         Controls.Add(root);
-        var body = Grid(2, 9);
+        var body = Grid(2, 10);
         body.Padding = new Padding(22, 14, 22, 6);
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        Rows(body, 39, 29, 36, 46, 36, 0, 124, 46, 44);
+        Rows(body, 39, 29, 36, 46, extra, 36, 0, 124, 56, 44);
+        body.RowStyles[4] = new RowStyle(SizeType.Absolute, extra);
         root.Controls.Add(body, 0, 0);
         void Wide(Control c, int row) { body.Controls.Add(c, 0, row); body.SetColumnSpan(c, 2); }
         body.Controls.Add(Caption("Кому    " + SupportMail.Address, Strong), 0, 0);
@@ -357,7 +470,7 @@ internal sealed partial class IssueDialog : Form
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        if (analysis==null) analyze.Text="Диагностика…";
+        if (session==null) analyze.Text="Диагностика…";
         analyze.Icon=Symbol.Report;
         analyze.Anchor=transfer.Anchor=components.Anchor=AnchorStyles.Left;
         transfer.Margin=components.Margin=new Padding(8,0,0,0);
@@ -371,29 +484,34 @@ internal sealed partial class IssueDialog : Form
             components.Text = small ? "Компоненты с ошибками…" : "Только компоненты с ошибками…";
         };
         Wide(tools,3);
-        analyze.Click+=async (_,_)=>await ChooseAnalysis(analysis?.Invoke() ?? new AssemblyAnalysis(), analysis==null);
-        transfer.Click+=(_,_)=>TransferAssembly(analysis?.Invoke() ?? new AssemblyAnalysis());
-        components.Click+=(_,_)=>TransferComponents(analysis?.Invoke() ?? new AssemblyAnalysis());
+        if (!canSelect) Wide(ComponentHint(canNavigate), 4);
+        analyze.Click+=async (_,_)=>await ChooseAnalysis(session ?? new AssemblyAnalysis(), session==null);
+        transfer.Click+=(_,_)=>TransferAssembly(session ?? new AssemblyAnalysis());
+        components.Click+=(_,_)=>TransferComponents(session ?? new AssemblyAnalysis());
         if (showAnalysis) Shown+=(_,_)=>analyze.PerformClick();
-        Wide(Caption("Что вы сделали, чего ожидали и что произошло?", Body), 4);
-        Wide(message, 5);
-        Wide(AttachmentPanel(), 6);
-        Wide(Caption("Отчёт и вложения получит FormSubmit. История хранится на этом ПК.\r\n" +
-            "Google проверяет статус по ключу и при сбое DNS ищет адрес formsubmit.co.", Small, Muted), 7);
-        Wide(hint, 8);
+        Wide(Caption("Что вы сделали, чего ожидали и что произошло?", Body), 5);
+        Wide(message, 6);
+        Wide(AttachmentPanel(), 7);
+        Wide(Caption("«Отправить» передаёт отчёт и файлы FormSubmit. При сбое DNS адрес formsubmit.co ищет Google.\r\n" +
+            "История на этом ПК. «Мои обращения» → «Обновить все» передаёт Google только ключи обращений.", Small, Muted), 8);
+        Wide(hint, 9);
         var close = new CommandButton("Закрыть") { DialogResult = DialogResult.Cancel };
         root.Controls.Add(AboutDialog.Actions(send, open, copy, close), 0, 1);
         CancelButton = close;
         copy.Click += (_, _) =>
         {
-            if (Prepare(Awaiting ? SupportTicket.Waiting : acceptedReport == Report ? "Ждёт регистрации" : "Текст скопирован") &&
-                SupportMail.Copy(this, MailBody))
-                Notice("Текст скопирован. Сохраните строки KDT в письме для получения номера.");
+            RedactReport();
+            string local = SupportMail.BodyText(area.Text,
+                (subject.TextLength == 0 ? "" : "Тема · " + subject.Text + "\r\n\r\n") + message.Text);
+            if (copyText?.Invoke(local) ?? SupportMail.Copy(this, local))
+                Notice("Текст скопирован без регистрации и отправки." +
+                    (files.Length == 0 ? "" : " Вложения остались в списке. ZIP для почты доступен в «Просмотр…»."));
         };
-        open.Click += (_, _) => Compose();
+        open.Click += (_, _) => Compose(confirmLongMail, copyText);
         send.Click += async (_, _) => await SendReportAsync();
         FormClosed += (_, _) => pending?.Cancel();
         Disposed += (_, _) => pending?.Cancel();
+        draft?.Restore(this);
         area.SelectedIndexChanged += (_, _) => RefreshActions();
         subject.TextChanged += (_, _) => RefreshActions();
         message.TextChanged += (_, _) => RefreshActions();
@@ -402,33 +520,43 @@ internal sealed partial class IssueDialog : Form
     }
 
     private string Report => subject.Text + "\r\n" + SupportMail.BodyText(area.Text, message.Text);
-    private string Payload => ticket!.Envelope(eventId, message.Text, parentTicket != null);
-    private string MailBody => SupportMail.BodyText(area.Text, Payload);
     private bool Awaiting => confirmationPending && lastReport == Report && sentFiles == files;
     private bool ConfirmRepeat() => !Awaiting || ContentDialog.Ask(this, "Возможна повторная отправка",
         "Письмо могло дойти. Сначала проверьте номер в «Моих обращениях». Отправить этот отчёт ещё раз?",
         "Отправить повторно");
 
-    private bool Prepare(string delivery)
+    private (SupportTicket Ticket, string Id, string Text, string Payload) Prepare()
     {
         RedactReport();
         if (ticket == null || lastReport != Report || sentFiles != files)
         {
             confirmationPending = false;
+            TicketHash = null;
             ticket = parentTicket ?? SupportTicket.Create(area.Text, subject.Text, message.Text);
             lastReport = Report;
             sentFiles = files;
             eventId = Guid.NewGuid().ToString("N");
         }
+        // Keep the exact identifiers and text used in the outgoing message
+        // across the mail handler, an asynchronous submit or a retry.
+        return (ticket, eventId, message.Text, ticket.Envelope(eventId, message.Text, parentTicket != null, subject.Text));
+    }
+
+    private bool Record((SupportTicket Ticket, string Id, string Text, string Payload) entry,
+        string delivery, string? warning = null)
+    {
         try
         {
-            TicketStore.Current.Record(ticket, eventId, message.Text, delivery, parentTicket != null);
+            TicketStore.Current.Record(entry.Ticket, entry.Id, entry.Text, delivery, parentTicket != null);
+            // History must never select an unrelated unread reply on return
+            // if a mail draft was cancelled or could not be saved.
+            TicketHash = entry.Ticket.Hash;
             return true;
         }
         catch (Exception ex)
         {
             SessionDiagnostics.Note($"История обращений · {ex.GetType().Name} · 0x{ex.HResult:X8}");
-            Notice($"Не удалось сохранить ключ обращения (0x{ex.HResult:X8}). Проверьте доступ к папке приложения.", true);
+            Notice(warning ?? $"Не удалось сохранить ключ обращения (0x{ex.HResult:X8}). Проверьте доступ к папке приложения.", true);
             return false;
         }
     }
@@ -446,23 +574,28 @@ internal sealed partial class IssueDialog : Form
         area.Enabled = !busy && parentTicket == null;
         subject.ReadOnly = busy || parentTicket != null;
         message.ReadOnly = pending != null;
-        transfer.Enabled = components.Enabled = !busy && !message.Text.Contains("https://filebin.net/");
+        transfer.Enabled = !busy && !message.Text.Contains("https://filebin.net/");
+        components.Enabled = transfer.Enabled && canSelect;
+        if (navigate != null) navigate.Enabled = !busy;
         analyze.Enabled = attach.Enabled = fileList.Enabled = !busy;
+        inspect.Enabled = !busy && files.Length!=0;
         remove.Enabled = !busy && fileList.SelectedIndices.Count > 0;
         copy.Enabled = !busy && !string.IsNullOrWhiteSpace(message.Text);
         send.Enabled = open.Enabled = copy.Enabled && !busy && !accepted;
         Notice(readingFiles ? "Проверяем вложения и готовим копии моделей…" : busy ? SupportTicket.Waiting + "… До 90 секунд." :
             accepted ? "Сервис принял отчёт. Статус и номер после регистрации — в «Моих обращениях»." :
             Awaiting ? SupportTicket.Waiting + ". Проверьте «Мои обращения» перед повторной отправкой." :
-            ReportAttachment.NeedsZip(files) ? $"Чтобы сохранить имена, «Отправить» соберёт все файлы в {ReportAttachment.BundleName}." :
-            files.Length > 0 ? "«Отправить» передаст все файлы из списка. В почтовом приложении прикрепите их вручную." :
+            files.Any(f => f.ModelGroup != null) ? ReportAttachment.Reversible + " ZIP для почты прикрепите вручную." :
+            ReportAttachment.NeedsZip(files) ? $"«Отправить» соберёт файлы в {ReportAttachment.BundleName}. «Исходник» передаётся без изменений." :
+            files.Length > 0 ? "«Исходник» передаётся без изменений. Для почты сохраните ZIP и прикрепите его вручную." :
             "«Отправить» работает прямо здесь. «Через почту…» открывает письмо в вашем приложении.");
     }
 
     private async Task SendReportAsync()
     {
         if (pending != null || !send.Enabled || !ConfirmRepeat()) return;
-        if (!Prepare(SupportTicket.Waiting)) return;
+        var entry = Prepare();
+        if (!Record(entry, SupportTicket.Waiting)) return;
         string report = Report;
         using var operation = new CancellationTokenSource();
         pending = operation;
@@ -471,7 +604,7 @@ internal sealed partial class IssueDialog : Form
         ReportStatus status;
         try
         {
-            status = await submit(area.Text, Payload, files, operation.Token);
+            status = await submit(area.Text, entry.Payload, files, operation.Token);
         }
         catch (OperationCanceledException) when (!operation.IsCancellationRequested)
         {
@@ -492,12 +625,12 @@ internal sealed partial class IssueDialog : Form
         RefreshActions();
         if (status == ReportStatus.Accepted)
         {
-            if (!Prepare("Ждёт регистрации"))
+            if (!Record(entry, "Ждёт регистрации"))
                 Notice("Сервис принял отчёт. Не удалось обновить локальный статус. Повторно отправлять не нужно.", true);
             return;
         }
         if (status == ReportStatus.DnsFailure || status == ReportStatus.TooLarge || status == ReportStatus.RateLimited)
-            Prepare("Не отправлено");
+            Record(entry, "Не отправлено");
         Notice(status switch
         {
             ReportStatus.NeedsActivation => "Автору нужно подтвердить форму. Отчёт может прийти после активации.",
@@ -508,32 +641,37 @@ internal sealed partial class IssueDialog : Form
         }, status != ReportStatus.Unconfirmed);
     }
 
-    private void Compose()
+    private void Compose(Func<bool>? confirmLongMail, Func<string, bool>? copyText)
     {
         if (!ConfirmRepeat()) return;
-        if (files.Length != 0 && !ContentDialog.Ask(this, "Вложения в почтовом приложении",
-            "В черновик попадёт только текст. Прикрепите файлы вручную перед отправкой. Для отправки с вложениями из программы нажмите «Отмена», затем «Отправить».",
-            "Открыть черновик")) return;
-        try
+        string? bundle = files.Length == 0 ? "" : ReviewAttachments(true);
+        if (bundle == null) return;
+
+        var entry = Prepare();
+        string body = SupportMail.BodyText(area.Text, entry.Payload);
+        // Skip encoding very long text. Some Windows handlers truncate links
+        // and .NET Framework also limits the length of EscapeDataString input.
+        string? uri = body.Length > 1900 ? null : SupportMail.Draft(area.Text, body);
+        bool paste = uri == null || uri.Length > 1900;
+        if (paste)
         {
-            if (!Prepare("Черновик в почте")) return;
-            string uri = SupportMail.Draft(area.Text, MailBody);
-            // Some Windows mail handlers silently truncate long links.
-            bool paste = uri.Length > 1900;
-            if (paste)
-            {
-                if (!ContentDialog.Ask(this, "Длинный отчёт",
-                    "Скопировать текст в буфер обмена и открыть письмо? Вставьте текст в письмо сочетанием Ctrl + V.",
-                    "Скопировать и открыть") || !SupportMail.Copy(this, MailBody)) return;
-                uri = SupportMail.Draft(area.Text, null);
-            }
-            launch(uri);
-            Notice(paste ? "Вставьте текст отчёта в письмо сочетанием Ctrl + V." :
-                "Завершите отправку в почте. Номер появится в «Моих обращениях» после регистрации.");
+            if (!(confirmLongMail?.Invoke() ?? ContentDialog.Ask(this, "Длинный отчёт",
+                "Скопировать текст в буфер обмена и открыть письмо? Вставьте текст в письмо сочетанием Ctrl + V.",
+                "Скопировать и открыть"))) return;
+            if (!(copyText?.Invoke(body) ?? SupportMail.Copy(this, body))) return;
+            uri = SupportMail.Draft(area.Text, null);
         }
+        try { launch(uri!); }
         catch (Exception)
         {
-            Notice("Не удалось открыть почту. Скопируйте адрес и текст отчёта в письмо вручную.", true);
+            Notice("Не удалось открыть почту. Текст остался в форме. Проверьте почтовое приложение и повторите попытку.", true);
+            return;
         }
+        string insert = paste ? "Вставьте текст через Ctrl + V. " : "";
+        string warning = "Письмо открыто. История не сохранена, статус может быть недоступен. " +
+            insert + (bundle != "" ? "Прикрепите ZIP вручную." : "");
+        if (!Record(entry, "Черновик в почте", warning)) return;
+        Notice(insert + (bundle != "" ? "Прикрепите " + bundle + " вручную и отправьте письмо." :
+            "Завершите отправку в почте. Номер появится в «Моих обращениях» после регистрации."));
     }
 }

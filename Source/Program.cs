@@ -12,8 +12,8 @@ internal static class Program
     internal static readonly string ProductName = typeof(Program).Assembly.GetCustomAttribute<AssemblyProductAttribute>()!.Product;
     internal static string UserAgent => ProductName.Replace(" ", "") + "/" + ReleaseUpdates.Installed.ToString(3);
 
-    [STAThread]
-    private static void Main(string[] args)
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    internal static void Launch(string[] args)
     {
         using var config = DisplayScale.ConfigureWinForms();
         Run(args);
@@ -40,12 +40,12 @@ internal static class Program
             var catalog = new CatalogStore(CatalogStore.DefaultPath);
             try
             {
-                var prefs = local.Load(catalog);
+                var prefs = local.Load(catalog, ProfileDialog.ConfirmRecovery);
                 _ = local.ReadCatalog(catalog);
                 AdminWindows.Open(null, catalog, () => CatalogData.FromLegacy(prefs), true);
                 _ = local.ReadCatalog(catalog);
             }
-            catch (Exception ex) { ContentDialog.Inform(null, "Каталог администратора", ex.Message); }
+            catch (Exception ex) { ContentDialog.Fail(null, "Каталог администратора", ex); }
             return;
         }
         using var instance = new Mutex(true, @"Local\KompasDrawingTools", out bool firstInstance);
@@ -54,9 +54,10 @@ internal static class Program
             ContentDialog.Inform(null, ProductName, "Приложение уже открыто.");
             return;
         }
+        string ticket = args.Length == 2 && args[0] == UpdateInstaller.Updated ? args[1] : "";
+        if (!UpdateInstaller.ReviewStartup(ref ticket)) return;
         using var form = new MainForm();
-        if (args.Length == 2 && args[0] == UpdateInstaller.Updated)
-            UpdateInstaller.TrackStartup(form, args[1]);
+        if (ticket != "") form.JustUpdated = UpdateInstaller.TrackStartup(form, ticket);
         Application.Run(form);
     }
 }

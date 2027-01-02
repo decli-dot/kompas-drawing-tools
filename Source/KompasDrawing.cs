@@ -31,6 +31,20 @@ internal sealed partial class KompasDrawing : IDisposable
 
     internal string Name => document.Get<string>("Name");
     internal string PathName => document.Get<string>("PathName");
+    internal DrawingTarget Target()
+    {
+        string marking = "";
+        try
+        {
+            using var sheet = OpenFirstSheet();
+            using var stamp = sheet.GetObject("Stamp");
+            using var cell = stamp?.GetObject("Text", 2);
+            marking = cell?.Get<string>("Str") ?? "";
+        }
+        catch (COMException) { }
+        catch (UserInputException) { }
+        return new DrawingTarget(document.GetInt("Reference"), PathName, Name, marking);
+    }
     internal bool Active => document.GetBool("Active");
     internal object EventSource => document.RuntimeObject;
     internal KompasDrawing Retain()
@@ -56,12 +70,11 @@ internal sealed partial class KompasDrawing : IDisposable
     internal static KompasDrawing Connect(ComDispatch application)
     {
         ComDispatch document = application.GetObject("ActiveDocument") ??
-            throw new UserInputException("Открой в КОМПАСе чертёж, который нужно заполнить.");
+            throw DrawingConnectionException.ForDocument(null)!;
 
         try
         {
-            if (document.GetInt("DocumentType") != DrawingDocumentType)
-                throw new UserInputException("Активный документ должен быть чертежом КОМПАСа (*.cdw).");
+            if (DrawingConnectionException.ForDocument(document.GetInt("DocumentType")) is { } issue) throw issue;
             return new KompasDrawing(document, application.GetTypeLibrary());
         }
         catch
@@ -72,7 +85,7 @@ internal sealed partial class KompasDrawing : IDisposable
     }
 
     internal static ComDispatch ConnectApplication() => RunningEditor() ??
-        throw new UserInputException("Откройте окно КОМПАС-3D v23 и нужный документ. Запускайте обе программы с одинаковыми правами.");
+        throw DrawingConnectionException.Disconnected();
 
     internal static ComDispatch? VisibleEditor(ComDispatch? app) =>
         app != null && app.GetBool("Visible") ? app.Retain() : null;
@@ -87,9 +100,15 @@ internal sealed partial class KompasDrawing : IDisposable
         return VisibleEditor(associated);
     }
 
-    internal DrawingResult Apply(DrawingOptions options, Action? verify = null)
+    internal DrawingResult Apply(DrawingOptions options, Action? verify = null, DrawingTarget? target = null)
     {
-        EnsureWritable();
+        void CheckTarget()
+        {
+            EnsureWritable();
+            if (target != null && !target.Matches(document.GetInt("Reference"), PathName))
+                throw new UserInputException("Активный чертёж изменился. Проверьте документ и подтвердите заполнение заново.");
+        }
+        CheckTarget();
         var report = new DrawingResult();
         using var backup = new DrawingBackup(document, typeLibrary, report);
         var changes = new DrawingChanges();
@@ -105,7 +124,7 @@ internal sealed partial class KompasDrawing : IDisposable
                 PrepareRoughness(changes, options.Roughness);
 
             backup.ReturnTo(document);
-            EnsureWritable();
+            CheckTarget();
         }
         catch (Exception error)
         {
@@ -118,9 +137,9 @@ internal sealed partial class KompasDrawing : IDisposable
         {
             changes.Apply(report, () =>
             {
-                EnsureWritable();
+                CheckTarget();
                 verify?.Invoke();
-            });
+            }, beforeWrite: CheckTarget);
         }
         finally
         {

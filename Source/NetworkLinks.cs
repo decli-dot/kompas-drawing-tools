@@ -21,6 +21,11 @@ internal sealed class NetworkLinks
         internal bool ToAssembly => Type == Kind.External &&
             Document.EndsWith(".m3d", StringComparison.OrdinalIgnoreCase) &&
             Target.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase);
+        // The old path can also be an external reference context. An
+        // offline string match is only a hint, never proof of an active link.
+        internal bool PossibleAssemblyContext => (Type is Kind.External or Kind.FormerLocation) &&
+            Document.EndsWith(".a3d", StringComparison.OrdinalIgnoreCase) &&
+            Target.EndsWith("\\" + Path.GetFileName(Document), StringComparison.OrdinalIgnoreCase);
         internal string Category => Type switch
         {
             Kind.Layout => "Оформление",

@@ -25,15 +25,16 @@ internal static class AboutArtwork
         header.Controls.Add(logo, 0, 0);
 
         var title = Grid(1, 2);
-        Rows(title, 58, 0);
+        Rows(title, 53, 0);
         var name = Caption(Program.ProductName, Section);
         name.TextAlign = ContentAlignment.BottomLeft;
         title.Controls.Add(name, 0, 0);
-        var meta = Grid(3, 1);
-        meta.Margin = new Padding(0, 4, 0, 24);
+        var meta = Grid(4, 1);
+        meta.Margin = new Padding(0, 4, 0, 16);
         meta.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         meta.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
         meta.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        meta.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var version = Caption("Версия " + SupportMail.Version, Strong, Blue);
         version.AutoSize = true;
         meta.Controls.Add(version, 0, 0);
@@ -47,6 +48,13 @@ internal static class AboutArtwork
         };
         meta.Controls.Add(platform, 1, 0);
         meta.Controls.Add(Caption("Windows x64", Body, Muted), 2, 0);
+        var components = new CommandButton("Компоненты…", style: CommandStyle.Quiet)
+        {
+            Name = "components", AccessibleName = "Проверить компоненты", Icon = Symbol.Layers,
+            IconColor = Blue, Anchor = AnchorStyles.Right, Margin = new Padding(0, 0, 20, 0)
+        };
+        components.Click += (_, _) => PrerequisiteDialog.ShowReport(components);
+        meta.Controls.Add(components, 3, 0);
         title.Controls.Add(meta, 0, 1);
         header.Controls.Add(title, 1, 0);
         return header;

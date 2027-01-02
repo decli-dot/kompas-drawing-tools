@@ -23,12 +23,22 @@ internal sealed class PreferencesStore
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "KompasDrawingTools", "settings.json");
 
-    internal Preferences Load(CatalogStore? catalog = null)
+    internal Preferences Load(CatalogStore? catalog = null, Func<ImportConflict, bool>? resolve = null)
     {
         if (File.Exists(Journal))
         {
-            using var writer = WriterLock();
-            Recover(catalog ?? new CatalogStore(CatalogStore.DefaultPath));
+            var source = catalog ?? new CatalogStore(CatalogStore.DefaultPath);
+            try
+            {
+                using var writer = WriterLock();
+                Recover(source);
+            }
+            catch (ImportConflict conflict)
+            {
+                // Never hold the personal writer lock while waiting for the user's choice.
+                if (resolve == null || !resolve(conflict)) throw;
+                KeepCurrent(source, conflict);
+            }
         }
         var bytes = ReadCurrent();
         if (bytes == null) return new Preferences();
@@ -247,25 +257,80 @@ internal sealed class PreferencesStore
         File.Delete(Journal);
     }
 
-    private void Recover(CatalogStore source)
+    internal sealed class ImportConflict : IOException
     {
-        if (!File.Exists(Journal)) return;
+        internal readonly string JournalDigest, Current, Revision, Expected, Backup;
+
+        internal ImportConflict(string journalDigest, string current, string revision, string expected, string backup)
+            : base("После прерванного импорта данные изменились. Журнал сохранён до согласования версий.")
+        {
+            JournalDigest = journalDigest;
+            Current = current;
+            Revision = revision;
+            Expected = expected;
+            Backup = backup;
+        }
+    }
+
+    private static (Intent Intent, byte[] Data) ReadIntent(byte[] bytes)
+    {
         Intent intent;
-        using (var input = File.OpenRead(Journal))
+        using (var input = new MemoryStream(bytes, false))
             intent = (Intent?)new DataContractJsonSerializer(typeof(Intent)).ReadObject(input) ??
                 throw new InvalidDataException("Нет данных для завершения импорта.");
         var data = Convert.FromBase64String(intent.Payload);
-        if (intent.Before.Length == 0 || !Guid.TryParseExact(intent.After, "N", out _) ||
-            intent.Before == intent.After || Digest(data) != intent.Digest)
+        if (string.IsNullOrEmpty(intent.Before) || !Guid.TryParseExact(intent.After, "N", out _) ||
+            intent.Before == intent.After || intent.Snapshot == null || data.Length == 0 || Digest(data) != intent.Digest)
             throw new InvalidDataException("Повреждён журнал импорта. Проверьте резервную копию.");
+        return (intent, data);
+    }
+
+    private void Recover(CatalogStore source)
+    {
+        if (!File.Exists(Journal)) return;
+        var bytes = File.ReadAllBytes(Journal);
+        var (intent, data) = ReadIntent(bytes);
         string current = Digest(ReadCurrent());
+        // The personal replacement is the last write. A subsequent catalog revision
+        // cannot make that completed write pending again.
+        if (current == intent.Digest)
+        {
+            File.Delete(Journal);
+            return;
+        }
         var revision = ReadCatalog(source)?.Revision;
         if (revision == intent.After && current == intent.Snapshot)
             Finish(intent, data);
-        else if (revision == intent.Before && current == intent.Snapshot ||
-                 revision == intent.After && current == intent.Digest)
+        else if (revision == intent.Before && current == intent.Snapshot)
             File.Delete(Journal);
         else
-            throw new IOException("После прерванного импорта данные изменились. Сверьте каталог и настройки с резервной копией в Backups.");
+            throw new ImportConflict(Digest(bytes), current, revision ?? "", intent.After,
+                Path.Combine(Folder, "Backups", "Interrupted-" + Guid.NewGuid().ToString("N")));
+    }
+
+    private void KeepCurrent(CatalogStore source, ImportConflict conflict)
+    {
+        using var writer = WriterLock();
+        (byte[] Journal, byte[]? Current) CheckedFiles()
+        {
+            var journal = File.ReadAllBytes(Journal);
+            var current = ReadCurrent();
+            if (Digest(journal) != conflict.JournalDigest || Digest(current) != conflict.Current ||
+                (ReadCatalog(source)?.Revision ?? "") != conflict.Revision)
+                throw new IOException("Во время согласования изменились файлы. Повторите запуск программы.");
+            return (journal, current);
+        }
+
+        var (pending, existing) = CheckedFiles();
+        var (_, imported) = ReadIntent(pending);
+        // Conflict copies are not ordinary transfer backups and must not be pruned.
+        var root = Directory.CreateDirectory(Path.GetDirectoryName(conflict.Backup)!);
+        if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Для копий настроек нужна обычная папка Backups.");
+        Directory.CreateDirectory(conflict.Backup);
+        if (existing != null) WriteAtomic(Path.Combine(conflict.Backup, "current.json"), existing);
+        WriteAtomic(Path.Combine(conflict.Backup, "imported.json"), imported);
+        CheckedFiles();
+        File.Move(Journal, Path.Combine(conflict.Backup, "import.pending"));
     }
 }

@@ -14,7 +14,8 @@ namespace KompasDrawingTools;
 internal sealed class StockGroup
 {
     internal readonly List<ProductionItem> Items = new();
-    internal readonly string Name;
+    internal readonly string Material;
+    internal string Name => Sheet ? Material+" · "+Format+" мм" : Material;
     internal readonly double Width, Length;
     internal bool Sheet => Width > 0;
     internal readonly List<SheetNester.Board> Boards = new();
@@ -28,11 +29,11 @@ internal sealed class StockGroup
         Boards.SelectMany(b=>b.Parts).GroupBy(p=>p.Shape.Item).OrderBy(g=>g.Key.Row.ExportMarking,StringComparer.Ordinal)
             .Select(g=>(g.Key,g.Count())) :
         Items.Select(i=>(i,i.Row.Quantity));
-    internal string Format => ProductMaterial.Mm(Width)+" × "+ProductMaterial.Mm(Length);
-    internal string Usable => ProductMaterial.Mm(Width-2*StockPlan.Edge)+" × "+ProductMaterial.Mm(Length-2*StockPlan.Edge);
+    internal string Format => SheetFormat.Dimensions(Width,Length);
+    internal string Usable => SheetFormat.Dimensions(Width-2*StockPlan.Edge,Length-2*StockPlan.Edge);
     internal string BarSizes => string.Join(" + ",Bars.GroupBy(b=>b.Length).OrderBy(b=>b.Key)
         .Select(g=>$"{g.Count()} × {g.Key} мм"));
-    internal StockGroup(string name, double width, double length) => (Name,Width,Length)=(name,width,length);
+    internal StockGroup(string material, double width, double length) => (Material,Width,Length)=(material,width,length);
 }
 
 internal readonly struct StockNote
@@ -82,6 +83,19 @@ internal sealed class StockPlan
     internal int Bars => Groups.Sum(g=>g.Bars.Count);
     internal bool HasBeams => input.Any(i=>i.CuttingRow.Spec.Structural);
     internal string BarsTitle => HasBeams ? "Хлысты" : "Трубы";
+    internal int SkippedSheets => Notes.Where(n=>n.Omitted && n.Item.Row.Spec.Sheet && !n.Item.Row.MissingLink)
+        .Sum(n=>n.Item.Row.Quantity);
+    internal string SheetSummary
+    {
+        get
+        {
+            int placed=SheetLayouts().Sum(s=>s.Board.Parts.Count);
+            int skipped=SkippedSheets;
+            return $"Раскрой · листов {Sheets} · размещено {placed} из {placed+skipped} шт."+
+                (skipped==0 ? "" : $" · не размещено {skipped} шт.")+
+                (MissingModels==0 ? "" : " · "+Incomplete(MissingModels));
+        }
+    }
     internal int Missed => Notes.Where(n=>n.Omitted && !n.Item.Row.MissingLink).Sum(n=>n.Item.Row.Quantity);
     internal readonly int MissingModels;
     internal static int CountMissingModels(IEnumerable<ProductionItem> items,IEnumerable<ComponentRow>? source=null)
@@ -164,22 +178,26 @@ internal sealed class StockPlan
     {
         var plan = new StockPlan(options,items,source);
         var formats = SheetFormat.ModelFormats(plan.sourceRows);
-        var groups = new Dictionary<(string,double,double),StockGroup>();
+        var groups = new Dictionary<(string Stock,double? Thickness,double Width,double Length),StockGroup>();
         foreach (var item in items)
         {
             token.ThrowIfCancellationRequested();
             var row=item.CuttingRow;
+            // All workbooks need the original occurrences, including those
+            // whose links must be restored before placing the order.
+            bool supply=item.Row.Purchased || item.Row.Section==SpecificationSection.Materials;
+            if (supply) plan.Supplies.Add(item.Row);
             if (row.MissingLink)
             {
                 Skip("Потеряна связь. Выполните «Восстановить связи…» и проверьте исполнение");
                 continue;
             }
-            if (row.Purchased || row.Section==SpecificationSection.Materials)
+            if (supply || !row.IsItem) continue;
+            if (item.Row.GeometryConflict.Length!=0)
             {
-                plan.Supplies.Add(row);
+                Skip(item.Row.GeometryConflict);
                 continue;
             }
-            if (!row.IsItem) continue;
             if (row.Problem.Length>0)
             {
                 Skip(row.Problem);
@@ -210,7 +228,7 @@ internal sealed class StockPlan
             }
             void Skip(string message) => plan.Notes.Add(new(item,message,true));
             double width=0, length=0;
-            string name=Material(row);
+            string name=spec.SheetMaterial ?? Material(row);
             if (row.SourceChanged && !row.ChangeApproved)
             {
                 Skip(row.Warning);
@@ -234,7 +252,7 @@ internal sealed class StockPlan
                     continue;
                 }
                 var size=spec.SheetSize;
-                if (!size.HasValue && (spec.Thickness==null || spec.Grade.Length==0))
+                if (!(spec.Thickness is >0 and <double.PositiveInfinity) || !size.HasValue && spec.Grade.Length==0)
                 {
                     Skip("Укажите толщину и марку листа в материале модели");
                     continue;
@@ -243,20 +261,18 @@ internal sealed class StockPlan
                     SheetFormat.Find(options.Formats,spec.StockKey) is SheetFormat chosen)
                 {
                     size=(chosen.Width,chosen.Length);
-                    name+=" · "+chosen.Size+" мм";
                 }
                 if (!size.HasValue)
                 {
-                    if (!formats.TryGetValue(spec.StockKey,out var known) || known.Length!=1)
+                    if (!formats.TryGetValue((spec.StockKey,spec.Thickness),out var known) || known.Length!=1)
                     {
                         plan.Notes.Add(new(item,"Не задан однозначный формат листа · "+spec.ShortName+". Откройте «Раскрой → Габариты листа».",
                             true,missingSheetFormat:true));
                         continue;
                     }
                     size=known[0].Spec.SheetSize;
-                    name=Material(known[0]);
-                    plan.Notes.Add(new(item,"Подставлен единственный формат "+ProductMaterial.Mm(size!.Value.Width)+
-                        " × "+ProductMaterial.Mm(size.Value.Length)+" мм по материалу "+known[0].ExportMarking,false));
+                    plan.Notes.Add(new(item,"Подставлен единственный формат "+SheetFormat.Dimensions(size!.Value.Width,
+                        size.Value.Length)+" мм по материалу "+known[0].ExportMarking,false));
                 }
                 (width,length)=size.Value;
                 if (width<=Edge*2 || length<=Edge*2)
@@ -278,7 +294,7 @@ internal sealed class StockPlan
                     continue;
                 }
             }
-            var key=(spec.StockKey,width,length);
+            var key=(spec.StockKey,spec.Thickness,width,length);
             if (!groups.TryGetValue(key,out var group)) groups.Add(key,group=new StockGroup(name,width,length));
             group.Items.Add(item);
         }

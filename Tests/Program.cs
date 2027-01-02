@@ -71,7 +71,7 @@ internal static partial class Program
         var drawing = tabs.TabPages[0];
         Check(tabs.SelectedTab == drawing && drawing.Text == "Заполнение чертежа", "Default drawing tab");
         var buttons = Descendants(drawing).OfType<CommandButton>().ToArray();
-        foreach (string caption in new[] { "Обновить", "Подписи…", "Конструктор ТТ", "Шаблоны…", "Применить к чертежу" })
+        foreach (string caption in new[] { "Обновить", "Профиль…", "Конструктор ТТ", "Шаблоны…", "Применить к чертежу" })
             Check(buttons.Any(b => b.Text == caption && b.Icon != Symbol.None), "Missing drawing command or icon " + caption);
         Check(!Descendants(form).OfType<Button>().Any(b => b.Name == "updates" || b.Text == "Проверить обновления"),
             "Update controls belong in About only");
@@ -90,7 +90,7 @@ internal static partial class Program
               form.Height >= Math.Min(area.Height, form.Dp(780)) && form.Height <= area.Height,
             "Initial window must scale once and fit the working area");
         var stampRows = ((TableLayoutPanel)stamp.Controls[0]).GetRowHeights();
-        Check(Math.Abs(stampRows[1] - form.Dp(24)) <= 1 && stampRows[1] >= form.Font.Height &&
+        Check(Math.Abs(stampRows[1] - form.Dp(26)) <= 1 && stampRows[1] >= form.Font.Height &&
               Math.Abs(stampRows[2] - form.Dp(32)) <= 1, "Clipped stamp label or input at current DPI");
         foreach (var toggle in Descendants(drawing).OfType<OptionCheck>().Where(c => c.Text.Length == 0))
             Check(toggle.Width >= form.Dp(42), "Cropped switch at current DPI");
@@ -106,19 +106,28 @@ internal static partial class Program
         workspace.PerformLayout();
         Check(content.Width == workspace.ClientSize.Width && stamp.Bottom < roughness.Top &&
             stamp.Right < demands.Left && demands.Right == content.Width &&
-            roughness.Bottom == demands.Bottom && demands.Bottom == content.Height,
+            roughness.Bottom <= demands.Bottom && roughness.Height <= form.Dp(268) && demands.Bottom == content.Height,
             "The stamp, roughness and demands must fill two columns in the wide window");
 
-        var signatures = buttons.Single(b => b.Text == "Подписи…");
-        signatures.Text = "Подписи (4)…";
+        var signatures = Descendants(stamp).OfType<SignatureFields>().Single();
+        void CheckSignatures()
+        {
+            var fields = signatures.Controls.OfType<InputField>().ToArray();
+            Check(fields.Length == 4 && fields.All(field => field.Visible &&
+                signatures.ClientRectangle.Contains(field.Bounds) && field.Height == form.Dp(32) &&
+                !fields.Any(other => other != field && other.Bounds.IntersectsWith(field.Bounds))),
+                "All four signatures must be accessible in the stamp without opening another window");
+        }
+        CheckSignatures();
         form.ClientSize = new Size(form.Dp(885), form.Dp(580));
         workspace.PerformLayout();
+        CheckSignatures();
         Check(Descendants(stamp).OfType<CommandButton>().All(b => b.Width >= b.GetPreferredSize(Size.Empty).Width &&
             b.Parent!.ClientRectangle.Contains(b.Bounds)), "Stamp commands clipped with four signatures");
-        signatures.Text = "Подписи…";
 
         form.ClientSize = new Size(form.Dp(550), form.Dp(600));
         workspace.PerformLayout();
+        CheckSignatures();
         Check(stamp.Bottom < roughness.Top && roughness.Bottom < demands.Top &&
             cards.All(card => card.Left == 0 && card.Width == content.Width && card.Height > 0) &&
             demands.Bottom == content.Height && workspace.DisplayRectangle.Height >= content.Height,
@@ -141,7 +150,23 @@ internal static partial class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        if (args.Length == 1 && args[0] is "--reports" or "--ticket-sync" or "--reports-ui")
+        if (args.Length == 1 && args[0] == "--builder-dialog")
+        {
+            try
+            {
+                CheckBuilderDraft();
+                CheckBuilderDialog(f =>
+                {
+                    f.Opacity = 0;
+                    f.ShowInTaskbar = false;
+                    f.Show();
+                    Application.DoEvents();
+                }, (_, _) => { });
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
+            return;
+        }
+        if (args.Length == 1 && args[0] is "--reports" or "--ticket-sync" or "--reports-ui" or "--startup-checks")
         {
             string prefix = args[0] == "--reports-ui" ? "KdtReportsUI-" : "KdtReports-";
             string temp = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
@@ -149,6 +174,12 @@ internal static partial class Program
             TicketStore.Current = new TicketStore(temp);
             try
             {
+                if (args[0] == "--startup-checks")
+                {
+                    try { CheckGitHubUpdates(temp); }
+                    catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode=1; }
+                    return;
+                }
                 if (args[0] == "--reports-ui")
                 {
                     // Real transport, explicit user click only. Keep test tickets out of the user's history.
@@ -167,6 +198,8 @@ internal static partial class Program
                     return;
                 }
                 CheckTicketHistory(temp);
+                CheckSupportFlow();
+                CheckPreviousAnalysis();
                 CheckSupportAndTemplates();
                 CheckReportAttachments(temp);
                 CheckSupportTransfer(temp);
@@ -176,6 +209,13 @@ internal static partial class Program
                 foreach (string file in Directory.GetFiles(temp)) File.Delete(file);
                 Directory.Delete(temp);
             }
+            return;
+        }
+        if (args.Length == 1 && args[0]=="--startup-endurance")
+        {
+            // Local temporary fixtures only. Never start or replace the installed program.
+            try { CheckProfileFlow(realDelay:true); }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode=1; }
             return;
         }
         if (args.Length == 2 && args[0]=="--manufacturing-cad")
@@ -312,11 +352,25 @@ internal static partial class Program
         TicketStore.Current = new TicketStore(dir);
         try
         {
+            CheckPackageSafety();
+            CheckDrawingFlow();
+            CheckProfileFlow();
+            CheckLayoutFlow();
+            CheckVisualFlow();
+            CheckCadQueues();
+            CheckSessionShutdown();
+            CheckBodyIdentity();
+            CheckSheetKeys();
+            CheckExportContinuity(dir);
+            CheckExportOwnership(dir);
+            CheckMaterialAccounting();
             CheckUiRevision(dir);
             CheckAssemblyModel(dir);
             CheckDesignations(dir);
             CheckSupportAndTemplates();
             CheckTicketHistory(dir);
+            CheckSupportFlow();
+            CheckPreviousAnalysis();
             CheckReportAttachments(dir);
             CheckSupportTransfer(dir);
             CheckDrawingConsistency();

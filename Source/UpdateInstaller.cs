@@ -11,7 +11,7 @@ namespace KompasDrawingTools;
 
 // The running EXE cannot replace itself on Windows. A temporary copy of the
 // installed release waits for this instance to finish its normal shutdown.
-internal sealed class UpdateInstaller : IDisposable
+internal sealed partial class UpdateInstaller : IDisposable
 {
     private const string Prefix = ".kdt-update-";
     private const string Payload = "package.tmp";
@@ -134,28 +134,36 @@ internal sealed class UpdateInstaller : IDisposable
             {
                 // Dismiss the helper's dialog before restarting. The restored app
                 // needs the same startup handshake to release the staging folder.
-                ReportError(ex);
-                if (File.Exists(target) && SameFile(target, helper)) Launch(target, ticket);
+                if (File.Exists(target) && SameFile(target, helper))
+                {
+                    ContentDialog.Warn(null, "Осталась рабочая версия " + ReleaseUpdates.Installed.ToString(3),
+                        "Обновление не завершено. После закрытия сообщения откроется прежняя версия программы.", ex.Message);
+                    if (!Launch(target, ticket))
+                        throw new IOException("Прежняя версия восстановлена, но её рабочее окно не открылось.");
+                }
+                else ReportError(ex);
             }
         }
         catch (Exception ex) { ReportError(ex); }
     }
 
-    private static void ReportError(Exception ex) => ContentDialog.Inform(null, "Обновление программы",
-        "Не удалось завершить обновление. Проверьте доступ к папке и закройте другие экземпляры программы.\r\n\r\n" + ex.Message);
+    private static void ReportError(Exception ex) => ContentDialog.Fail(null,"Не удалось завершить обновление",
+        "Проверьте доступ к папке и закройте другие экземпляры программы.",ex.Message);
 
-    private static bool? Launch(string target, string ticket)
+    private static bool Launch(string target, string ticket)
     {
         using var started = new EventWaitHandle(false, EventResetMode.ManualReset, Signal + ticket);
         using var app = Process.Start(StartInfo(target, Updated + " " + ticket));
-        if (app == null) return false;
-        for (int i = 0; i < 240; i++)
-        {
-            if (started.WaitOne(250)) return true;
-            if (app.HasExited) return started.WaitOne(0);
-        }
-        // A live process may still be waiting for the user or KOMPAS.
-        return app.HasExited ? started.WaitOne(0) : null;
+        return app != null && WaitForWindow(started.WaitOne, () => app.HasExited);
+    }
+
+    // A long main-window constructor is neither success nor failure. Continue
+    // watching the actual child until Shown or exit, even on a very slow machine.
+    internal static bool WaitForWindow(Func<int, bool> wait, Func<bool> exited)
+    {
+        while (!wait(250))
+            if (exited()) return wait(0); // A quick normal close may have signalled in the meantime.
+        return true;
     }
 
     // Keep the rollback image in this transaction's directory on the same volume.
@@ -165,48 +173,70 @@ internal sealed class UpdateInstaller : IDisposable
         string backup = Path.Combine(directory, Rollback);
         if (File.Exists(backup) || (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Нельзя безопасно заменить файл.");
-        File.Replace(Package, target, backup);
+        var startup = FirstStart.Create(target, directory, target, Version, digest);
+        try { File.Replace(Package, target, backup); }
+        catch
+        {
+            if (!File.Exists(backup)) startup.Forget();
+            throw;
+        }
         try
         {
             using var guard = File.OpenRead(target);
+            using var previous = File.OpenRead(backup);
+            startup.VerifyPrevious();
             ReleaseUpdates.InspectFile(target, Version, digest);
             bool? ready = launch();
-            if (ready == null) return; // Leave the rollback image until the window actually opens.
+            if (ready == null) return; // Preserve both versions when the outcome is unknown.
             if (!ready.Value) throw new IOException("Новая версия не запустилась.");
         }
         catch
         {
+            startup.VerifyPrevious();
             File.Replace(backup, target, null);
+            startup.Forget();
             throw;
         }
         // Cleanup errors must never roll back an already running application.
         TryDelete(backup);
+        startup.Forget();
     }
 
-    internal static void TrackStartup(Form form, string ticket, string? executable = null)
+    // Report a new installation only for a verified first start, never on
+    // recovery of the previous EXE or a retry of housekeeping.
+    internal static bool TrackStartup(Form form, string ticket, string? executable = null)
     {
-        if (!Guid.TryParseExact(ticket, "N", out var id)) return;
-        // Hold the signal across slow Shown handlers, even if the helper times out.
-        EventWaitHandle started;
+        if (!Guid.TryParseExact(ticket, "N", out var id)) return false;
+        string target = executable ?? Executable;
+        EventWaitHandle? started = null;
         try { started = EventWaitHandle.OpenExisting(Signal + ticket); }
-        catch (WaitHandleCannotBeOpenedException) { return; }
-        catch (UnauthorizedAccessException) { return; }
+        catch (WaitHandleCannotBeOpenedException) { }
+        catch (UnauthorizedAccessException) { }
+        FirstStart? startup = null;
+        bool canClean = true;
+        try { startup = FirstStart.Read(target); }
+        catch (Exception ex) when (Unavailable(ex)) { canClean = false; }
+        if (startup != null && startup.Ticket != ticket) canClean = false;
+        if (started == null && (!canClean || startup == null)) return false;
         Task cleanup = Task.CompletedTask;
         form.Shown += (_, _) =>
         {
             if (form.IsDisposed) return;
-            started.Set();
-            cleanup = Task.Run(() => CleanupAsync(executable ?? Executable, id));
+            if (canClean) startup?.Confirm();
+            started?.Set();
+            if (canClean)
+                cleanup = Task.Run(() => startup == null ? CleanupAsync(target, id) : startup.CleanupAsync());
         };
         form.Disposed += (_, _) =>
         {
-            started.Dispose();
+            started?.Dispose();
             // A quick close must give the helper time to exit and release its image.
             if (!cleanup.IsCompleted) Task.WaitAny(new[] { cleanup }, 2000);
         };
+        return canClean && startup is { Confirmed:false, Restored:false };
     }
 
-    private static async Task CleanupAsync(string executable, Guid id)
+    private static async Task CleanupAsync(string executable, Guid id, FirstStart? startup = null)
     {
         string ticket = id.ToString("N");
         string dir = Path.Combine(Path.GetDirectoryName(executable)!, Prefix + ticket);
@@ -226,6 +256,7 @@ internal sealed class UpdateInstaller : IDisposable
                 File.Delete(helper);
                 File.Delete(Path.Combine(dir, Payload));
                 File.Delete(Path.Combine(dir, Rollback));
+                startup?.Forget();
                 Directory.Delete(dir);
                 return;
             }

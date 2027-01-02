@@ -8,6 +8,8 @@ internal sealed partial class AssemblyPage
     private readonly Queue<string> history=new();
     private string coverage="Состав не прочитан.";
     private bool awaitingComposition;
+    internal bool CanAnalyze => !Busy && !closeAfter && !awaitingComposition && composition is { Rows.Count: > 0 };
+    internal event Action? CompositionAvailable;
 
     private void RecordOperation(string stage, TimeSpan elapsed, Exception? error)
     {

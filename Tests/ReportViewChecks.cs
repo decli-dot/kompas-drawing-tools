@@ -24,7 +24,9 @@ internal static partial class Program
             timer.Stop();
             try
             {
-                var grid = dialog.Controls.OfType<DataGridView>().Single();
+                var grid = Descendants(dialog).OfType<DataGridView>().Single();
+                var volume=Descendants(dialog).OfType<NumericUpDown>().Single();
+                Check(volume.Parent!.Parent!.Width>=dialog.Dp(135),"Plate volume must show six decimal places");
                 bool Readable(DataGridViewRow row) => row.Cells.Cast<DataGridViewCell>().All(c =>
                 {
                     var style = c.InheritedStyle;
@@ -37,7 +39,7 @@ internal static partial class Program
                     !grid.EnableHeadersVisualStyles && grid.ColumnHeadersDefaultCellStyle.ForeColor == InterfaceStyle.Ink;
                 grid.Rows[1].Selected = true;
                 populated &= grid.Rows.Cast<DataGridViewRow>().All(Readable);
-                dialog.Controls.OfType<OptionCheck>().Single(c => c.Text == "Стандартные изделия").Checked = false;
+                Descendants(dialog).OfType<OptionCheck>().Single(c => c.Text == "Стандартные изделия").Checked = false;
                 empty = grid.RowCount == 1 && Readable(grid.Rows[0]) && grid[0,0].Value.ToString()!.Contains("Выберите");
             }
             finally { dialog.Close(); }
@@ -108,6 +110,14 @@ internal static partial class Program
                 Math.Abs(double.Parse(sheet.Descendants(ns+"v").Last().Value,CultureInfo.InvariantCulture)-reports.Mass!.Value)<1e-9 &&
                 Doc(book,"worksheets/sheet2").Root!.Value.Contains("Краска"),"PDO contains totals and supplies only");
         }
+        var stockOnly=new ProductionBatch(product);
+        stockOnly.Items.Add(new ProductionItem(pipe));
+        stockOnly.PlanStock(new ProductionOptions(),default);
+        var stockBook=StockWorkbook.Detailed(stockOnly,default);
+        Check(StockWorkbook.Pdo(new ProductionReports(stockOnly,default),default).Pages.Single().Name=="Потребность" &&
+            stockBook.Pages.All(p=>p.Name!="Комплектация") &&
+            !stockBook.Pages[0].PreviewRows().Any(row=>row[0]=="Листовой прокат"),
+            "Do not add empty supplies sheets or absent sheet stock groups");
         var supplies=new ProductionBatch(product);
         supplies.Items.Add(new ProductionItem(new ComponentRow { Kind=ComponentKind.Part,SectionName="Материалы",
             Material="EURO-лайт",Amount=new MaterialAmount(null,.02),Quantity=2 }));
@@ -130,6 +140,7 @@ internal static partial class Program
                 .Elements(ns+"c").ToArray();
             Check((int?)Doc(book,"workbook").Descendants(ns+"workbookView").Single().Attribute("activeTab")==index-1 &&
                 Names(book).EndsWith(pdo?"Комплектация":"Комплектующие") &&
+                !sheet.Root!.Value.Contains("Прочие изделия") && !sheet.Root.Value.Contains("нет позиций") &&
                 cells.Single(c=>((string)c.Attribute("r")!).StartsWith("C")).Value==(pdo?"м³":"пласт.") &&
                 cells.Single(c=>((string)c.Attribute("r")!).StartsWith("D")).Value==(pdo?"0.04":"2") &&
                 sheet.Root!.Value.Contains("Болт М8")==pdo,"EURO-лайт must only convert in the blanks workbook");
@@ -203,17 +214,82 @@ internal static partial class Program
         Field<CommandButton>("tubes").PerformClick();
         Check(table.RowCount>0 && table.Columns.Contains("coords"),"Tube detail list");
         panel.SwitchTo(ReportTab.Pdo);
-        Field<ListBox>("groups").SelectedIndex=3;
+        var sectionsPdo=Field<ListBox>("groups");
+        Check(sectionsPdo.Items.Cast<string>().SequenceEqual(reports.Groups.Where(g=>g.Rows.Count>0).Select(g=>g.Title)),
+            "PDO lists only sections with rows in the original order");
+        var compact=Field<ComboBox>("groupPicker");
+        Check(sectionsPdo.Visible && !compact.Visible,"Wide PDO uses the sidebar");
+        sectionsPdo.SelectedItem="Стандартные изделия";
+        window.ClientSize=new Size(window.Dp(435),initialSize.Height);
+        Check(!sectionsPdo.Visible && compact.Visible && compact.SelectedIndex==sectionsPdo.SelectedIndex &&
+            compact.Items.Count==sectionsPdo.Items.Count && compact.Text.Contains("Стандартные изделия") &&
+            compact.Text.Contains("4 шт.") && table.Width>=panel.Width-panel.Dp(12),
+            "Compact PDO shows the same section and totals above the full-width table");
         Check(!Field<ReportDiagram>("drawing").Visible && table.RowCount==1 && table.Rows[0].Cells[0].Value.Equals("Болт М8"),
             "The purchasing screen must not show cutting diagrams");
         Check(table.Rows[0].Cells[0].ToolTipText.StartsWith(BlankIcons.Caption(BlankKind.Bolt)) &&
             table.Rows[0].Cells[0].Style.Padding.Left>0 && table.Rows[0].Cells["unit"].Value.Equals("шт."),
             "Standard product symbol and unit in PDO");
-        Field<ListBox>("groups").SelectedIndex=4;
+        void CheckCompactTable()
+        {
+            Check(!table.Controls.OfType<HScrollBar>().Any(b=>b.Visible) &&
+                table.Columns.Cast<DataGridViewColumn>().Sum(c=>c.Width)<=table.ClientSize.Width,
+                "PDO must fit without horizontal scrolling after switching sections");
+        }
+        void Press(Keys key)
+        {
+            PreviewInput(compact.Handle,0x100,(IntPtr)key,(IntPtr)1);
+            PreviewInput(compact.Handle,0x101,(IntPtr)key,(IntPtr)1);
+            Application.DoEvents();
+        }
+        compact.Focus();
+        var originalCell=table.CurrentCell;
+        compact.DroppedDown=true;
+        Press(Keys.Down);
+        Press(Keys.Escape);
+        Check(!compact.DroppedDown && compact.Text.Contains("Стандартные изделия") && table.CurrentCell==originalCell,
+            "Cancelling a previewed section must preserve the table and current cell");
+        compact.DroppedDown=true;
+        Press(Keys.Home);
+        Press(Keys.Down);
+        Press(Keys.Enter);
+        CheckCompactTable();
+        Check(table.Columns.Contains("mass") && table.Rows.Count>0 && (string)sectionsPdo.SelectedItem=="Трубы",
+            "Compact picker must update the table and the sidebar together");
+        compact.SelectedIndex=sectionsPdo.Items.IndexOf("Прочие изделия");
+        CheckCompactTable();
         var camlock=table.Rows.Cast<DataGridViewRow>().Single(r=>r.Tag is Requirement {Kind:BlankKind.Camlock});
         Check(camlock.Cells[0].ToolTipText.StartsWith("Камлок") && camlock.Cells[0].Style.Padding.Left>0 &&
             camlock.Cells["unit"].Value.Equals("шт."),"Other products keep their shared symbol and unit in PDO");
+        panel.RefreshLayout(reports);
+        Check((string?)sectionsPdo.SelectedItem=="Прочие изделия" && compact.SelectedIndex==sectionsPdo.SelectedIndex,
+            "Retain selected PDO category");
+        window.ClientSize=initialSize;
+        Check(sectionsPdo.Visible && !compact.Visible && (string)sectionsPdo.SelectedItem=="Прочие изделия",
+            "Retain the compact selection in the wide sidebar");
+        window.ClientSize=new Size(window.Dp(415),initialSize.Height);
+        var emptyPdo=new ProductionReports(batch,default);
+        emptyPdo.Groups.RemoveAll(g=>g.Title!="Листовой прокат");
+        panel.RefreshLayout(emptyPdo);
+        Check(!compact.Visible && !sectionsPdo.Visible && table.Visible && Field<Label>("heading").Text.Contains("2 листа"),
+            "One compact section needs just the name and totals");
+        CheckCompactTable();
+        var singleGroup=emptyPdo.Groups.Single();
+        for (int i=0;i<25;i++) singleGroup.Rows.Add(new Requirement("Лист "+i,"1250 × 2500",1));
+        window.ClientSize=new Size(window.Dp(406),window.Dp(320));
+        panel.RefreshLayout(emptyPdo);
+        Check(table.Controls.OfType<VScrollBar>().Any(b=>b.Visible),"Expected vertical scrolling with many rows");
+        CheckCompactTable();
+        emptyPdo.Groups.Clear();
+        panel.RefreshLayout(emptyPdo);
+        Check(sectionsPdo.Items.Count==0 && compact.Items.Count==0 && !compact.Visible && !table.Visible &&
+            Descendants(panel).OfType<Label>().Any(l=>l.Visible && l.Text.Contains("нет данных ПДО")),"Empty PDO state");
+        panel.RefreshLayout(reports);
+        Check(table.Visible && compact.Visible && compact.SelectedIndex==0 && sectionsPdo.SelectedIndex==0 &&
+            table.Rows.Count!=0,"Repopulate PDO from empty");
         panel.SwitchTo(ReportTab.Blanks);
+        Check(!compact.Visible && !sectionsPdo.Visible,"Hide both PDO controls on other report pages");
+        window.ClientSize=initialSize;
         Check(table.Columns.Contains("coords"),"Switching reports should preserve the layout page");
         batch.PlanStock(new ProductionOptions(),default);
         var missed=new ProductionReports(batch,default);
